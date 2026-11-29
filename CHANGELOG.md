@@ -1,0 +1,17 @@
+# 更新日志
+
+**简体中文** | [English](CHANGELOG.en.md)
+
+本项目的全部重要改动都记在这里。
+
+格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+### 新增
+
+- 仓库骨架：中英双语的首页与社区文件、行为准则、参与指南、安全说明。
+- 自动检查（`scripts/check-repo.mjs`，配合 CI）：双语文件配对、JSON 合法性、包清单字段、更新日志格式、相对链接、占位符提醒。
+- `packages/dsh-plugin/` 插件包骨架：只有身份信息，还没有任何可安装的内容。
+
+[Unreleased]: ../../compare/HEAD

@@ -1,0 +1,34 @@
+# 文档 / Documentation
+
+<!-- 中文为准；表单里的字段中英并列，你可以用任一语言填写。 -->
+
+name: "文档 / Documentation"
+description: "哪里读不懂、两份语言不一致、有错别字。/ Something is hard to read, the two languages disagree, or there is a typo."
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        全部文档中英成对，中文为准。哪份文件、哪一句，越具体越好。
+        Documents are paired in Chinese and English with Chinese authoritative. Name the file and the sentence; the more specific, the better.
+  - type: textarea
+    id: where
+    attributes:
+      label: 在哪里 / Where
+      description: 文件名和原句。/ File and the sentence in question.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 怎么不对 / What is wrong
+      description: 读不懂、含糊、两份不一致、错别字。/ Unclear, vague, the two languages disagree, or a typo.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 你想怎么改 / Your suggestion
+      description: 可选。/ Optional.
+    validations:
+      required: false

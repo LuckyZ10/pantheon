@@ -1,0 +1,19 @@
+{
+  "name": "pantheon",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pantheon repository workspace: automated checks only. 插件包在 packages/ 下，各包有自己的 package.json。",
+  "type": "module",
+  "license": "MIT",
+  "author": "LuckyZ10",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LuckyZ10/pantheon.git"
+  },
+  "scripts": {
+    "check": "node scripts/check-repo.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

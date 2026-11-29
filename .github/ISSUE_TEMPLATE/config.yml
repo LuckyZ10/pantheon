@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 提问 / Questions
+    url: https://github.com/LuckyZ10/pantheon/discussions
+    about: 一般的提问和讨论请去讨论区。/ Please ask general questions and start discussions here.
+  - name: 安全问题 / Security issues
+    url: https://github.com/LuckyZ10/pantheon/security/advisories/new
+    about: 请私下报告，不要开公开议题。/ Please report privately, not as a public issue.

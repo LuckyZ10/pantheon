@@ -1,0 +1,19 @@
+# 提问 / Question
+
+<!-- 中文为准；表单里的字段中英并列，你可以用任一语言填写。 -->
+
+name: "提问 / Question"
+description: "想了解 Pantheon。/ You want to know something about Pantheon."
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        一般的提问更欢迎去[讨论区](https://github.com/LuckyZ10/pantheon/discussions)；拿不准放哪里时，用这个表单也好。
+        General questions are best asked in [Discussions](https://github.com/LuckyZ10/pantheon/discussions); when unsure where to post, this form is fine too.
+  - type: textarea
+    id: question
+    attributes:
+      label: 你的问题 / Your question
+    validations:
+      required: true

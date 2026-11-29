@@ -1,0 +1,44 @@
+# 遇到问题 / Bug report
+
+<!-- 中文为准；表单里的字段中英并列，你可以用任一语言填写。
+     English fields are provided alongside; you may answer in either language. -->
+
+name: "遇到问题 / Bug report"
+description: "Pantheon 哪里不对劲。/ Something in Pantheon is wrong."
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        谢谢报告。写清“你做了什么、你看到什么、你本来想看到什么”，就帮了大忙。
+        Thanks for reporting. Saying what you did, what you saw, and what you expected helps the most.
+        安全问题请走私下报告（Security → Report a vulnerability），不要用这个表单。
+        For security issues, use private vulnerability reporting instead of this form.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 发生了什么 / What happened
+      description: 你做了什么，看到了什么，本来想看到什么。/ What you did, what you saw, and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 怎么再遇到一次 / Steps to reproduce
+      description: 一步一步写。/ One step per line, as best you can.
+    validations:
+      required: false
+  - type: input
+    id: environment
+    attributes:
+      label: 环境 / Environment
+      description: DeepSeek Harness 版本、系统。/ DeepSeek Harness version, operating system.
+    validations:
+      required: false
+  - type: textarea
+    id: extra
+    attributes:
+      label: 补充 / Anything else
+      description: 截图、过程记录片段。/ Screenshots, fragments of the process log.
+    validations:
+      required: false

@@ -1,0 +1,26 @@
+{
+  "name": "pantheon-dsh",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pantheon for DeepSeek Harness: build software out of a web of agents on a living canvas. Under development - nothing installable yet.",
+  "type": "module",
+  "license": "MIT",
+  "author": "LuckyZ10",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "ai-agents",
+    "multi-agent",
+    "no-code"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LuckyZ10/pantheon.git",
+    "directory": "packages/dsh-plugin"
+  },
+  "bugs": {
+    "url": "https://github.com/LuckyZ10/pantheon/issues"
+  },
+  "homepage": "https://github.com/LuckyZ10/pantheon#readme"
+}
