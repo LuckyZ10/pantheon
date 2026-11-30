@@ -9,7 +9,7 @@
  * 因为一位队员同时在好几个圈里，父子组是单亲的，表达不了（契约 1：圈的事实是 members）。
  */
 import type { Edge, Node } from '@xyflow/react'
-import type { DomainView, EdgeView, NodeView, SheetView } from '../pantheon/types.ts'
+import type { DomainView, NodeView, SheetView } from '../pantheon/types.ts'
 
 export type CardData = {
   view: NodeView

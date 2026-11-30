@@ -145,10 +145,6 @@ export const badgeClass = (s: NodeState): string =>
   : s === 'queued' ? 'queued'
   : 'idle'
 
-/** 状态角标 → 底部状态栏的点 */
-export const statusDot = (line: string, status: string): string =>
-  status === 'needs-you' ? 'need' : status === 'negotiating' ? 'talk' : status === 'working' ? 'busy' : status === 'done' ? '' : 'idle'
-
 /** 批注状态 → 纸条的样子 */
 export const noteClass = (a: AnnotationView): string =>
   a.status === 'fixing' ? 'doing'

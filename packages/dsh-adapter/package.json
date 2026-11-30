@@ -1,0 +1,32 @@
+{
+  "name": "pantheon-dsh-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pantheon 的 DSH 适配层（薄薄一层）：把内核的几个口子接到 DeepSeek Harness 上——储物柜、队员的会话、消息、工具，以及 /api/pantheon/* 通道。所有碰 DSH 接口的代码都在这个包里。",
+  "type": "module",
+  "license": "MIT",
+  "author": "LuckyZ10",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LuckyZ10/pantheon.git",
+    "directory": "packages/dsh-adapter"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.1.0",
+    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.5 <0.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5 <0.3.0",
+    "@deepseek-ai/dsh-storage-domain": ">=0.2.2-rc.5 <0.3.0",
+    "@deepseek-ai/dsh-subagent": ">=0.2.2-rc.5 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5 <0.3.0"
+  }
+}

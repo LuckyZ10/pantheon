@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Pantheon",
-    "description": "A living blueprint: every teammate in the team is a card, and you can see at a glance who is working and who is talking things out with whom. Click a teammate to talk to it, or pin a note on it. Under development: it currently runs on sample data and is not yet connected to a real team."
+    "description": "Build software with a team of AI helpers that talk things through, on a living canvas: see who is working, click one to talk to it, pin notes on it. Under development: installable from a local checkout only, nothing is published yet; the sheet page currently runs on sample data and is not yet connected to a real team."
   },
   "panel": "Pantheon"
 }
