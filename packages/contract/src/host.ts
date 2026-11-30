@@ -18,6 +18,9 @@ import {
   type ReadOp,
 } from './schema.ts'
 import {
+  API_ACCEPT_HEADER,
+  API_SUPPORTED_HEADER,
+  API_VERSION_HEADER,
   COMMAND_PATH,
   decodeArgs,
   EVENTS_PATH,
@@ -74,9 +77,24 @@ export interface PantheonHostOptions {
   onDebug?: (message: string) => void
 }
 
-const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } as const
+const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', [API_VERSION_HEADER]: String(API_VERSION) } as const
 
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS })
+
+/**
+ * 版本闸门（契约 §12.6）：客户端声明了会哪个版本，后台不会就回 406，
+ * 不执行命令；没声明的旧客户端按 v1 处理（至少保留一个发布版本）。
+ */
+function versionGate(request: Request): Response | undefined {
+  const accept = request.headers.get(API_ACCEPT_HEADER)
+  if (accept === null) return undefined
+  const wanted = accept.split(',').map((v) => v.trim()).filter((v) => v !== '')
+  if (wanted.includes(String(API_VERSION))) return undefined
+  return new Response(
+    JSON.stringify({ apiVersion: API_VERSION, ok: false, error: { code: 'unknown', message: '界面的版本和后台对不上', whatYouCanDo: '把界面更新到最新版再试' } }),
+    { status: 406, headers: { ...JSON_HEADERS, [API_SUPPORTED_HEADER]: String(API_VERSION) } },
+  )
+}
 
 export const failure = (code: ErrorCode, message: string, whatYouCanDo?: string, status = 400): Response =>
   json({ apiVersion: API_VERSION, ok: false, error: { code, message, ...(whatYouCanDo === undefined ? {} : { whatYouCanDo }) } }, status)
@@ -121,7 +139,8 @@ export function createPantheonFeed(backend: PantheonBackend, options: PantheonHo
     const sheetId = 'sheetId' in push ? push.sheetId : undefined
     if (client.sheets !== undefined && sheetId !== undefined && !client.sheets.has(sheetId)) return
     if ((client.controller.desiredSize ?? 0) < -maxQueued) { close(client); return }
-    try { client.controller.enqueue(encoder.encode(sseFrame(SSE_EVENT_PUSH, push, id))) } catch { close(client) }
+    // 每条推送都带上接口版本（契约 §12.6）：扁平结构不变，只加一个字段。
+    try { client.controller.enqueue(encoder.encode(sseFrame(SSE_EVENT_PUSH, { ...push, apiVersion: API_VERSION }, id))) } catch { close(client) }
   }
 
   const unsubscribe = backend.subscribe((push) => {
@@ -162,6 +181,7 @@ export function createPantheonFeed(backend: PantheonBackend, options: PantheonHo
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-store, no-transform',
         'x-accel-buffering': 'no',
+        [API_VERSION_HEADER]: String(API_VERSION),
       },
     })
   }
@@ -178,12 +198,15 @@ export function createPantheonFeed(backend: PantheonBackend, options: PantheonHo
 export function createPantheonRoutes(backend: PantheonBackend, options: PantheonHostOptions = {}): PantheonRoute[] {
   const onDebug = options.onDebug ?? (() => {})
   const feed = createPantheonFeed(backend, options)
+  /** 每条路由进门先过版本闸门（契约 §12.6）。 */
+  const gated = (fetch: (request: Request) => Promise<Response>): ((request: Request) => Promise<Response>) =>
+    async (request) => versionGate(request) ?? fetch(request)
 
   const command: PantheonRoute = {
     path: COMMAND_PATH,
     methods: ['POST'],
     requestBody: 'buffered',
-    fetch: async (request) => {
+    fetch: gated(async (request) => {
       let body: unknown
       try { body = await request.json() } catch { return failure('unknown', '这条命令后台没看懂', '刷新一下再试') }
       const parsed = CommandEnvelopeSchema.safeParse(body)
@@ -203,16 +226,16 @@ export function createPantheonRoutes(backend: PantheonBackend, options: Pantheon
       } catch (error) {
         return errorResponse(error, onDebug)
       }
-    },
+    }),
   }
 
-  const events: PantheonRoute = { path: EVENTS_PATH, methods: ['GET'], requestBody: 'buffered', fetch: async (request) => feed.open(request) }
+  const events: PantheonRoute = { path: EVENTS_PATH, methods: ['GET'], requestBody: 'buffered', fetch: gated(async (request) => feed.open(request)) }
 
   const upload: PantheonRoute | undefined = backend.uploadFile === undefined ? undefined : {
     path: UPLOAD_PATH,
     methods: ['POST'],
     requestBody: 'buffered',
-    fetch: async (request) => {
+    fetch: gated(async (request) => {
       const sheetId = new URL(request.url).searchParams.get('sheetId') ?? ''
       try {
         const form = await request.formData()
@@ -223,7 +246,7 @@ export function createPantheonRoutes(backend: PantheonBackend, options: Pantheon
       } catch (error) {
         return errorResponse(error, onDebug)
       }
-    },
+    }),
   }
 
   // 交文件没做：也留一条路由，如实回“还没做好”，不让界面吃一个 404。
@@ -231,20 +254,20 @@ export function createPantheonRoutes(backend: PantheonBackend, options: Pantheon
     path: UPLOAD_PATH,
     methods: ['POST'],
     requestBody: 'buffered',
-    fetch: async () => failure('unknown', '交文件这一步还没做好', '先把文件放进队伍的文件夹，再跟队员说一声', 501),
+    fetch: gated(async () => failure('unknown', '交文件这一步还没做好', '先把文件放进队伍的文件夹，再跟队员说一声', 501)),
   }
 
   const reads: PantheonRoute[] = (Object.keys(READ_PATHS) as ReadOp[]).map((op) => ({
     path: READ_PATHS[op],
     methods: ['GET'],
     requestBody: 'buffered',
-    fetch: async (request) => {
+    fetch: gated(async (request) => {
       try {
         return json(await backend.read(op, decodeArgs(new URL(request.url))))
       } catch (error) {
         return errorResponse(error, onDebug)
       }
-    },
+    }),
   }))
 
   return [command, events, ...(upload === undefined ? [uploadStub] : [upload]), ...reads]

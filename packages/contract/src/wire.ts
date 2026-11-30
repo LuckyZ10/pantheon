@@ -10,6 +10,14 @@ import type { ConversationTarget, ReadOp } from './schema.ts'
 
 export const API_PREFIX = '/api/pantheon' as const
 
+// ---------- 接口版本（契约 §12.6） ----------
+/** 每个 Pantheon 响应都带这个头，值是接口主版本（现在是 `1`）。 */
+export const API_VERSION_HEADER = 'x-pantheon-api-version' as const
+/** 新客户端声明自己会的版本；后台不会时回 406，不执行命令。 */
+export const API_ACCEPT_HEADER = 'x-pantheon-accept-api-version' as const
+/** 406 时后台告诉客户端它会哪些版本（逗号分隔，如 `1`）。 */
+export const API_SUPPORTED_HEADER = 'x-pantheon-supported-api-versions' as const
+
 /** 写：一条命令一个地址。请求体是 CommandEnvelope 的 JSON，回应是 CommandReceipt 的 JSON。 */
 export const COMMAND_PATH = `${API_PREFIX}/command` as const
 

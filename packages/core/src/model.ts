@@ -214,6 +214,8 @@ export type AnnotationRecord = z.infer<typeof AnnotationRecordSchema>
 // ---------- 商量 ----------
 export const TurnSchema = z.object({ by: id(), text: z.string(), messageId: id(), at: at() })
 export const RoundSchema = z.object({ n: z.number().int().positive(), turns: z.array(TurnSchema), at: at() })
+export type RoundSchemaShape = z.infer<typeof RoundSchema>
+export type RoundSchema = RoundSchemaShape
 export const NegotiationStatusSchema = z.enum(['open', 'agreed', 'escalated', 'decided', 'cancelled', 'suspended'])
 export type NegotiationStatus = z.infer<typeof NegotiationStatusSchema>
 
@@ -225,7 +227,10 @@ export const NegotiationRecordSchema = z.object({
   openedBy: id(),
   topic: z.string(),
   rounds: z.array(RoundSchema),
+  /** 默认从 5 轮起；每次追加由用户授权的新轮数记在这里。 */
   budget: z.number().int().nonnegative(),
+  /** 内核此刻在等谁回应；不依赖队员自己数。 */
+  awaitingNodeId: id().optional(),
   status: NegotiationStatusSchema,
   startedAt: at(),
   outcome: z
@@ -400,6 +405,8 @@ export const MetaRecordSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('cursor'), seq: z.number().int().nonnegative() }),
   /** 键 `sheet:<id>`：这张图纸最近的快照到第几。快照本身第一版还没存，先占位。 */
   z.object({ kind: z.literal('sheet-meta'), lastSnapshotSeq: z.number().int().nonnegative() }),
+  /** 键 `motherCaptain`：母体队长是哪位（§12.4）。部署 seeded 的那支万神殿队伍的队长，不靠硬编码编号认。 */
+  z.object({ kind: z.literal('mother-captain'), nodeId: z.string().min(1) }),
 ])
 export type MetaRecord = z.infer<typeof MetaRecordSchema>
 

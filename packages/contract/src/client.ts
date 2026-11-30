@@ -31,7 +31,8 @@ import type {
   SheetView,
 } from './schema.ts'
 import { parseSseChunks, type HelloFrame } from './wire.ts'
-import { COMMAND_PATH, encodeArgs, EVENTS_PATH, READ_PATHS, SSE_EVENT_HELLO, SSE_EVENT_PUSH, UPLOAD_PATH } from './wire.ts'
+import { API_ACCEPT_HEADER, API_VERSION_HEADER, COMMAND_PATH, encodeArgs, EVENTS_PATH, READ_PATHS, SSE_EVENT_HELLO, SSE_EVENT_PUSH, UPLOAD_PATH } from './wire.ts'
+import { API_VERSION } from './schema.ts'
 
 /** 后台没做成时抛出来的东西。`message` 和 `whatYouCanDo` 都是后台给的人话，界面照着显示。 */
 export class PantheonClientError extends Error {
@@ -78,15 +79,28 @@ export function createPantheonClient(options: PantheonClientOptions = {}): Panth
   const maxRetryMs = options.maxRetryMs ?? 5000
   const debug = options.onDebug ?? (() => {})
 
+  /**
+   * 版本对不上时的话（契约 §12.6）：不一致就停下，不将错就错。
+   * 过渡期：响应没带版本头（旧后台）先按 v1 放行，不宣称“已验证”；
+   * 等旧后台退役，缺失也要拦（契约 §12.6 定案）。
+   */
+  const versionError = (): PantheonClientError =>
+    new PantheonClientError(UNKNOWN, '界面的版本和后台对不上', '把界面更新到最新版再试')
+  const checkVersion = (response: Response): void => {
+    const version = response.headers.get(API_VERSION_HEADER)
+    if (version !== null && version !== String(API_VERSION)) throw versionError()
+  }
+
   /** 一次 HTTP 请求：成了把 JSON 还回去；没成抛 PantheonClientError（人话由后台给）。 */
   async function call<T>(path: string, init: RequestInit, whatYouCanDo: string): Promise<T> {
     let response: Response
     try {
-      response = await doFetch(`${base}${path}`, init)
+      response = await doFetch(`${base}${path}`, { ...init, headers: { ...init.headers, [API_ACCEPT_HEADER]: String(API_VERSION) } })
     } catch (error) {
       debug(`request failed: ${String(error)}`)
       throw new PantheonClientError(UNKNOWN, '后台没应答', whatYouCanDo)
     }
+    checkVersion(response)
     if (!response.ok) {
       let message = '遇到一个问题'
       let youCan: string | undefined
@@ -136,10 +150,11 @@ export function createPantheonClient(options: PantheonClientOptions = {}): Panth
       const controller = new AbortController()
       abort = controller
       try {
-        const headers: Record<string, string> = { accept: 'text/event-stream' }
+        const headers: Record<string, string> = { accept: 'text/event-stream', [API_ACCEPT_HEADER]: String(API_VERSION) }
         if (lastEventId > 0) headers['last-event-id'] = String(lastEventId)
         const response = await doFetch(`${base}${EVENTS_PATH}`, { method: 'GET', headers, signal: controller.signal })
         if (!response.ok) throw new Error(`events responded ${response.status}`)
+        checkVersion(response)
         if (response.body === null) throw new Error('events response has no body')
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
@@ -163,7 +178,13 @@ export function createPantheonClient(options: PantheonClientOptions = {}): Panth
             if (!Number.isSafeInteger(id) || id <= lastEventId) continue
             lastEventId = id
             try {
-              deliver(JSON.parse(frame.data) as Push)
+              const push = JSON.parse(frame.data) as Push & { apiVersion?: number }
+              // 每条推送自己带版本（契约 §12.6）：和这条流说好了的对不上，就停下报错，不将错就错。
+              if (push.apiVersion !== undefined && push.apiVersion !== API_VERSION) {
+                deliver({ kind: 'error', error: { code: UNKNOWN, message: '界面的版本和后台对不上', whatYouCanDo: '把界面更新到最新版再试' } })
+                continue
+              }
+              deliver(push)
             } catch (error) {
               debug(`a push frame was not valid JSON: ${String(error)}`)
             }

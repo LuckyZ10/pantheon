@@ -39,4 +39,7 @@ export async function bootstrapTeam(deps: BootstrapDeps, spec: TeamSpec): Promis
     log.info(`pantheon: member "${member.name}" of "${spec.id}" was born`)
   }
   await kernel.sealCaptain(spec.id)
+  // 部署搬进来的这支队伍就是看管母体定义的万神殿队伍：它的队长是母体队长（§12.4）。
+  // 已经指定过就是空操作，后来的队伍不顶替。
+  await kernel.designateMotherCaptain(liveCaptain.id)
 }
