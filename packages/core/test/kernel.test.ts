@@ -12,6 +12,7 @@ function fakeAgents(): AgentPort & {
   sent: Array<{ node: NodeRef; text: string; marker: Marker }>
   reply(sessionId: string, text: string): void
   setStatus(sessionId: string, running: boolean): void
+  seedHistory(sessionId: string, count: number): void
   failNextSend?: Error
   running: Set<string>
 } {
@@ -33,6 +34,9 @@ function fakeAgents(): AgentPort & {
     setStatus(sessionId, value) {
       if (value) running.add(sessionId); else running.delete(sessionId)
       for (const l of statusListeners) l(sessionId, { live: true, running: value })
+    },
+    seedHistory(sessionId, count) {
+      spoken.set(sessionId, Array.from({ length: count }, (_, i) => ({ id: `h${i}`, by: 'node' as const, text: `历史 ${i}`, at: new Date(1_700_000_000_000 + i * 1000).toISOString(), seq: i })))
     },
     async send(node, text, marker) {
       if (self.failNextSend !== undefined) { const error = self.failNextSend; self.failNextSend = undefined; throw error }
@@ -344,6 +348,45 @@ test('写到一半崩了：重启后补齐，或者标出来，不许悄悄丢',
   const third = new Kernel({ store, agents: first.agents })
   await third.start()
   assert.equal(store.changes.get(recorded.id)?.applied, true)
+})
+
+test('对话分页：0、49、50、51、121 条与第三页、无效游标都如实', async () => {
+  for (const count of [0, 49, 50, 51, 121]) {
+    const agents = fakeAgents()
+    const store = createMemoryStore()
+    const kernel = new Kernel({ store, agents })
+    await kernel.start()
+    await kernel.importTeam(SPEC)
+    const team = kernel.teamOf('demo')!
+    const jia = team.members[0]!
+    await kernel.attachSession(jia.id, 's-history')
+    agents.seedHistory('s-history', count)
+    const read = (beforeMessageId?: string) => kernel.read('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'node', id: jia.id }), ...(beforeMessageId === undefined ? {} : { beforeMessageId }) }) as Promise<{ messages: Array<{ id: string }>; more: boolean }>
+    const first = await read()
+    assert.equal(first.messages.length, Math.min(count, 50), `${count} first page`)
+    assert.equal(first.more, count > 50, `${count} more`)
+    if (count > 50) {
+      const cursor = first.messages[0]!.id
+      const second = await read(cursor)
+      assert.equal(second.messages.length, Math.min(count - 50, 50), `${count} second page`)
+      if (count > 100) {
+        const third = await read(second.messages[0]!.id)
+        assert.equal(third.messages.length, count - 100, `${count} third page`)
+        assert.equal(third.more, false)
+      }
+    }
+    await assert.rejects(read('not-a-real-message'), /翻不到那一页了/)
+  }
+})
+
+test('队长回话推送：以真实 node 目标发出，同时保留 captain 兼容别名', async () => {
+  const { kernel, agents, got, captain } = await startedTeam()
+  agents.reply('s-captain', '队长回话')
+  await new Promise((r) => setTimeout(r, 20))
+  const pushes = got.of('conversation').slice(-2)
+  assert.deepEqual(pushes.map((p) => p.target), [{ kind: 'node', id: captain.id }, { kind: 'captain' }])
+  assert.equal(pushes[0]?.status, 'idle')
+  assert.equal(typeof pushes[0]?.statusNote, 'string')
 })
 
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {

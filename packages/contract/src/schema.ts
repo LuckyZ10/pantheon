@@ -270,8 +270,9 @@ export type RequirementView = z.infer<typeof RequirementViewSchema>
 export const ConversationSchema = z.object({
   title: z.string(),
   subtitle: z.string(),
-  /** 顶部一行：「正在工作：正在画第 5 页，画好一半了」。 */
-  status: z.object({ state: NodeStateSchema, note: z.string() }).optional(),
+  /** 顶部一行（契约 §12.2）：状态名 + 可选一句说明，如「正在工作 · 正在画第 5 页」。 */
+  status: NodeStateSchema.optional(),
+  statusNote: z.string().optional(),
   messages: z.array(MessageSchema),
   more: z.boolean(),
   requirements: z.array(RequirementViewSchema).optional(),
@@ -491,7 +492,9 @@ export const PushSchema = z.discriminatedUnion('kind', [
     /** 到现在为止最近的对话（最多 50 条）。界面按 Message.id 去重。 */
     messages: z.array(MessageSchema),
     requirements: z.array(RequirementViewSchema).optional(),
-    status: z.object({ state: NodeStateSchema, note: z.string() }).optional(),
+    /** 对话快照那一头的状态（契约 §12.2）：状态名 + 可选一句说明。 */
+    status: NodeStateSchema.optional(),
+    statusNote: z.string().optional(),
   }),
   z.object({
     kind: z.literal('negotiation.turn'),

@@ -510,15 +510,15 @@ export class Kernel implements PantheonBackend {
     let target: ConversationTarget
     try { target = JSON.parse(args['target'] ?? '') as ConversationTarget } catch { throw new KernelError('unknown', '不知道你要跟谁说话', '回到图纸再点一次') }
     const node = this.resolveTarget(args['sheetId'], target)
-    const messages = await this.conversationOf(node, args['before'])
+    const page = await this.conversationOf(node, args['beforeMessageId'] ?? args['before'])
     const view = this.requireView(args['sheetId'])
     const nodeView = view.nodes.find((n) => n.id === node.id)
     const conversation: Conversation = {
       title: target.kind === 'domain' ? (this.store.domains.get(target.id)?.name ?? node.name) : node.name,
       subtitle: node.kind === 'captain' ? '这个项目的总管，帮你张罗全队' : node.duty,
-      ...(nodeView === undefined ? {} : { status: { state: nodeView.badge.state, note: nodeView.badge.note } }),
-      messages: messages.slice(-50).map(({ seq: _seq, ...m }) => m),
-      more: messages.length >= 50,
+      ...(nodeView === undefined ? {} : { status: nodeView.badge.state, statusNote: nodeView.badge.note }),
+      messages: page.messages.map(({ seq: _seq, ...m }) => m),
+      more: page.more,
       requirements: node.requirements.map(({ text, at, fresh }) => ({ text, at, fresh })),
       quickReplies: ['你现在在做什么？', '提一个新要求', '让它改回来'],
       canSend: nodeView?.can.talk ?? false,
@@ -542,21 +542,25 @@ export class Kernel implements PantheonBackend {
     throw new KernelError('unknown', '不知道你要跟谁说话', '回到图纸再点一次')
   }
 
-  private async conversationOf(node: NodeRecord, beforeMessageId?: string): Promise<ConversationMessage[]> {
+  /**
+   * 翻一页对话。带 beforeMessageId 时往前翻，游标找不到如实报错（不悄悄退回第一页）；
+   * 返回这一页（最多 limit 条，从旧到新）和“前面还有没有”。
+   */
+  private async conversationOf(node: NodeRecord, beforeMessageId?: string, limit = 50): Promise<{ messages: ConversationMessage[]; more: boolean }> {
     const notes = this.systemNotes.get(node.id) ?? []
-    if (node.sessionId === undefined) return [...notes]
+    if (node.sessionId === undefined) return { messages: [...notes].slice(-limit), more: false }
     const ref = refOf(node)
-    let beforeSeq: number | undefined
+    const all = await this.agents.conversation(ref, { limit: Number.MAX_SAFE_INTEGER })
+    let eligible = all.filter((m) => m.text.trim() !== '')
     if (beforeMessageId !== undefined && beforeMessageId !== '') {
-      const recent = await this.agents.conversation(ref, { limit: 50 })
-      const found = recent.find((m) => m.id === beforeMessageId)
-      if (found === undefined || found.seq === undefined) return [...notes]
-      beforeSeq = found.seq
+      const cursor = all.find((m) => m.id === beforeMessageId)
+      if (cursor === undefined || cursor.seq === undefined) throw new KernelError('unknown', '翻不到那一页了', '回到最新的对话再来')
+      eligible = eligible.filter((m) => (m.seq ?? 0) < cursor.seq!)
     }
-    const spoken = (await this.agents.conversation(ref, { limit: 50, ...(beforeSeq === undefined ? {} : { beforeSeq }) }))
-      .filter((m) => m.text.trim() !== '')
-      .map((m) => ({ ...m, text: m.by === 'user' ? m.text.replace(MARKER_LEADING, '') : m.text }))
-    return [...spoken, ...notes].sort((a, b) => a.at.localeCompare(b.at))
+    const spoken = eligible.map((m) => ({ ...m, text: m.by === 'user' ? m.text.replace(MARKER_LEADING, '') : m.text }))
+    const merged = [...spoken, ...notes].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at))
+    const messages = beforeMessageId === undefined ? merged.slice(-limit) : merged.slice(-limit)
+    return { messages, more: merged.length > messages.length }
   }
 
   // ================================================================
@@ -712,7 +716,7 @@ export class Kernel implements PantheonBackend {
           echo: () => ({ id: messageId ?? newId('m'), by: 'user', text, at: this.clock.now() }),
           after: async () => {
             this.activity.set(node.id, '正在想你刚才说的话')
-            await this.pushConversation(node, { kind: 'node', id: node.id })
+            await this.pushConversation(node)
           },
         }
       }
@@ -732,7 +736,7 @@ export class Kernel implements PantheonBackend {
               if (node.sessionId !== undefined && mode !== 'remove') {
                 for (const text of texts) await this.agents.send(refOf(node), `${markerText({ kind: 'talk' })} 请记住这条要求，以后照它做：${text}`, { kind: 'talk' })
               }
-              await this.pushConversation({ ...node, requirements }, { kind: 'node', id: node.id })
+              await this.pushConversation({ ...node, requirements })
             },
           }
         }
@@ -1066,7 +1070,7 @@ export class Kernel implements PantheonBackend {
     if (node === undefined) return
     if (!status.running) this.activity.delete(node.id)
     this.pushChange(node.sheetId)
-    void this.pushConversation(node, node.kind === 'captain' ? { kind: 'captain' } : { kind: 'node', id: node.id })
+    void this.pushConversation(node)
   }
 
   private onAgentMessage(sessionId: string, message: ConversationMessage): void {
@@ -1077,7 +1081,7 @@ export class Kernel implements PantheonBackend {
     const sheet = this.store.sheets.get(node.sheetId)
     if (sheet === undefined) return
     void this.commitFlow(sheet, { kind: 'node', id: node.id }, 'flow.node-said', say(named(node.name), '说了一句话', '', `${named(node.name)}回了一句话`), [])
-    void this.pushConversation(node, node.kind === 'captain' ? { kind: 'captain' } : { kind: 'node', id: node.id })
+    void this.pushConversation(node)
   }
 
   private onAgentError(sessionId: string, problem: string): void {
@@ -1090,20 +1094,26 @@ export class Kernel implements PantheonBackend {
     this.emit({ kind: 'error', sheetId: node.sheetId, error: { code: 'unknown', message: said.text, whatYouCanDo: '过一会儿再看；还在的话，看看过程记录' } })
     const sheet = this.store.sheets.get(node.sheetId)
     if (sheet !== undefined) void this.commitFlow(sheet, { kind: 'system' }, 'flow.problem', said, [])
-    void this.pushConversation(node, node.kind === 'captain' ? { kind: 'captain' } : { kind: 'node', id: node.id })
+    void this.pushConversation(node)
   }
 
-  private async pushConversation(node: NodeRecord, target: ConversationTarget): Promise<void> {
-    const messages = (await this.conversationOf(node)).slice(-50).map(({ seq: _seq, ...m }) => m)
+  /**
+   * 有新话了，把这位队员的对话推给界面。目标一律是它实际的 node 编号（对账 §1.2）；
+   * 兼容期再推旧 captain 别名，旧界面靠它识别队长。
+   */
+  private async pushConversation(node: NodeRecord): Promise<void> {
+    const page = await this.conversationOf(node)
+    const messages = page.messages.map(({ seq: _seq, ...m }) => m)
     const badge = projectSheet(this.ctx, node.sheetId)?.nodes.find((n) => n.id === node.id)?.badge
-    this.emit({
-      kind: 'conversation',
+    const base = {
+      kind: 'conversation' as const,
       sheetId: node.sheetId,
-      target,
       messages,
       requirements: node.requirements.map(({ text, at, fresh }) => ({ text, at, fresh })),
-      ...(badge === undefined ? {} : { status: badge }),
-    })
+      ...(badge === undefined ? {} : { status: badge.state, statusNote: badge.note }),
+    }
+    this.emit({ ...base, target: { kind: 'node', id: node.id } })
+    if (node.kind === 'captain') this.emit({ ...base, target: { kind: 'captain' } })
   }
 
   /** 流改动：只给过程记录看，不可撤销。也走图纸的队。 */
@@ -1256,7 +1266,7 @@ export class Kernel implements PantheonBackend {
     const said = say(named(node.name), '接了批注', excerpt(record.text), `${named(node.name)}在改：${excerpt(record.text)}`)
     await this.commitAs(sheet, { kind: 'node', id: node.id }, 'annotation.status', said, [{ table: 'annotations', key: record.id, value: { ...record, status: 'fixing', replies: [...record.replies, { by: node.id, at: this.clock.now(), text: reply }] } }])
     this.activity.set(node.id, `正在照批注改：${excerpt(record.text)}`)
-    await this.pushConversation(node, { kind: 'node', id: node.id })
+    await this.pushConversation(node)
     return this.store.annotations.get(record.id) as AnnotationRecord
   }
 
@@ -1270,7 +1280,7 @@ export class Kernel implements PantheonBackend {
     const said = say(named(node.name), '照批注改好了', excerpt(record.text), `${named(node.name)}改好了：${excerpt(summary)}`)
     await this.commitAs(sheet, { kind: 'node', id: node.id }, 'annotation.resolved', said, [{ table: 'annotations', key: record.id, value: { ...record, status: 'done', fix: summary, changes: [...record.changes, ...changes], replies: [...record.replies, { by: node.id, at: this.clock.now(), text: summary }] } }])
     this.activity.delete(node.id)
-    await this.pushConversation(node, { kind: 'node', id: node.id })
+    await this.pushConversation(node)
     return this.store.annotations.get(record.id) as AnnotationRecord
   }
 

@@ -939,15 +939,15 @@ var Kernel = class {
       throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8981\u8DDF\u8C01\u8BF4\u8BDD", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
     }
     const node3 = this.resolveTarget(args["sheetId"], target);
-    const messages = await this.conversationOf(node3, args["before"]);
+    const page = await this.conversationOf(node3, args["beforeMessageId"] ?? args["before"]);
     const view = this.requireView(args["sheetId"]);
     const nodeView = view.nodes.find((n) => n.id === node3.id);
     const conversation = {
       title: target.kind === "domain" ? this.store.domains.get(target.id)?.name ?? node3.name : node3.name,
       subtitle: node3.kind === "captain" ? "\u8FD9\u4E2A\u9879\u76EE\u7684\u603B\u7BA1\uFF0C\u5E2E\u4F60\u5F20\u7F57\u5168\u961F" : node3.duty,
-      ...nodeView === void 0 ? {} : { status: { state: nodeView.badge.state, note: nodeView.badge.note } },
-      messages: messages.slice(-50).map(({ seq: _seq, ...m }) => m),
-      more: messages.length >= 50,
+      ...nodeView === void 0 ? {} : { status: nodeView.badge.state, statusNote: nodeView.badge.note },
+      messages: page.messages.map(({ seq: _seq, ...m }) => m),
+      more: page.more,
       requirements: node3.requirements.map(({ text, at: at2, fresh }) => ({ text, at: at2, fresh })),
       quickReplies: ["\u4F60\u73B0\u5728\u5728\u505A\u4EC0\u4E48\uFF1F", "\u63D0\u4E00\u4E2A\u65B0\u8981\u6C42", "\u8BA9\u5B83\u6539\u56DE\u6765"],
       canSend: nodeView?.can.talk ?? false
@@ -969,19 +969,25 @@ var Kernel = class {
     }
     throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8981\u8DDF\u8C01\u8BF4\u8BDD", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
   }
-  async conversationOf(node3, beforeMessageId) {
+  /**
+   * 翻一页对话。带 beforeMessageId 时往前翻，游标找不到如实报错（不悄悄退回第一页）；
+   * 返回这一页（最多 limit 条，从旧到新）和“前面还有没有”。
+   */
+  async conversationOf(node3, beforeMessageId, limit = 50) {
     const notes = this.systemNotes.get(node3.id) ?? [];
-    if (node3.sessionId === void 0) return [...notes];
+    if (node3.sessionId === void 0) return { messages: [...notes].slice(-limit), more: false };
     const ref = refOf(node3);
-    let beforeSeq;
+    const all = await this.agents.conversation(ref, { limit: Number.MAX_SAFE_INTEGER });
+    let eligible = all.filter((m) => m.text.trim() !== "");
     if (beforeMessageId !== void 0 && beforeMessageId !== "") {
-      const recent = await this.agents.conversation(ref, { limit: 50 });
-      const found = recent.find((m) => m.id === beforeMessageId);
-      if (found === void 0 || found.seq === void 0) return [...notes];
-      beforeSeq = found.seq;
+      const cursor = all.find((m) => m.id === beforeMessageId);
+      if (cursor === void 0 || cursor.seq === void 0) throw new KernelError("unknown", "\u7FFB\u4E0D\u5230\u90A3\u4E00\u9875\u4E86", "\u56DE\u5230\u6700\u65B0\u7684\u5BF9\u8BDD\u518D\u6765");
+      eligible = eligible.filter((m) => (m.seq ?? 0) < cursor.seq);
     }
-    const spoken = (await this.agents.conversation(ref, { limit: 50, ...beforeSeq === void 0 ? {} : { beforeSeq } })).filter((m) => m.text.trim() !== "").map((m) => ({ ...m, text: m.by === "user" ? m.text.replace(MARKER_LEADING, "") : m.text }));
-    return [...spoken, ...notes].sort((a, b) => a.at.localeCompare(b.at));
+    const spoken = eligible.map((m) => ({ ...m, text: m.by === "user" ? m.text.replace(MARKER_LEADING, "") : m.text }));
+    const merged = [...spoken, ...notes].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at));
+    const messages = beforeMessageId === void 0 ? merged.slice(-limit) : merged.slice(-limit);
+    return { messages, more: merged.length > messages.length };
   }
   // ================================================================
   // 命令：每张图纸一条队，按到的顺序办
@@ -1126,7 +1132,7 @@ var Kernel = class {
           echo: () => ({ id: messageId ?? newId("m"), by: "user", text, at: this.clock.now() }),
           after: async () => {
             this.activity.set(node3.id, "\u6B63\u5728\u60F3\u4F60\u521A\u624D\u8BF4\u7684\u8BDD");
-            await this.pushConversation(node3, { kind: "node", id: node3.id });
+            await this.pushConversation(node3);
           }
         };
       }
@@ -1147,7 +1153,7 @@ var Kernel = class {
               if (node3.sessionId !== void 0 && mode !== "remove") {
                 for (const text of texts) await this.agents.send(refOf(node3), `${markerText({ kind: "talk" })} \u8BF7\u8BB0\u4F4F\u8FD9\u6761\u8981\u6C42\uFF0C\u4EE5\u540E\u7167\u5B83\u505A\uFF1A${text}`, { kind: "talk" });
               }
-              await this.pushConversation({ ...node3, requirements }, { kind: "node", id: node3.id });
+              await this.pushConversation({ ...node3, requirements });
             }
           };
         };
@@ -1500,7 +1506,7 @@ var Kernel = class {
     if (node3 === void 0) return;
     if (!status.running) this.activity.delete(node3.id);
     this.pushChange(node3.sheetId);
-    void this.pushConversation(node3, node3.kind === "captain" ? { kind: "captain" } : { kind: "node", id: node3.id });
+    void this.pushConversation(node3);
   }
   onAgentMessage(sessionId, message) {
     const node3 = this.nodeBySession.get(sessionId);
@@ -1509,7 +1515,7 @@ var Kernel = class {
     const sheet = this.store.sheets.get(node3.sheetId);
     if (sheet === void 0) return;
     void this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.node-said", say(named(node3.name), "\u8BF4\u4E86\u4E00\u53E5\u8BDD", "", `${named(node3.name)}\u56DE\u4E86\u4E00\u53E5\u8BDD`), []);
-    void this.pushConversation(node3, node3.kind === "captain" ? { kind: "captain" } : { kind: "node", id: node3.id });
+    void this.pushConversation(node3);
   }
   onAgentError(sessionId, problem) {
     const node3 = this.nodeBySession.get(sessionId);
@@ -1521,19 +1527,25 @@ var Kernel = class {
     this.emit({ kind: "error", sheetId: node3.sheetId, error: { code: "unknown", message: said.text, whatYouCanDo: "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } });
     const sheet = this.store.sheets.get(node3.sheetId);
     if (sheet !== void 0) void this.commitFlow(sheet, { kind: "system" }, "flow.problem", said, []);
-    void this.pushConversation(node3, node3.kind === "captain" ? { kind: "captain" } : { kind: "node", id: node3.id });
+    void this.pushConversation(node3);
   }
-  async pushConversation(node3, target) {
-    const messages = (await this.conversationOf(node3)).slice(-50).map(({ seq: _seq, ...m }) => m);
+  /**
+   * 有新话了，把这位队员的对话推给界面。目标一律是它实际的 node 编号（对账 §1.2）；
+   * 兼容期再推旧 captain 别名，旧界面靠它识别队长。
+   */
+  async pushConversation(node3) {
+    const page = await this.conversationOf(node3);
+    const messages = page.messages.map(({ seq: _seq, ...m }) => m);
     const badge = projectSheet(this.ctx, node3.sheetId)?.nodes.find((n) => n.id === node3.id)?.badge;
-    this.emit({
+    const base = {
       kind: "conversation",
       sheetId: node3.sheetId,
-      target,
       messages,
       requirements: node3.requirements.map(({ text, at: at2, fresh }) => ({ text, at: at2, fresh })),
-      ...badge === void 0 ? {} : { status: badge }
-    });
+      ...badge === void 0 ? {} : { status: badge.state, statusNote: badge.note }
+    };
+    this.emit({ ...base, target: { kind: "node", id: node3.id } });
+    if (node3.kind === "captain") this.emit({ ...base, target: { kind: "captain" } });
   }
   /** 流改动：只给过程记录看，不可撤销。也走图纸的队。 */
   commitFlow(sheet, by, kind, said, writes) {
@@ -1679,7 +1691,7 @@ var Kernel = class {
     const said = say(named(node3.name), "\u63A5\u4E86\u6279\u6CE8", excerpt(record3.text), `${named(node3.name)}\u5728\u6539\uFF1A${excerpt(record3.text)}`);
     await this.commitAs(sheet, { kind: "node", id: node3.id }, "annotation.status", said, [{ table: "annotations", key: record3.id, value: { ...record3, status: "fixing", replies: [...record3.replies, { by: node3.id, at: this.clock.now(), text: reply }] } }]);
     this.activity.set(node3.id, `\u6B63\u5728\u7167\u6279\u6CE8\u6539\uFF1A${excerpt(record3.text)}`);
-    await this.pushConversation(node3, { kind: "node", id: node3.id });
+    await this.pushConversation(node3);
     return this.store.annotations.get(record3.id);
   }
   /** 队员说：照批注改好了。 */
@@ -1692,7 +1704,7 @@ var Kernel = class {
     const said = say(named(node3.name), "\u7167\u6279\u6CE8\u6539\u597D\u4E86", excerpt(record3.text), `${named(node3.name)}\u6539\u597D\u4E86\uFF1A${excerpt(summary)}`);
     await this.commitAs(sheet, { kind: "node", id: node3.id }, "annotation.resolved", said, [{ table: "annotations", key: record3.id, value: { ...record3, status: "done", fix: summary, changes: [...record3.changes, ...changes], replies: [...record3.replies, { by: node3.id, at: this.clock.now(), text: summary }] } }]);
     this.activity.delete(node3.id);
-    await this.pushConversation(node3, { kind: "node", id: node3.id });
+    await this.pushConversation(node3);
     return this.store.annotations.get(record3.id);
   }
   requireLiveNode(sessionId) {
@@ -41673,8 +41685,9 @@ var RequirementViewSchema = external_exports2.object({ text: external_exports2.s
 var ConversationSchema = external_exports2.object({
   title: external_exports2.string(),
   subtitle: external_exports2.string(),
-  /** 顶部一行：「正在工作：正在画第 5 页，画好一半了」。 */
-  status: external_exports2.object({ state: NodeStateSchema, note: external_exports2.string() }).optional(),
+  /** 顶部一行（契约 §12.2）：状态名 + 可选一句说明，如「正在工作 · 正在画第 5 页」。 */
+  status: NodeStateSchema.optional(),
+  statusNote: external_exports2.string().optional(),
   messages: external_exports2.array(MessageSchema),
   more: external_exports2.boolean(),
   requirements: external_exports2.array(RequirementViewSchema).optional(),
@@ -41859,7 +41872,9 @@ var PushSchema = external_exports2.discriminatedUnion("kind", [
     /** 到现在为止最近的对话（最多 50 条）。界面按 Message.id 去重。 */
     messages: external_exports2.array(MessageSchema),
     requirements: external_exports2.array(RequirementViewSchema).optional(),
-    status: external_exports2.object({ state: NodeStateSchema, note: external_exports2.string() }).optional()
+    /** 对话快照那一头的状态（契约 §12.2）：状态名 + 可选一句说明。 */
+    status: NodeStateSchema.optional(),
+    statusNote: external_exports2.string().optional()
   }),
   external_exports2.object({
     kind: external_exports2.literal("negotiation.turn"),
@@ -42187,10 +42202,13 @@ function createDshAgents(options) {
         return { messageId: message.id };
       }
       if (node3.sessionId === void 0) throw new Error("this member has no session yet");
-      const root = options.rootOfChild?.(node3);
-      const captain = await ensureRootLive(root?.sessionId);
-      const messageId = await subagents().sendMessage(captain, node3.sessionId, blocks, { signal: never3.signal });
-      return { messageId };
+      const receipt = await subagents().prompt({
+        requestId: globalThis.crypto.randomUUID(),
+        childSessionId: node3.sessionId,
+        delivery: "queue",
+        content: [{ type: "text", text }]
+      }, never3.signal);
+      return { messageId: receipt.messageId };
     },
     status(node3) {
       if (node3.sessionId === void 0) return { live: false, running: false };

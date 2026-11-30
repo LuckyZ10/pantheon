@@ -136,11 +136,15 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
         return { messageId: message.id }
       }
       if (node.sessionId === undefined) throw new Error('this member has no session yet')
-      // 冷的队员：从它那棵树的根（队长）把它叫醒，以队长的身份把话捎过去。
-      const root = options.rootOfChild?.(node)
-      const captain = await ensureRootLive(root?.sessionId)
-      const messageId = await subagents().sendMessage(captain, node.sessionId, blocks, { signal: never.signal })
-      return { messageId }
+      // 冷队员用宿主的 user-source prompt 路径：原文与 MessageId 由宿主落进子会话，
+      // 来源仍是 user；不经队长转述成 agent-message。
+      const receipt = await subagents().prompt({
+        requestId: globalThis.crypto.randomUUID(),
+        childSessionId: node.sessionId,
+        delivery: 'queue',
+        content: [{ type: 'text', text }],
+      }, never.signal)
+      return { messageId: receipt.messageId }
     },
 
     status(node): AgentStatus {
