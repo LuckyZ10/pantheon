@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Pantheon",
-    "description": "Build software with a team of AI helpers that talk things through, on a living canvas. Under development: installable from a local checkout only; nothing is published yet."
-  }
+    "description": "Build software with a team of AI helpers that talk things through, on a living canvas: see who is working, click one to talk to it, pin notes on it. Under development: installable from a local checkout only, nothing is published yet; the sheet page currently runs on sample data and is not yet connected to a real team."
+  },
+  "panel": "Pantheon"
 }
