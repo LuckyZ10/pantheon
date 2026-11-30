@@ -164,6 +164,88 @@ test('推送流：后台重新启动过、记到的编号对不上，如实告�
   }
 })
 
+test('版本：响应头、hello 和每条推送都标接口版本；客户端声明的版本后台不会就 406（§12.6）', async () => {
+  const backend = makeBackend()
+  const server = await startServer(backend, 60_000)
+  try {
+    // 读、命令、错误的响应都有版本头。
+    const read = await fetch(`${server.url}/api/pantheon/sheets`)
+    assert.equal(read.headers.get('x-pantheon-api-version'), '1')
+    const command = await fetch(`${server.url}/api/pantheon/command`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ commandId: 'c1', sheetId: 'pantheon', type: 'sheet.open', payload: { id: 'pantheon' } }) })
+    assert.equal(command.headers.get('x-pantheon-api-version'), '1')
+    const bad = await fetch(`${server.url}/api/pantheon/command`, { method: 'POST', body: JSON.stringify({ nope: true }) })
+    assert.equal(bad.headers.get('x-pantheon-api-version'), '1')
+    // SSE 响应也有；hello 帧和每条 push 帧都带同一个版本。
+    const events = await fetch(`${server.url}/api/pantheon/events`)
+    assert.equal(events.headers.get('x-pantheon-api-version'), '1')
+    const reader = events.body!.getReader()
+    backend.emit({ kind: 'sheet.list', sheets: [] })
+    let text = ''
+    for (const deadline = Date.now() + 2000; !/"kind":"sheet.list"/.test(text);) {
+      assert.ok(Date.now() < deadline, `frames did not arrive in time; got: ${text}`)
+      const chunk = await reader.read()
+      if (chunk.done) break
+      text += new TextDecoder().decode(chunk.value)
+    }
+    assert.match(text, /"apiVersion":1,"lastEventId"/)
+    assert.match(text, /"kind":"sheet.list","sheets":\[\],"apiVersion":1/)
+    await reader.cancel()
+
+    // 客户端声明了后台不会的版本：406 + 支持的版本清单，命令不往后台送。
+    const refused = await fetch(`${server.url}/api/pantheon/command`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-pantheon-accept-api-version': '2' }, body: JSON.stringify({ commandId: 'c2', sheetId: 'pantheon', type: 'sheet.open', payload: { id: 'pantheon' } }) })
+    assert.equal(refused.status, 406)
+    assert.equal(refused.headers.get('x-pantheon-supported-api-versions'), '1')
+    const refusal = (await refused.json()) as { error: { message: string } }
+    assert.equal(refusal.error.message, '界面的版本和后台对不上')
+    assert.equal(backend.commands.length, 1, 'version-refused command never reaches the backend')
+
+    // 声明了后台会的版本：照常；不声明的旧客户端：也照常（至少留一版）。
+    const accepted = await fetch(`${server.url}/api/pantheon/sheets`, { headers: { 'x-pantheon-accept-api-version': '1' } })
+    assert.equal(accepted.status, 200)
+  } finally {
+    server.close()
+  }
+})
+
+test('版本：后台标的版本和客户端对不上，客户端停下来报错，不将错就错（§12.6）', async () => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json', 'x-pantheon-api-version': '2' })
+    res.end(JSON.stringify([]))
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  try {
+    const client = createPantheonClient({ baseUrl: `http://127.0.0.1:${port}` })
+    await assert.rejects(client.listSheets(), (error: unknown) => error instanceof PantheonClientError && error.message === '界面的版本和后台对不上')
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
+test('版本：推送帧自己带的版本对不上，这一帧不进界面，换成一句报错（§12.6）', async () => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'x-pantheon-api-version': '1' })
+    res.write('event: hello\ndata: {"apiVersion":1,"lastEventId":1,"reset":false}\n\n')
+    res.write('id: 1\nevent: push\ndata: {"kind":"sheet.list","sheets":[],"apiVersion":2}\n\n')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  try {
+    const client = createPantheonClient({ baseUrl: `http://127.0.0.1:${port}`, retryMs: 20 })
+    const got: Push[] = []
+    const stop = client.subscribe((push) => got.push(push))
+    await wait(200)
+    stop()
+    assert.equal(got.length, 1)
+    assert.equal(got[0]?.kind, 'error')
+    assert.match((got[0] as { error: { message: string } }).error.message, /版本和后台对不上/)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 test('推送流：只订某几张图纸时，别张的推送不来；全图的照来', async () => {
   const backend = makeBackend()
   const server = await startServer(backend, 60_000)

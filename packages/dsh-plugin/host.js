@@ -80,6 +80,8 @@ var UNDOABLE = /* @__PURE__ */ new Set([
   "annotation.created",
   "annotation.cancelled",
   "cognition.updated",
+  "negotiation.agreed",
+  "negotiation.decided",
   "layout.node-moved",
   "node.renamed",
   "domain.renamed",
@@ -620,6 +622,10 @@ var Kernel = class {
   activity = /* @__PURE__ */ new Map();
   /** 这位队员的会话里，内核加的几句说明（遇到了问题之类）。 */
   systemNotes = /* @__PURE__ */ new Map();
+  /** 这位队员的会话里见到过的最大 seq：系统说明拿它加一小步排进对话（契约 §12.2 混排）。 */
+  lastSeq = /* @__PURE__ */ new Map();
+  /** 同一个 seq 底数上几句说明的先后（各加千分之几，不撞车）。 */
+  noteTicks = /* @__PURE__ */ new Map();
   hostTools = [];
   offs = [];
   started = false;
@@ -878,6 +884,11 @@ var Kernel = class {
     if (record3 === void 0 || record3.sheetId !== sheetId) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u6761\u6279\u6CE8\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
     return record3;
   }
+  requireNegotiation(sheetId, negotiationId) {
+    const record3 = negotiationId === void 0 ? void 0 : this.store.negotiations.get(negotiationId);
+    if (record3 === void 0 || record3.sheetId !== sheetId) throw new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+    return record3;
+  }
   /** 一笔改动动了什么，说成人话（“连线「甲」→「乙」：先断开、批注「…」：在改”）。 */
   describeWrites(writes) {
     if (writes.length === 0) return "\uFF08\u6CA1\u6709\u4E1C\u897F\uFF09";
@@ -940,54 +951,115 @@ var Kernel = class {
     }
     const node3 = this.resolveTarget(args["sheetId"], target);
     const page = await this.conversationOf(node3, args["beforeMessageId"] ?? args["before"]);
-    const view = this.requireView(args["sheetId"]);
-    const nodeView = view.nodes.find((n) => n.id === node3.id);
+    const ownView = this.requireView(node3.sheetId);
+    const nodeView = ownView.nodes.find((n) => n.id === node3.id);
     const conversation = {
+      conversationId: this.conversationIdOf(node3),
       title: target.kind === "domain" ? this.store.domains.get(target.id)?.name ?? node3.name : node3.name,
-      subtitle: node3.kind === "captain" ? "\u8FD9\u4E2A\u9879\u76EE\u7684\u603B\u7BA1\uFF0C\u5E2E\u4F60\u5F20\u7F57\u5168\u961F" : node3.duty,
-      ...nodeView === void 0 ? {} : { status: nodeView.badge.state, statusNote: nodeView.badge.note },
+      subtitle: node3.kind === "captain" && node3.sheetId === args["sheetId"] ? "\u8FD9\u4E2A\u9879\u76EE\u7684\u603B\u7BA1\uFF0C\u5E2E\u4F60\u5F20\u7F57\u5168\u961F" : node3.duty,
+      // 读取快照的状态保持对象形（§12.2）；推送里的 status 才是字符串。
+      ...nodeView === void 0 ? {} : { status: { state: nodeView.badge.state, note: nodeView.badge.note } },
       messages: page.messages.map(({ seq: _seq, ...m }) => m),
       more: page.more,
       requirements: node3.requirements.map(({ text, at: at2, fresh }) => ({ text, at: at2, fresh })),
       quickReplies: ["\u4F60\u73B0\u5728\u5728\u505A\u4EC0\u4E48\uFF1F", "\u63D0\u4E00\u4E2A\u65B0\u8981\u6C42", "\u8BA9\u5B83\u6539\u56DE\u6765"],
-      canSend: nodeView?.can.talk ?? false
+      canSend: (nodeView?.can.talk ?? false) && node3.sessionId !== void 0
     };
     return conversation;
   }
-  /** 对话目标 → 那位队员。队长就是这张图纸的队长；圈说话，第一版由圈主或队长代答（ADR-008）。 */
+  /**
+   * 对话目标 → 那位队员（§12.2、§12.4）。队长就是这张图纸的队长；圈有圈主找圈主，
+   * 没有圈主找母体队长——不悄悄改派给这张图纸的队长。
+   */
   resolveTarget(sheetId, target) {
     if (sheetId === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8BF4\u7684\u662F\u54EA\u5F20\u56FE\u7EB8", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u5F20");
     if (target.kind === "node") return this.requireNode(sheetId, target.id);
-    const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
-    if (target.kind === "captain" || target.kind === "domain") {
-      if (target.kind === "domain") {
-        const domain3 = this.requireDomain(sheetId, target.id);
-        if (domain3.ownerId !== void 0) return this.requireNode(sheetId, domain3.ownerId);
-      }
+    if (target.kind === "captain") {
+      const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
       if (captain === void 0) throw new KernelError("assembling", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
       return captain;
     }
-    throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8981\u8DDF\u8C01\u8BF4\u8BDD", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+    const domain3 = this.requireDomain(sheetId, target.id);
+    if (domain3.ownerId !== void 0) return this.requireNode(sheetId, domain3.ownerId);
+    return this.motherCaptain();
+  }
+  /**
+   * 母体队长：看管母体定义的万神殿队伍的队长（§12.4、ADR-008）。是谁记在 meta 里
+   * （部署把队伍搬进来时指定，不硬编码名字或编号）；万神殿图纸上的队长入口和
+   * 项目图纸的圈入口指向同一段会话。还没就位就如实说，不虚报送达。
+   */
+  motherCaptain() {
+    const meta5 = this.store.meta.get("motherCaptain");
+    const captain = meta5?.kind === "mother-captain" ? this.store.nodes.get(meta5.nodeId) : void 0;
+    if (captain === void 0 || captain.kind !== "captain" || captain.departedAt !== void 0) {
+      throw new KernelError("assembling", "\u6682\u65F6\u627E\u4E0D\u5230\u8D1F\u8D23\u8FD9\u9879\u672C\u4E8B\u7684\u961F\u5458", "\u4F60\u7684\u8BDD\u6CA1\u4E22\uFF1A\u7B49\u4E00\u4F1A\u513F\u518D\u8BF4\u4E00\u6B21\uFF1B\u8FD8\u4E0D\u884C\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55");
+    }
+    return captain;
+  }
+  /**
+   * 指定母体队长（部署把万神殿队伍搬进来时调一次）。已经指定过就是空操作——
+   * 第一位是看管母体定义的那位，不被后来的队伍悄悄顶替。
+   */
+  designateMotherCaptain(nodeId) {
+    const node3 = this.store.nodes.get(nodeId);
+    if (node3 === void 0 || node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u6BCD\u4F53\u961F\u957F\u5F97\u662F\u4E00\u4F4D\u961F\u957F", "\u770B\u770B\u961F\u4F0D\u6863\u6848"));
+    const existing = this.store.meta.get("motherCaptain");
+    if (existing?.kind === "mother-captain") {
+      if (existing.nodeId !== nodeId) this.log.warn(`kernel: mother captain stays ${existing.nodeId}; ignored ${nodeId}`);
+      return Promise.resolve();
+    }
+    return this.store.meta.put("motherCaptain", { kind: "mother-captain", nodeId }).then(() => {
+      this.log.info(`kernel: mother captain is ${nodeId}`);
+    });
+  }
+  /** 一段真实会话的编号（§12.5）：有原生会话就用它的编号，各入口相同；还没出生先拿队员编号顶，出生换了原生会话就换编号。 */
+  conversationIdOf(node3) {
+    return node3.sessionId ?? `unborn:${node3.id}`;
   }
   /**
    * 翻一页对话。带 beforeMessageId 时往前翻，游标找不到如实报错（不悄悄退回第一页）；
    * 返回这一页（最多 limit 条，从旧到新）和“前面还有没有”。
+   * 系统说明和会话消息按同一顺序混排、同一个游标翻页（§12.2）：说明拿它出生时会话里
+   * 最新的 seq 加一小步，排在说它那句话之后、下一句之前。
    */
   async conversationOf(node3, beforeMessageId, limit = 50) {
     const notes = this.systemNotes.get(node3.id) ?? [];
-    if (node3.sessionId === void 0) return { messages: [...notes].slice(-limit), more: false };
-    const ref = refOf(node3);
-    const all = await this.agents.conversation(ref, { limit: Number.MAX_SAFE_INTEGER });
-    let eligible = all.filter((m) => m.text.trim() !== "");
-    if (beforeMessageId !== void 0 && beforeMessageId !== "") {
-      const cursor = all.find((m) => m.id === beforeMessageId);
-      if (cursor === void 0 || cursor.seq === void 0) throw new KernelError("unknown", "\u7FFB\u4E0D\u5230\u90A3\u4E00\u9875\u4E86", "\u56DE\u5230\u6700\u65B0\u7684\u5BF9\u8BDD\u518D\u6765");
-      eligible = eligible.filter((m) => (m.seq ?? 0) < cursor.seq);
+    let spoken = [];
+    if (node3.sessionId !== void 0) {
+      const all = await this.agents.conversation(refOf(node3), { limit: Number.MAX_SAFE_INTEGER });
+      const maxSeq = all.reduce((max, m) => Math.max(max, m.seq ?? 0), 0);
+      if (maxSeq > (this.lastSeq.get(node3.id) ?? 0)) this.lastSeq.set(node3.id, maxSeq);
+      spoken = all.filter((m) => m.text.trim() !== "").map((m) => ({ ...m, text: m.by === "user" ? m.text.replace(MARKER_LEADING, "") : m.text }));
     }
-    const spoken = eligible.map((m) => ({ ...m, text: m.by === "user" ? m.text.replace(MARKER_LEADING, "") : m.text }));
-    const merged = [...spoken, ...notes].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at));
-    const messages = beforeMessageId === void 0 ? merged.slice(-limit) : merged.slice(-limit);
+    const merged = [...spoken, ...notes].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+    if (beforeMessageId !== void 0 && beforeMessageId !== "") {
+      const at2 = merged.findIndex((m) => m.id === beforeMessageId);
+      if (at2 === -1) throw new KernelError("unknown", "\u7FFB\u4E0D\u5230\u90A3\u4E00\u9875\u4E86", "\u56DE\u5230\u6700\u65B0\u7684\u5BF9\u8BDD\u518D\u6765");
+      const start = Math.max(0, at2 - limit);
+      return { messages: merged.slice(start, at2), more: start > 0 };
+    }
+    const messages = merged.slice(-limit);
     return { messages, more: merged.length > messages.length };
+  }
+  /** 系统说明排在哪：会话里最新一句之后一小步；同一底数上几句说明依次再挪一小步。 */
+  async noteSeqFor(node3) {
+    let base = this.lastSeq.get(node3.id);
+    if (base === void 0) {
+      base = 0;
+      if (node3.sessionId !== void 0) {
+        try {
+          const latest = await this.agents.conversation(refOf(node3), { limit: 1 });
+          base = latest.at(-1)?.seq ?? 0;
+        } catch (error123) {
+          this.log.warn(`kernel: could not place a note in ${node3.id}'s conversation: ${String(error123)}`);
+        }
+      }
+      this.lastSeq.set(node3.id, base);
+    }
+    const entry = this.noteTicks.get(node3.id);
+    const tick = entry !== void 0 && entry.base === base ? entry.tick + 1 : 1;
+    this.noteTicks.set(node3.id, { base, tick });
+    return base + Math.min(tick, 999) / 1e3;
   }
   // ================================================================
   // 命令：每张图纸一条队，按到的顺序办
@@ -1300,6 +1372,29 @@ var Kernel = class {
         const who = nodeId === void 0 ? "" : named(this.store.nodes.get(nodeId)?.name ?? "\u961F\u5458");
         return () => ({ kind: "domain.settings-changed", by, said: say("\u4F60", "\u8C03\u4E86\u4E00\u9879", `${named(domain3.name)}\u7684${spec.label}`, `\u8C03\u4E86${named(domain3.name)}\uFF1A${spec.label}${who}\u6539\u4E3A${label}`), writes: [{ table: "domains", key: domain3.id, value: { ...domain3, settings } }] });
       }
+      case "domain.talk": {
+        const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
+        const node3 = this.resolveTarget(sheetId, { kind: "domain", id: domain3.id });
+        if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
+        if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+        const text = envelope.payload.text;
+        let messageId;
+        return {
+          kind: "flow.user-said",
+          by,
+          said: say("\u4F60", "\u8DDF\u5708\u8BF4\u4E86\u4E00\u53E5\u8BDD", named(domain3.name), `\u8DDF${named(domain3.name)}\u8BF4\u4E86\u4E00\u53E5\u8BDD`),
+          writes: [],
+          // 话先送到，才算说过；送不到就不记。
+          beforeCommit: async () => {
+            messageId = (await this.agents.send(refOf(node3), `${markerText({ kind: "talk" })} ${text}`, { kind: "talk" })).messageId;
+          },
+          echo: () => ({ id: messageId ?? newId("m"), by: "user", text, at: this.clock.now() }),
+          after: async () => {
+            this.activity.set(node3.id, "\u6B63\u5728\u60F3\u4F60\u521A\u624D\u8BF4\u7684\u8BDD");
+            await this.pushConversation(node3);
+          }
+        };
+      }
       // ---------- 批注 ----------
       case "annotation.create": {
         const anchor3 = this.requireAnchor(sheetId, envelope.payload.anchor);
@@ -1332,6 +1427,74 @@ var Kernel = class {
         if (record3.status === "cancelled" || record3.status === "done") throw new KernelError("conflict", "\u8FD9\u6761\u6279\u6CE8\u5DF2\u7ECF\u6536\u5C3E\u4E86", "\u4E0D\u7528\u518D\u56DE");
         const text = envelope.payload.text;
         return () => ({ kind: "annotation.status", by, said: say("\u4F60", "\u56DE\u4E86\u4E00\u53E5\u6279\u6CE8", "", "\u56DE\u4E86\u4E00\u53E5\u6279\u6CE8"), writes: [{ table: "annotations", key: record3.id, value: { ...record3, replies: [...record3.replies, { by: "user", at: this.clock.now(), text }] } }], after: () => this.notifyAnchor(sheet, record3.anchor, `${markerText({ kind: "annotation", id: record3.id })} \u4F60\u53C8\u8BF4\u4E86\u4E00\u53E5\uFF1A${text}`, record3.id) });
+      }
+      case "negotiation.decide": {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
+        if (negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u8FD8\u6CA1\u8F6E\u5230\u7528\u6237\u5B9A", "\u7B49\u961F\u957F\u628A\u5B83\u5E26\u6765");
+        const chosenText = envelope.payload.choice === "a" || envelope.payload.choice === "b" ? negotiation.rounds.flatMap((round) => round.turns).filter((turn) => turn.by === negotiation.parties[envelope.payload.choice === "a" ? 0 : 1]).at(-1)?.text : envelope.payload.choice.text;
+        const answer = chosenText ?? negotiation.topic;
+        const edge = negotiation.about.kind === "edge" ? this.store.edges.get(negotiation.about.id) : void 0;
+        return (changeId) => {
+          const said = say("\u4F60", "\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF", negotiation.topic, `\u4F60\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF\uFF1A${excerpt(answer)}`);
+          const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "decided", outcome: { kind: edge === void 0 ? "external-question" : "contract-change", changeId } } }];
+          if (edge !== void 0) writes.push({ table: "edges", key: edge.id, value: { ...edge, contract: { ...edge.contract, what: answer, version: edge.contract.version + 1, changedBy: "negotiation", changeId } } });
+          return {
+            kind: "negotiation.decided",
+            by,
+            said,
+            writes,
+            toast: said.text,
+            after: async () => {
+              await this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u4F60\u5B9A\u4E86\uFF1A${answer}\u3002\u63A5\u7740\u5E72\u3002`);
+              this.pushNegotiation(negotiation.id);
+            }
+          };
+        };
+      }
+      case "negotiation.grant": {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
+        if (negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u8FD8\u4E0D\u7528\u52A0\u8F6E", "\u7B49\u5B83\u505C\u4F4F\u518D\u5B9A");
+        const added = envelope.payload.rounds;
+        return () => ({
+          kind: "negotiation.budget-granted",
+          by,
+          said: say("\u4F60", "\u591A\u7ED9\u4E86\u5546\u91CF\u6B21\u6570", negotiation.topic, `\u4F60\u591A\u7ED9\u4E86${added}\u6B21\u5546\u91CF`),
+          writes: [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, budget: negotiation.budget + added, status: "open", awaitingNodeId: negotiation.openedBy } }],
+          toast: true,
+          after: async () => {
+            const current = this.store.negotiations.get(negotiation.id);
+            const opener = this.store.nodes.get(current.openedBy);
+            if (opener?.sessionId !== void 0) {
+              const other = this.store.nodes.get(current.parties.find((p) => p !== opener.id) ?? "");
+              await this.agents.send(refOf(opener), `[\u5546\u91CF #${current.id} \u7B2C ${current.rounds.length + 1} \u8F6E \xB7 \u56DE\u590D\u65F6\u8BF7\u4EE5\u300C\u5546\u91CF ${current.id}\u300D\u5F00\u5934] \u7528\u6237\u591A\u7ED9\u4E86${added}\u6B21\u5546\u91CF\u3002\u8BF7\u7EE7\u7EED\u3002`, { kind: "negotiation", id: current.id, round: current.rounds.length + 1 });
+              if (other !== void 0 && other.sessionId !== void 0) await this.agents.send(refOf(other), `[\u5546\u91CF #${current.id} \u7B2C ${current.rounds.length + 1} \u8F6E] \u7528\u6237\u591A\u7ED9\u4E86${added}\u6B21\u5546\u91CF\u3002`, { kind: "notice" });
+            }
+            this.pushNegotiation(negotiation.id);
+          }
+        });
+      }
+      case "negotiation.talk": {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
+        if (negotiation.status !== "open" && negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u5DF2\u7ECF\u6536\u5C3E\u4E86", "");
+        return () => ({
+          kind: "flow.user-said",
+          by,
+          said: say("\u4F60", "\u53C2\u4E0E\u5546\u91CF", negotiation.topic, `\u4F60\u63D2\u4E86\u4E00\u53E5\uFF1A${excerpt(envelope.payload.text)}`),
+          writes: [],
+          after: () => this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u7528\u6237\u8BF4\uFF1A${envelope.payload.text}`)
+        });
+      }
+      case "negotiation.pause": {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
+        if (negotiation.status !== "open" && negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u5DF2\u7ECF\u6536\u5C3E\u4E86", "");
+        return () => ({
+          kind: "negotiation.cancelled",
+          by,
+          said: say("\u4F60", "\u53EB\u505C\u4E86\u8FD9\u573A\u5546\u91CF", negotiation.topic, `\u4F60\u53EB\u505C\u4E86\u8FD9\u573A\u5546\u91CF`),
+          writes: [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "cancelled", awaitingNodeId: void 0 } }],
+          toast: true,
+          after: () => this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u7528\u6237\u53EB\u505C\u4E86\u8FD9\u573A\u5546\u91CF\u3002\u5148\u4E0D\u7EE7\u7EED\u4E86\u3002`)
+        });
       }
       // ---------- 撤销与重做 ----------
       case "undo":
@@ -1511,23 +1674,31 @@ var Kernel = class {
   onAgentMessage(sessionId, message) {
     const node3 = this.nodeBySession.get(sessionId);
     if (node3 === void 0) return;
+    if (message.seq !== void 0 && message.seq > (this.lastSeq.get(node3.id) ?? 0)) this.lastSeq.set(node3.id, message.seq);
     if (message.by !== "node") return;
     const sheet = this.store.sheets.get(node3.sheetId);
     if (sheet === void 0) return;
+    void this.onNegotiationReply(node3, message).catch((error123) => {
+      this.log.error(`kernel: negotiation reply failed: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+    });
     void this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.node-said", say(named(node3.name), "\u8BF4\u4E86\u4E00\u53E5\u8BDD", "", `${named(node3.name)}\u56DE\u4E86\u4E00\u53E5\u8BDD`), []);
     void this.pushConversation(node3);
   }
   onAgentError(sessionId, problem) {
     const node3 = this.nodeBySession.get(sessionId);
     if (node3 === void 0) return;
-    const notes = this.systemNotes.get(node3.id) ?? [];
     const said = say(named(node3.name), "\u9047\u5230\u4E00\u4E2A\u95EE\u9898", "", `${named(node3.name)}\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF1A${problem}`);
-    notes.push({ id: newId("s"), by: "system", text: said.text, at: this.clock.now() });
-    this.systemNotes.set(node3.id, notes);
-    this.emit({ kind: "error", sheetId: node3.sheetId, error: { code: "unknown", message: said.text, whatYouCanDo: "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } });
-    const sheet = this.store.sheets.get(node3.sheetId);
-    if (sheet !== void 0) void this.commitFlow(sheet, { kind: "system" }, "flow.problem", said, []);
-    void this.pushConversation(node3);
+    void this.noteSeqFor(node3).then((seq) => {
+      const notes = this.systemNotes.get(node3.id) ?? [];
+      notes.push({ id: newId("s"), by: "system", text: said.text, at: this.clock.now(), seq });
+      this.systemNotes.set(node3.id, notes);
+      this.emit({ kind: "error", sheetId: node3.sheetId, error: { code: "unknown", message: said.text, whatYouCanDo: "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } });
+      const sheet = this.store.sheets.get(node3.sheetId);
+      if (sheet !== void 0) void this.commitFlow(sheet, { kind: "system" }, "flow.problem", said, []);
+      void this.pushConversation(node3);
+    }).catch((error123) => {
+      this.log.error(`kernel: could not note a problem for ${node3.id}: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+    });
   }
   /**
    * 有新话了，把这位队员的对话推给界面。目标一律是它实际的 node 编号（对账 §1.2）；
@@ -1540,6 +1711,7 @@ var Kernel = class {
     const base = {
       kind: "conversation",
       sheetId: node3.sheetId,
+      conversationId: this.conversationIdOf(node3),
       messages,
       requirements: node3.requirements.map(({ text, at: at2, fresh }) => ({ text, at: at2, fresh })),
       ...badge === void 0 ? {} : { status: badge.state, statusNote: badge.note }
@@ -1558,8 +1730,9 @@ var Kernel = class {
       const id2 = `${sheet.id}_${seq}`;
       const at2 = this.clock.now();
       const current = this.store.sheets.get(sheet.id);
-      const suppliedSheet = writes.find((w) => w.table === "sheets")?.value;
-      const otherWrites = writes.filter((w) => w.table !== "sheets");
+      const resolved = typeof writes === "function" ? writes(id2) : writes;
+      const suppliedSheet = resolved.find((w) => w.table === "sheets")?.value;
+      const otherWrites = resolved.filter((w) => w.table !== "sheets");
       const all = [...otherWrites, { table: "sheets", key: sheet.id, value: { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at2 } }];
       const change = { id: id2, sheetId: sheet.id, seq, at: at2, by, kind, before: await this.beforeOf(all), after: all, note: said.text, applied: false };
       await this.store.changes.put(id2, change);
@@ -1711,6 +1884,203 @@ var Kernel = class {
     const node3 = this.nodeBySession.get(sessionId);
     if (node3 === void 0) throw new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4");
     return node3;
+  }
+  // ================================================================
+  // 商量中继（negotiation-runtime §3，ADR-006）：内核数轮、到点拦、往上转
+  // ================================================================
+  /** 进行中或刚收尾的商量，界面点气泡用。 */
+  liveNegotiations(sheetId) {
+    return this.ctx.negotiationsOf(sheetId).filter((n) => n.status !== "cancelled");
+  }
+  /** 商量的预算：先看这根线 to 队员"所在的框"的 maxRounds，没有用默认 5（negotiation-runtime §3.2）。 */
+  budgetFor(edge) {
+    const boxed = this.ctx.domainsOfNode(edge.to).find((d) => d.shape === "frame");
+    const value = boxed?.settings.sheet["maxRounds"];
+    return typeof value === "number" && value >= 1 ? Math.floor(value) : 5;
+  }
+  /** 队员接不了，开始一场商量（raise_issue 工具调它）。第 1 轮的上半句当场发给对方。 */
+  raiseIssue(sessionId, edgeId, topic, want, promptMessageId) {
+    const node3 = this.nodeBySession.get(sessionId);
+    const edge = this.store.edges.get(edgeId);
+    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
+    if (edge === void 0 || edge.to !== node3.id) return Promise.reject(new KernelError("edge-missing", "\u8FD9\u6839\u7EBF\u4E0D\u662F\u4EA4\u5230\u4F60\u624B\u4E0A\u7684", "\u770B\u770B\u8FDE\u5230\u54EA\u4E86"));
+    const from = this.store.nodes.get(edge.from);
+    if (from === void 0 || from.departedAt !== void 0) return Promise.reject(new KernelError("node-busy", "\u4E0A\u6E38\u90A3\u4F4D\u4E0D\u5728\u4E86", "\u8DDF\u961F\u957F\u8BF4"));
+    if (from.sessionId === void 0) return Promise.reject(new KernelError("assembling", `${named(from.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49"));
+    const sheet = this.store.sheets.get(edge.sheetId);
+    const id2 = newId("n");
+    const short = this.edgeShort(edge);
+    const negotiation = {
+      id: id2,
+      sheetId: sheet.id,
+      about: { kind: "edge", id: edge.id, label: this.edgeShort(edge) },
+      parties: [from.id, node3.id],
+      openedBy: node3.id,
+      topic,
+      rounds: [{ n: 1, turns: [{ by: node3.id, text: `\u5173\u4E8E${short}\uFF1A${topic}\u3002\u6211\u8981\u7684\u662F\uFF1A${want}`, messageId: promptMessageId, at: this.clock.now() }], at: this.clock.now() }],
+      budget: this.budgetFor(edge),
+      awaitingNodeId: from.id,
+      status: "open",
+      startedAt: this.clock.now()
+    };
+    const said = say(named(node3.name), "\u5F00\u4E86\u4E00\u573A\u5546\u91CF", short, `${named(node3.name)}\u63A5\u4E0D\u4E86${short}\u4E0A\u7684\u6D3B\uFF0C\u548C${named(from.name)}\u5546\u91CF\u8D77\u6765\u4E86`);
+    return this.commitAs(sheet, { kind: "node", id: node3.id }, "negotiation.opened", said, [{ table: "negotiations", key: id2, value: negotiation }]).then(async (change) => {
+      await this.forwardTurn(negotiation, from, `[\u5546\u91CF #${id2} \u7B2C 1 \u8F6E \xB7 \u56DE\u590D\u65F6\u8BF7\u4EE5\u300C\u5546\u91CF ${id2}\u300D\u5F00\u5934] \u5173\u4E8E${short}\uFF1A${topic}\u3002\u6211\u8981\u7684\u662F\uFF1A${want}`);
+      return { negotiationId: id2, changeId: change.id };
+    });
+  }
+  /**
+   * 队员说：谈成了（agree 工具调它）。带提案就写回线上的约定；带坑就记一条填好的坑。
+   * 记账要确定信号，所以只认工具调用，不认话里的"行/好"（negotiation-runtime §3.4）。
+   */
+  agree(sessionId, negotiationId, proposal = {}) {
+    const node3 = this.nodeBySession.get(sessionId);
+    const negotiation = this.store.negotiations.get(negotiationId);
+    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
+    if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId) return Promise.reject(new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21"));
+    if (!negotiation.parties.includes(node3.id)) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u573A\u5546\u91CF\u7684\u90A3\u4E00\u65B9", ""));
+    if (negotiation.status !== "open") return Promise.reject(new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u5DF2\u7ECF\u6536\u5C3E\u4E86", ""));
+    const sheet = this.store.sheets.get(negotiation.sheetId);
+    const edge = negotiation.about.kind === "edge" ? this.store.edges.get(negotiation.about.id) : void 0;
+    const agreedWhat = proposal.what ?? negotiation.rounds.flatMap((round) => round.turns).at(-1)?.text ?? negotiation.topic;
+    const said = say(named(node3.name), "\u548C\u5BF9\u65B9\u5546\u91CF\u597D\u4E86", negotiation.topic, `${named(node3.name)}\u548C${named(this.store.nodes.get(negotiation.parties.find((p) => p !== node3.id) ?? "")?.name ?? "\u5BF9\u65B9")}\u5546\u91CF\u597D\u4E86\uFF1A${excerpt(agreedWhat)}`);
+    const pitId = proposal.pit !== void 0 && proposal.fix !== void 0 ? newId("a") : void 0;
+    return this.commitAs(sheet, { kind: "negotiation", id: negotiation.id }, "negotiation.agreed", said, (changeId) => {
+      const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "agreed", awaitingNodeId: void 0, outcome: { kind: "contract-change", changeId } } }];
+      if (edge !== void 0) {
+        writes.push({ table: "edges", key: edge.id, value: { ...edge, contract: { ...edge.contract, what: agreedWhat, terms: proposal.terms ?? edge.contract.terms, version: edge.contract.version + 1, changedBy: "negotiation", changeId } } });
+      }
+      if (pitId !== void 0 && proposal.pit !== void 0 && proposal.fix !== void 0) {
+        writes.push({ table: "annotations", key: pitId, value: { id: pitId, sheetId: sheet.id, kind: "pit", anchor: { kind: "edge", id: negotiation.about.id }, text: proposal.pit, fix: proposal.fix, author: "user", createdAt: this.clock.now(), status: "filled", replies: [], changes: [changeId] } });
+      }
+      return writes;
+    }).then(async (change) => {
+      const newContract = edge !== void 0 ? `\u4EE5\u540E\u8FD9\u6839\u7EBF\u4E0A\u4EA4\u7684\u662F\uFF1A${agreedWhat}${(proposal.terms ?? edge.contract.terms).length > 0 ? `\u3002\u7EA6\u5B9A\uFF1A${(proposal.terms ?? edge.contract.terms).join("\uFF1B")}` : ""}` : "";
+      await this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u5546\u91CF\u597D\u4E86\u3002${newContract}\u63A5\u7740\u5E72\u3002`);
+      await this.pushNegotiation(negotiation.id);
+      return { changeId: change.id };
+    });
+  }
+  /** 队长（树根）能处理的仲裁直接写回连线；只有用户知道的事由队长调用 DSH 的 ask_user_question。 */
+  decideNegotiation(sessionId, negotiationId, decision, reason) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0 || node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u5B9A\u8FD9\u573A\u5546\u91CF", "\u628A\u4E24\u8FB9\u7684\u4E3B\u610F\u4EA4\u7ED9\u961F\u957F"));
+    const negotiation = this.store.negotiations.get(negotiationId);
+    if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId) return Promise.reject(new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21"));
+    if (negotiation.status !== "escalated") return Promise.reject(new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u8FD8\u6CA1\u5347\u7ED9\u961F\u957F", "\u7B49\u5B83\u4EEC\u8C08\u6EE1\u6B21\u6570"));
+    const edge = negotiation.about.kind === "edge" ? this.store.edges.get(negotiation.about.id) : void 0;
+    const sheet = this.store.sheets.get(node3.sheetId);
+    const said = say(named(node3.name), "\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF", negotiation.topic, `${named(node3.name)}\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF\uFF1A${excerpt(decision)}`);
+    return this.commitAs(sheet, { kind: "node", id: node3.id }, "negotiation.decided", said, (changeId) => {
+      const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "decided", outcome: { kind: edge === void 0 ? "external-question" : "contract-change", changeId } } }];
+      if (edge !== void 0) writes.push({ table: "edges", key: edge.id, value: { ...edge, contract: { ...edge.contract, what: decision, version: edge.contract.version + 1, changedBy: "negotiation", changeId } } });
+      return writes;
+    }).then(async (change) => {
+      await this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u961F\u957F\u5B9A\u4E86\uFF1A${decision}\u3002\u7406\u7531\uFF1A${reason}\u3002\u63A5\u7740\u5E72\u3002`);
+      this.pushNegotiation(negotiation.id);
+      return { changeId: change.id };
+    });
+  }
+  /** 队员回话落在会话里时，内核从这边接手记轮（negotiation-runtime §3.3）：
+   * 只认 awaitingNodeId 那位、以「商量 #id」开头的话——确定信号，不靠猜。
+   * 一轮 = 双方各一句；记满 budget 轮没人 agree → escalated，不再转发，报队长。
+   */
+  async onNegotiationReply(node3, message) {
+    const match = /^\s*商量\s*(n-[0-9a-f]+)/.exec(message.text);
+    if (match === null) return;
+    const id2 = match[1];
+    const negotiation = this.store.negotiations.get(id2);
+    if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId || negotiation.status !== "open") return;
+    if (negotiation.awaitingNodeId !== node3.id) return;
+    const sheet = this.store.sheets.get(negotiation.sheetId);
+    const body = message.text.replace(/^\s*商量\s*n-[0-9a-f]+[:：]?\s*/, "").trim() || message.text;
+    const at2 = this.clock.now();
+    const lastRound = negotiation.rounds.at(-1);
+    let rounds;
+    if (lastRound !== void 0 && lastRound.turns.length === 1 && lastRound.turns[0]?.by !== node3.id) {
+      rounds = { ...lastRound, turns: [...lastRound.turns, { by: node3.id, text: body, messageId: message.id, at: at2 }] };
+      const next2 = negotiation.rounds.slice(0, -1).concat(rounds);
+      const other2 = this.store.nodes.get(lastRound.turns[0]?.by ?? "");
+      const current2 = await this.commitRound(sheet, negotiation, next2, `${named(node3.name)}\u56DE\u4E86${other2 ? named(other2.name) : "\u5BF9\u65B9"}\u4E00\u53E5`);
+      if (current2.status !== "escalated" && other2 !== void 0 && other2.sessionId !== void 0) {
+        await this.agents.send(refOf(other2), `[\u5546\u91CF #${negotiation.id} \u7B2C ${next2.length} \u8F6E] ${body}`, { kind: "negotiation", id: negotiation.id, round: next2.length });
+      }
+      await this.pushNegotiation(id2);
+      return;
+    }
+    rounds = { n: negotiation.rounds.length + 1, turns: [{ by: node3.id, text: body, messageId: message.id, at: at2 }], at: at2 };
+    const next = [...negotiation.rounds, rounds];
+    const said = say(named(node3.name), "\u53C8\u5F00\u53E3\u5546\u91CF\u4E86", negotiation.topic, `${named(node3.name)}\u5728\u5546\u91CF\u91CC\u8BF4\u4E86\u4E00\u53E5`);
+    const current = await this.commitRound(sheet, negotiation, next, said.text, said);
+    await this.pushNegotiation(id2);
+    const other = this.store.nodes.get(negotiation.parties.find((p) => p !== node3.id) ?? "");
+    if (current.status !== "escalated" && other !== void 0 && other.sessionId !== void 0) {
+      await this.agents.send(refOf(other), `[\u5546\u91CF #${negotiation.id} \u7B2C ${next.length} \u8F6E] ${body}`, { kind: "negotiation", id: negotiation.id, round: next.length });
+    }
+  }
+  /** 把一轮记进改动流（negotiation.round），并看预算到没到。 */
+  async commitRound(sheet, negotiation, rounds, note, said) {
+    const closed = rounds.length >= negotiation.budget && rounds.at(-1)?.turns.length === 2;
+    const nextStatus = closed ? "escalated" : "open";
+    const nextAwaiting = closed ? void 0 : this.store.nodes.get(negotiation.parties.find((p) => p !== rounds.at(-1)?.turns.at(-1)?.by) ?? "")?.id;
+    const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, rounds, status: nextStatus, awaitingNodeId: nextAwaiting } }];
+    const text = closed ? `${note}\uFF1B\u5546\u91CF\u6B21\u6570\u7528\u5B8C\u4E86\uFF0C\u9700\u8981\u961F\u957F\u5B9A` : note;
+    const who = { kind: "node", id: negotiation.parties[0] };
+    await this.commitAs(sheet, who, closed ? "negotiation.escalated" : "negotiation.round", said ?? say("\u5B83\u4EEC", "\u5546\u91CF\u4E86\u4E00\u53E5", negotiation.topic, text), writes);
+    if (closed) {
+      const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === "captain");
+      const parties = negotiation.parties.map((p) => this.store.nodes.get(p)).filter((n) => n !== void 0);
+      const summaryFor = (nodeId) => {
+        const turns = rounds.flatMap((r) => r.turns).filter((t) => t.by === nodeId).at(-1)?.text ?? "";
+        return excerpt(turns, 80);
+      };
+      const summary = `${parties.map((p) => `${named(p.name)}\u7684\u4E3B\u610F\uFF1A${summaryFor(p.id)}`).join("\uFF1B")}\u3002\u4F60\u80FD\u5B9A\u5417\uFF1F\u5B9A\u4E0D\u4E86\uFF0C\u628A\u95EE\u9898\u5E26\u7ED9\u7528\u6237\u3002`;
+      if (captain?.sessionId !== void 0) {
+        await this.agents.send(refOf(captain), `${markerText({ kind: "task", id: negotiation.id })} ${named(parties[0]?.name ?? "")}\u548C${named(parties[1]?.name ?? "")}\u4E3A${negotiation.about.label}\u5546\u91CF\u4E86${negotiation.budget}\u8F6E\u6CA1\u8C08\u62E2\u3002${summary} \u53EF\u7528 negotiation_status \u5DE5\u5177\u67E5\u8BE6\u60C5\u3002`, { kind: "task", id: negotiation.id });
+      }
+      await this.pushNegotiation(negotiation.id);
+    }
+    const current = this.store.negotiations.get(negotiation.id);
+    if (current === void 0) throw new Error(`negotiation '${negotiation.id}' disappeared after recording a round`);
+    return current;
+  }
+  /** 转发一轮的开场话给对方。 */
+  async forwardTurn(negotiation, to, text) {
+    await this.agents.send(refOf(to), text, { kind: "negotiation", id: negotiation.id, round: negotiation.rounds.length + 1 });
+    await this.store.negotiations.update(negotiation.id, (n) => ({ ...n, awaitingNodeId: to.id }));
+  }
+  async notifyParties(negotiation, text) {
+    for (const partyId of negotiation.parties) {
+      const node3 = this.store.nodes.get(partyId);
+      if (node3 === void 0 || node3.sessionId === void 0) continue;
+      await this.agents.send(refOf(node3), text, { kind: "notice" });
+    }
+  }
+  /** 商量变了，推给界面（气泡和面板的数据源是 Negotiation.rounds，不读会话）。 */
+  pushNegotiation(id2) {
+    const record3 = this.store.negotiations.get(id2);
+    if (record3 === void 0) return;
+    const view = projectNegotiation(this.ctx, record3);
+    this.emit({ kind: "negotiation.turn", id: id2, view, ...record3.status === "open" && record3.awaitingNodeId !== void 0 ? { speaking: record3.parties[0] === record3.awaitingNodeId ? "A" : "B" } : { speaking: null } });
+    this.pushChange(record3.sheetId);
+  }
+  /** 队长（仲裁）用：全队进行中的商量，谁跟谁、第几轮、上限、双方最后一句（negotiation.status 工具的数据）。 */
+  negotiationStatus(sessionId, negotiationId) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
+    const sheet = this.store.sheets.get(node3.sheetId);
+    if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    const list = this.liveNegotiations(sheet.id).filter((n) => negotiationId === void 0 || n.id === negotiationId);
+    return Promise.resolve(list.map((n) => ({
+      id: n.id,
+      parties: n.parties.map((p) => this.store.nodes.get(p)?.name ?? "?"),
+      about: n.about.label,
+      topic: n.topic,
+      round: n.rounds.length,
+      budget: n.budget,
+      status: n.status,
+      lastTurns: n.rounds.at(-1)?.turns.map((t) => `${this.store.nodes.get(t.by)?.name ?? "?"}\uFF1A${excerpt(t.text, 60)}`) ?? []
+    })));
   }
   nextAccent(sheetId) {
     const used = new Set(this.ctx.nodesOf(sheetId).map((n) => n.accent));
@@ -21605,7 +21975,10 @@ var NegotiationRecordSchema = external_exports.object({
   openedBy: id(),
   topic: external_exports.string(),
   rounds: external_exports.array(RoundSchema),
+  /** 默认从 5 轮起；每次追加由用户授权的新轮数记在这里。 */
   budget: external_exports.number().int().nonnegative(),
+  /** 内核此刻在等谁回应；不依赖队员自己数。 */
+  awaitingNodeId: id().optional(),
   status: NegotiationStatusSchema,
   startedAt: at(),
   outcome: external_exports.object({ kind: external_exports.enum(["contract-change", "cognition-update", "external-question"]), changeId: id().optional(), questionId: id().optional() }).optional()
@@ -21749,7 +22122,9 @@ var MetaRecordSchema = external_exports.discriminatedUnion("kind", [
   /** 键 `cursor`：改动的流水号，一直往前数，不用时间戳（时钟会倒）。 */
   external_exports.object({ kind: external_exports.literal("cursor"), seq: external_exports.number().int().nonnegative() }),
   /** 键 `sheet:<id>`：这张图纸最近的快照到第几。快照本身第一版还没存，先占位。 */
-  external_exports.object({ kind: external_exports.literal("sheet-meta"), lastSnapshotSeq: external_exports.number().int().nonnegative() })
+  external_exports.object({ kind: external_exports.literal("sheet-meta"), lastSnapshotSeq: external_exports.number().int().nonnegative() }),
+  /** 键 `motherCaptain`：母体队长是哪位（§12.4）。部署 seeded 的那支万神殿队伍的队长，不靠硬编码编号认。 */
+  external_exports.object({ kind: external_exports.literal("mother-captain"), nodeId: external_exports.string().min(1) })
 ]);
 var PANTHEON_TABLES = {
   sheets: SheetRecordSchema,
@@ -41682,12 +42057,14 @@ var MessageSchema = external_exports2.object({
   change: external_exports2.object({ id: ChangeIdSchema, note: external_exports2.string(), parts: PartsSchema.optional() }).optional()
 });
 var RequirementViewSchema = external_exports2.object({ text: external_exports2.string(), at: external_exports2.string(), fresh: external_exports2.boolean() });
+var ConversationIdSchema = external_exports2.string().min(1);
 var ConversationSchema = external_exports2.object({
+  /** 这段对话背后真实会话的编号：队员、队长、圈入口打开同一段会话时相同（契约 §12.5）。 */
+  conversationId: ConversationIdSchema,
   title: external_exports2.string(),
   subtitle: external_exports2.string(),
-  /** 顶部一行（契约 §12.2）：状态名 + 可选一句说明，如「正在工作 · 正在画第 5 页」。 */
-  status: NodeStateSchema.optional(),
-  statusNote: external_exports2.string().optional(),
+  /** 顶部一行（契约 §12.2）：读取快照保持对象形——状态名 + 一句说明。推送里的 status 才是字符串。 */
+  status: external_exports2.object({ state: NodeStateSchema, note: external_exports2.string() }).optional(),
   messages: external_exports2.array(MessageSchema),
   more: external_exports2.boolean(),
   requirements: external_exports2.array(RequirementViewSchema).optional(),
@@ -41869,10 +42246,12 @@ var PushSchema = external_exports2.discriminatedUnion("kind", [
     kind: external_exports2.literal("conversation"),
     sheetId: SheetIdSchema,
     target: ConversationTargetSchema,
+    /** 这段推送属于哪段真实会话（契约 §12.5）：界面按 (conversationId, Message.id) 合并，不认名字。 */
+    conversationId: ConversationIdSchema,
     /** 到现在为止最近的对话（最多 50 条）。界面按 Message.id 去重。 */
     messages: external_exports2.array(MessageSchema),
     requirements: external_exports2.array(RequirementViewSchema).optional(),
-    /** 对话快照那一头的状态（契约 §12.2）：状态名 + 可选一句说明。 */
+    /** 对话快照那一头的状态（契约 §12.2）：推送里是字符串状态名 + 可选一句说明。 */
     status: NodeStateSchema.optional(),
     statusNote: external_exports2.string().optional()
   }),
@@ -41890,6 +42269,9 @@ var PushSchema = external_exports2.discriminatedUnion("kind", [
 
 // ../contract/src/wire.ts
 var API_PREFIX = "/api/pantheon";
+var API_VERSION_HEADER = "x-pantheon-api-version";
+var API_ACCEPT_HEADER = "x-pantheon-accept-api-version";
+var API_SUPPORTED_HEADER = "x-pantheon-supported-api-versions";
 var COMMAND_PATH = `${API_PREFIX}/command`;
 var EVENTS_PATH = `${API_PREFIX}/events`;
 var UPLOAD_PATH = `${API_PREFIX}/upload`;
@@ -41937,8 +42319,18 @@ var BackendError = class extends Error {
     this.whatYouCanDo = whatYouCanDo;
   }
 };
-var JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
+var JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", [API_VERSION_HEADER]: String(API_VERSION) };
 var json3 = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+function versionGate(request) {
+  const accept = request.headers.get(API_ACCEPT_HEADER);
+  if (accept === null) return void 0;
+  const wanted = accept.split(",").map((v) => v.trim()).filter((v) => v !== "");
+  if (wanted.includes(String(API_VERSION))) return void 0;
+  return new Response(
+    JSON.stringify({ apiVersion: API_VERSION, ok: false, error: { code: "unknown", message: "\u754C\u9762\u7684\u7248\u672C\u548C\u540E\u53F0\u5BF9\u4E0D\u4E0A", whatYouCanDo: "\u628A\u754C\u9762\u66F4\u65B0\u5230\u6700\u65B0\u7248\u518D\u8BD5" } }),
+    { status: 406, headers: { ...JSON_HEADERS, [API_SUPPORTED_HEADER]: String(API_VERSION) } }
+  );
+}
 var failure3 = (code, message, whatYouCanDo, status = 400) => json3({ apiVersion: API_VERSION, ok: false, error: { code, message, ...whatYouCanDo === void 0 ? {} : { whatYouCanDo } } }, status);
 function errorResponse(error123, onDebug) {
   if (error123 instanceof BackendError) return failure3(error123.code, error123.message, error123.whatYouCanDo);
@@ -41973,7 +42365,7 @@ function createPantheonFeed(backend, options = {}) {
       return;
     }
     try {
-      client.controller.enqueue(encoder.encode(sseFrame(SSE_EVENT_PUSH, push, id2)));
+      client.controller.enqueue(encoder.encode(sseFrame(SSE_EVENT_PUSH, { ...push, apiVersion: API_VERSION }, id2)));
     } catch {
       close(client);
     }
@@ -42018,7 +42410,8 @@ ${sseFrame(SSE_EVENT_HELLO, hello)}`));
       headers: {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-store, no-transform",
-        "x-accel-buffering": "no"
+        "x-accel-buffering": "no",
+        [API_VERSION_HEADER]: String(API_VERSION)
       }
     });
   };
@@ -42038,11 +42431,12 @@ function createPantheonRoutes(backend, options = {}) {
   const onDebug = options.onDebug ?? (() => {
   });
   const feed = createPantheonFeed(backend, options);
+  const gated = (fetch) => async (request) => versionGate(request) ?? fetch(request);
   const command = {
     path: COMMAND_PATH,
     methods: ["POST"],
     requestBody: "buffered",
-    fetch: async (request) => {
+    fetch: gated(async (request) => {
       let body;
       try {
         body = await request.json();
@@ -42065,14 +42459,14 @@ function createPantheonRoutes(backend, options = {}) {
       } catch (error123) {
         return errorResponse(error123, onDebug);
       }
-    }
+    })
   };
-  const events = { path: EVENTS_PATH, methods: ["GET"], requestBody: "buffered", fetch: async (request) => feed.open(request) };
+  const events = { path: EVENTS_PATH, methods: ["GET"], requestBody: "buffered", fetch: gated(async (request) => feed.open(request)) };
   const upload = backend.uploadFile === void 0 ? void 0 : {
     path: UPLOAD_PATH,
     methods: ["POST"],
     requestBody: "buffered",
-    fetch: async (request) => {
+    fetch: gated(async (request) => {
       const sheetId = new URL(request.url).searchParams.get("sheetId") ?? "";
       try {
         const form = await request.formData();
@@ -42083,25 +42477,25 @@ function createPantheonRoutes(backend, options = {}) {
       } catch (error123) {
         return errorResponse(error123, onDebug);
       }
-    }
+    })
   };
   const uploadStub = {
     path: UPLOAD_PATH,
     methods: ["POST"],
     requestBody: "buffered",
-    fetch: async () => failure3("unknown", "\u4EA4\u6587\u4EF6\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u505A\u597D", "\u5148\u628A\u6587\u4EF6\u653E\u8FDB\u961F\u4F0D\u7684\u6587\u4EF6\u5939\uFF0C\u518D\u8DDF\u961F\u5458\u8BF4\u4E00\u58F0", 501)
+    fetch: gated(async () => failure3("unknown", "\u4EA4\u6587\u4EF6\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u505A\u597D", "\u5148\u628A\u6587\u4EF6\u653E\u8FDB\u961F\u4F0D\u7684\u6587\u4EF6\u5939\uFF0C\u518D\u8DDF\u961F\u5458\u8BF4\u4E00\u58F0", 501))
   };
   const reads = Object.keys(READ_PATHS).map((op) => ({
     path: READ_PATHS[op],
     methods: ["GET"],
     requestBody: "buffered",
-    fetch: async (request) => {
+    fetch: gated(async (request) => {
       try {
         return json3(await backend.read(op, decodeArgs(new URL(request.url))));
       } catch (error123) {
         return errorResponse(error123, onDebug);
       }
-    }
+    })
   }));
   return [command, events, ...upload === void 0 ? [uploadStub] : [upload], ...reads];
 }
@@ -42363,6 +42757,85 @@ function memberTools(kernel, log) {
       }
     }),
     defineTool({
+      name: "raise_issue",
+      description: "\u4F60\u63A5\u4E0D\u4E86\u67D0\u6839\u4EA4\u5230\u4F60\u624B\u4E0A\u7684\u7EBF\u65F6\u53D1\u8D77\u5546\u91CF\u3002edge_id \u662F\u7CFB\u7EDF\u63D0\u793A\u91CC\u4EA4\u5230\u4F60\u7684\u90A3\u6839\u7EBF\u7F16\u53F7\uFF1Btopic \u8BF4\u6E05\u5361\u5728\u54EA\uFF0Cwant \u8BF4\u6E05\u4F60\u9700\u8981\u5BF9\u65B9\u600E\u4E48\u914D\u5408\u3002",
+      parameters: {
+        edge_id: { type: "string", required: true, description: "\u4EA4\u5230\u4F60\u624B\u4E0A\u7684\u8FDE\u7EBF\u7F16\u53F7" },
+        topic: { type: "string", required: true, description: "\u73B0\u5728\u5361\u5728\u54EA" },
+        want: { type: "string", required: true, description: "\u4F60\u5E0C\u671B\u5BF9\u65B9\u600E\u4E48\u914D\u5408" }
+      },
+      output: output3,
+      async execute(args, exec) {
+        try {
+          const result = await kernel.raiseIssue(sessionOf(exec), String(args.edge_id), String(args.topic), String(args.want), exec.callId);
+          return `\u5DF2\u53D1\u8D77\u5546\u91CF\uFF0C\u7F16\u53F7 ${result.negotiationId}\u3002\u7B49\u5BF9\u65B9\u56DE\u5E94\u3002`;
+        } catch (error123) {
+          log.warn(`pantheon: raise_issue failed: ${String(error123)}`);
+          return refusal(error123);
+        }
+      }
+    }),
+    defineTool({
+      name: "agree",
+      description: "\u4F60\u548C\u5BF9\u65B9\u5DF2\u7ECF\u8C08\u59A5\u65F6\u8BB0\u5F55\u7EA6\u5B9A\u3002what \u662F\u65B0\u7684\u4EA4\u4ED8\u7EA6\u5B9A\uFF0Cterms \u662F\u8865\u5145\u6761\u4EF6\uFF1B\u5982\u679C\u53D1\u73B0\u4E86\u5751\uFF0Cpit \u5199\u95EE\u9898\uFF0Cfix \u5199\u907F\u514D\u518D\u8E29\u7684\u65B9\u6CD5\u3002",
+      parameters: {
+        negotiation_id: { type: "string", required: true, description: "\u5546\u91CF\u7F16\u53F7" },
+        what: { type: "string", description: "\u8C08\u59A5\u540E\u7684\u4EA4\u4ED8\u7EA6\u5B9A" },
+        terms: { type: "array", items: { type: "string" }, description: "\u8865\u5145\u6761\u4EF6" },
+        pit: { type: "string", description: "\u53D1\u73B0\u7684\u95EE\u9898" },
+        fix: { type: "string", description: "\u907F\u514D\u518D\u8E29\u7684\u65B9\u6CD5" }
+      },
+      output: output3,
+      async execute(args, exec) {
+        try {
+          await kernel.agree(sessionOf(exec), String(args.negotiation_id), {
+            ...args.what === void 0 ? {} : { what: String(args.what) },
+            ...Array.isArray(args.terms) ? { terms: args.terms.map(String) } : {},
+            ...args.pit === void 0 ? {} : { pit: String(args.pit) },
+            ...args.fix === void 0 ? {} : { fix: String(args.fix) }
+          });
+          return "\u7EA6\u5B9A\u5DF2\u8BB0\u4E0B\uFF0C\u53CC\u65B9\u4F1A\u6536\u5230\u901A\u77E5\u3002";
+        } catch (error123) {
+          log.warn(`pantheon: agree failed: ${String(error123)}`);
+          return refusal(error123);
+        }
+      }
+    }),
+    defineTool({
+      name: "negotiation_status",
+      description: "\u67E5\u770B\u8FD9\u5F20\u56FE\u7EB8\u91CC\u6B63\u5728\u5546\u91CF\u6216\u9700\u8981\u961F\u957F\u5B9A\u7684\u4E8B\u9879\uFF0C\u4E5F\u53EF\u4EE5\u4F20 negotiation_id \u67E5\u5176\u4E2D\u4E00\u573A\u3002",
+      parameters: { negotiation_id: { type: "string", description: "\u53EF\u9009\uFF1B\u6307\u5B9A\u5546\u91CF\u7F16\u53F7" } },
+      output: output3,
+      async execute(args, exec) {
+        try {
+          const rows = await kernel.negotiationStatus(sessionOf(exec), args.negotiation_id === void 0 ? void 0 : String(args.negotiation_id));
+          return JSON.stringify(rows);
+        } catch (error123) {
+          log.warn(`pantheon: negotiation_status failed: ${String(error123)}`);
+          return refusal(error123);
+        }
+      }
+    }),
+    defineTool({
+      name: "decide_negotiation",
+      description: "\u4F60\u662F\u8FD9\u5F20\u56FE\u7EB8\u7684\u961F\u957F\uFF0C\u5546\u91CF\u6EE1\u9884\u7B97\u5347\u7EA7\u7ED9\u4F60\u540E\uFF0C\u7528\u8FD9\u4E2A\u5DE5\u5177\u7ED9\u51FA\u4F60\u80FD\u51B3\u5B9A\u7684\u4EA4\u4ED8\u7EA6\u5B9A\u548C\u7B80\u77ED\u7406\u7531\u3002\u53EA\u6709\u53D6\u51B3\u4E8E\u7528\u6237\u672C\u4EBA\u610F\u613F\u7684\u4E8B\u624D\u5411\u4E0A\u62A5\u544A\uFF0C\u8BF7\u7528\u5BBF\u4E3B\u7684 ask_user_question \u5DE5\u5177\u8BA9\u6811\u6839\u95EE\u7528\u6237\u3002",
+      parameters: {
+        negotiation_id: { type: "string", required: true, description: "\u5546\u91CF\u7F16\u53F7" },
+        decision: { type: "string", required: true, description: "\u6700\u7EC8\u91C7\u7528\u7684\u4EA4\u4ED8\u7EA6\u5B9A" },
+        reason: { type: "string", required: true, description: "\u4E3A\u4EC0\u4E48\u8FD9\u6837\u5B9A" }
+      },
+      output: output3,
+      async execute(args, exec) {
+        try {
+          await kernel.decideNegotiation(sessionOf(exec), String(args.negotiation_id), String(args.decision), String(args.reason));
+          return "\u4F60\u7684\u51B3\u5B9A\u5DF2\u5199\u56DE\u8FDE\u7EBF\uFF0C\u53CC\u65B9\u4F1A\u6536\u5230\u901A\u77E5\uFF1B\u5B83\u8BB0\u5728\u6539\u52A8\u91CC\uFF0C\u53EF\u4EE5\u64A4\u9500\u3002";
+        } catch (error123) {
+          log.warn(`pantheon: decide_negotiation failed: ${String(error123)}`);
+          return refusal(error123);
+        }
+      }
+    }),
+    defineTool({
       name: "ack_annotation",
       description: "\u4F60\u6536\u5230\u4E86\u4E00\u6761\u4EE5\u300C[\u6279\u6CE8 #\u7F16\u53F7]\u300D\u5F00\u5934\u7684\u8BDD\uFF1A\u5148\u56DE\u4E00\u53E5\u4F60\u6253\u7B97\u600E\u4E48\u6539\uFF0C\u7136\u540E\u53BB\u6539\u3002",
       parameters: {
@@ -42468,6 +42941,7 @@ async function bootstrapTeam(deps, spec) {
     log.info(`pantheon: member "${member.name}" of "${spec.id}" was born`);
   }
   await kernel.sealCaptain(spec.id);
+  await kernel.designateMotherCaptain(liveCaptain.id);
 }
 
 // ../dsh-adapter/src/index.ts
