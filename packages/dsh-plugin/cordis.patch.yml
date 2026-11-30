@@ -1,0 +1,5 @@
+# 万神殿的组合包补丁。界面半边经 package.json 的 dsh.client 段和 ./client 导出被发现。
+# 第一版“壳”只有界面，Host 侧的 apply 是空的；Atlas 的内核来了以后在这里挂上路由和推送流。
+- insert:
+    - id: pantheon
+      name: pantheon-dsh
