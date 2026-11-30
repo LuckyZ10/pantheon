@@ -13,7 +13,9 @@
 - 仓库骨架：中英双语的首页与社区文件、行为准则、参与指南、安全说明。
 - 自动检查（`scripts/check-repo.mjs`，配合 CI）：双语文件配对、JSON 合法性、包清单字段、更新日志格式、相对链接、占位符提醒。
 - `packages/dsh-plugin/` 插件包骨架：只有身份信息，还没有任何可安装的内容。
-- 后端三个包 + 插件宿主一半（`feat/kernel-and-channel`）：`packages/contract`（前后端契约与 `PantheonClient` 真实现）、`packages/core`（内核：改动流、撤销、投影成人话）、`packages/dsh-adapter`（DSH 适配层）、`packages/dsh-plugin` 的宿主入口与 `/api/pantheon/*` 通道。已带测试并在隔离的真 DSH 宿主上端到端验证过；商量中继、恢复到这一刻等命令尚未实现。见 `packages/SCAFFOLD.md`。
+- 后端三个包 + 插件宿主一半（`feat/kernel-and-channel`）：`packages/contract`（前后端契约与 `PantheonClient` 真实现）、`packages/core`（内核：改动流、撤销、投影成人话）、`packages/dsh-adapter`（DSH 适配层）、`packages/dsh-plugin` 的宿主入口与 `/api/pantheon/*` 通道。已带测试并在隔离的真 DSH 宿主上端到端验证过；恢复到这一刻等命令尚未实现。见 `packages/SCAFFOLD.md`。
 - `packages/dsh-plugin/` 界面壳：总目录翻到“万神殿”图纸，七位神的卡片、三个继承圈、队长的框和连线；点卡片跟它说话、写批注、断开/接回连线、看状态随推送变。用内存假后台跑通；真后台到了只换 `PantheonClient` 的实现。React Flow 私有打进界面包，样式只用宿主主题变量。
+- 商量中继、仲裁与可撤销写回（`feat/kernel-and-channel`，PR #3）：内核数轮、到预算停止转发并升级队长；用户加轮、插话、叫停；队长仲裁与用户决定写回连线，决定可撤销。工具：`raise_issue` / `agree` / `negotiation_status` / `decide_negotiation`。见 `docs/architecture/adr/ADR-014-批注回显与接口版本.md`。
+- 契约勘误与接口版本（`docs/architecture`，PR #5）：`contracts.md` 中英成对迁入；§12.4–12.6 定案——批注按会话回显、无圈主由母体队长代答、通道统一标接口版本（HTTP 响应头 + 每条推送带 `apiVersion`，版本对不上如实报错不将错就错）。
 
 [Unreleased]: ../../compare/HEAD
