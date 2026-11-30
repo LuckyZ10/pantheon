@@ -1,0 +1,6 @@
+# 万神殿的宿主这一半：内核 + DSH 适配层 + /api/pantheon/* 通道。
+# 界面那一半由包里的 dsh.client 声明，DSH 自己发现，不在这里列。
+- insert:
+    - id: pantheon
+      name: pantheon-dsh
+      config: {}

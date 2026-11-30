@@ -1,0 +1,226 @@
+/**
+ * 队员的口子接到宿主上（ADR-001 的 Port：派出队员 / 发消息 / 看状态 / 读对话）。
+ *
+ * 队员在宿主里是两种 agent：队长是树根（`ctx.agents.create`，一个持久会话）；队员是队长派出来的孩子
+ * （`ctx.subagents.startActivation`，provider `spawn`）。发消息：
+ *   - 活着的：直接 `agent.followup(一条用户说的话)`——会话日志里记一条 UserMessage（ADR-012）；
+ *   - 冷的队长：先 `ctx.agents.resume` 再发；
+ *   - 冷的队员：从树根把它叫醒（`ctx.subagents.sendMessage`，以队长的身份捎话）。
+ * 队员做完一轮就冷下来，是 DSH 的规矩；要用时再叫。
+ */
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import type { AgentPort, AgentStatus, ConversationMessage, LoggerPort, NodeRef } from '../../core/src/index.ts'
+import type { DshAgent, DshContentBlock, DshContext, DshMessage, DshSessionEvent } from './dsh.ts'
+
+/** 本事的逻辑名 → 宿主里实际注册的工具名（hypergraph-model §5：逻辑名和实际名要对一遍，缺的标“缺”）。 */
+const LOGICAL_TOOLS: Record<string, readonly string[]> = {
+  'fs.read': ['read', 'read_file'],
+  'fs.write': ['write', 'edit', 'create', 'str_replace_editor', 'write_file', 'edit_file'],
+  'web.search': ['web_search'],
+  'web.fetch': ['web_fetch'],
+  'skill.use': ['skill'],
+  'file.deliver': ['present_file', 'present'],
+}
+
+const textOf = (content: readonly DshContentBlock[]): string =>
+  content.filter((block) => block.type === 'text' && typeof block.text === 'string').map((block) => block.text ?? '').join('\n').trim()
+
+const isoOf = (time: number): string => new Date(time < 1e12 ? time * 1000 : time).toISOString()
+
+/** 宿主的真话（英文、错误码）不给用户看；这里只挑认得的几种说成人话，真话进过程记录。 */
+export function humanProblem(error: unknown): string {
+  const raw = error instanceof Error ? `${error.message} ${String((error as { code?: unknown }).code ?? '')}` : String(error)
+  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|network/i.test(raw)) return '连不上 AI'
+  if (/\b(401|403)\b|unauthorized|api.?key|credential|no provider/i.test(raw)) return 'AI 的授权还没配好'
+  if (/quota|rate limit|429/i.test(raw)) return 'AI 那边忙，等一会儿'
+  if (/context|too long|maximum/i.test(raw)) return '要它读的东西太多了'
+  return '干到一半卡住了'
+}
+
+/** 一条会话事件变成对话里的一条；不是说话的（工具、思考、系统注入）不要。 */
+function toMessage(event: DshSessionEvent): ConversationMessage | undefined {
+  if (event.type === 'user/message') {
+    const message = event.data as DshMessage
+    // 宿主自己往会话里塞的“上下文”也是 user 角色，不是人说的；只认来源是用户的。
+    if (message.source?.kind !== 'user') return undefined
+    const text = textOf(message.content)
+    return text === '' ? undefined : { id: message.id, by: 'user', text, at: isoOf(event.time), seq: event.seq }
+  }
+  if (event.type === 'assistant/message') {
+    const message = (event.data as { message: DshMessage }).message
+    const text = textOf(message.content)
+    return text === '' ? undefined : { id: message.id, by: 'node', text, at: isoOf(event.time), seq: event.seq }
+  }
+  return undefined
+}
+
+export interface DshAgentsOptions {
+  ctx: DshContext
+  log: LoggerPort
+  /** 树根的会话编号 → 它是哪张图纸的队长（叫醒冷队员时要知道树根是谁）。 */
+  rootOfChild?: (child: NodeRef) => NodeRef | undefined
+  /** 刚保留、还没写进档案的会话编号 → 队员编号。agent/created 比档案先到，先在这里认。 */
+  pending?: Map<string, string>
+  /** 给这支队生的队员指定 AI 路线；不配就用宿主默认。 */
+  agentOptions?: { readonly provider: string; readonly model: string }
+  /** 调试时把宿主里的原始错误写到控制台（人话仍然只给界面）。 */
+  debug?: boolean
+}
+
+export function createDshAgents(options: DshAgentsOptions): AgentPort {
+  const { ctx, log } = options
+  const never = new AbortController()
+  const timeout = (ms: number): AbortSignal => AbortSignal.timeout(ms)
+
+  const registry = (): NonNullable<DshContext['agents']> => {
+    const agents = ctx.get('agents') as DshContext['agents'] | undefined
+    if (agents === undefined) throw new Error('this host has no agent registry (dsh-agent)')
+    return agents
+  }
+  const subagents = (): NonNullable<DshContext['subagents']> => {
+    const value = ctx.get('subagents') as DshContext['subagents'] | undefined
+    if (value === undefined) throw new Error('this host has no subagent runtime (dsh-subagent)')
+    return value
+  }
+
+  /** 把一位树根（队长）叫活：活着就原样给，冷着就恢复。 */
+  const ensureRootLive = async (sessionId: string | undefined): Promise<DshAgent> => {
+    if (sessionId === undefined) throw new Error('root agent has no session yet')
+    const agents = registry()
+    const live = agents.get(sessionId)
+    if (live !== undefined) return live
+    if (ctx.get('sessionPersistence') === undefined) throw new Error('session persistence is not ready')
+    const handle = await agents.resume({ resumeSessionId: sessionId })
+    return handle.agent
+  }
+
+  const eventsOf = async (sessionId: string | undefined): Promise<readonly DshSessionEvent[]> => {
+    if (sessionId === undefined) return []
+    const agent = registry().get(sessionId)
+    if (agent !== undefined) return agent.session.snapshotEvents()
+    const session = ctx.sessions?.get(sessionId)
+    if (session !== undefined) return session.snapshotEvents()
+    const query = ctx.get('sessionQuery') as DshContext['sessionQuery'] | undefined
+    if (query !== undefined) {
+      try {
+        return await query.inspectSession(sessionId, (session) => session?.snapshotEvents() ?? [], timeout(5000))
+      } catch (error) {
+        log.warn(`pantheon: could not read cold session ${sessionId}: ${String(error)}`)
+      }
+    }
+    return []
+  }
+
+  const last = (events: readonly DshSessionEvent[], opts: { limit?: number; beforeSeq?: number } | undefined): ConversationMessage[] => {
+    const limit = opts?.limit ?? 50
+    const before = opts?.beforeSeq
+    const messages: ConversationMessage[] = []
+    for (const event of events) {
+      if (before !== undefined && event.seq >= before) break
+      const message = toMessage(event)
+      if (message !== undefined) messages.push(message)
+    }
+    return messages.slice(-limit)
+  }
+
+  return {
+    async send(node, text) {
+      const blocks: DshContentBlock[] = [{ type: 'text', text }]
+      const agents = registry()
+      // 树根，或者已经活着的：一条用户说的话，直接交给它。
+      const live = node.sessionId === undefined ? undefined : agents.get(node.sessionId)
+      if (node.kind === 'captain' || live !== undefined) {
+        const agent = live ?? (await ensureRootLive(node.sessionId))
+        const message = createUserMessage({ content: blocks, source: { kind: 'user' } })
+        agent.followup(message)
+        return { messageId: message.id }
+      }
+      if (node.sessionId === undefined) throw new Error('this member has no session yet')
+      // 冷的队员：从它那棵树的根（队长）把它叫醒，以队长的身份把话捎过去。
+      const root = options.rootOfChild?.(node)
+      const captain = await ensureRootLive(root?.sessionId)
+      const messageId = await subagents().sendMessage(captain, node.sessionId, blocks, { signal: never.signal })
+      return { messageId }
+    },
+
+    status(node): AgentStatus {
+      if (node.sessionId === undefined) return { live: false, running: false }
+      const agent = registry().get(node.sessionId)
+      return { live: agent !== undefined, running: agent?.status === 'running' }
+    },
+
+    async conversation(node, opts) {
+      return last(await eventsOf(node.sessionId), opts)
+    },
+
+    events: {
+      onMessage(listener) {
+        return ctx.on('session/event', (session: { id: string }, event: DshSessionEvent) => {
+          const message = toMessage(event)
+          if (message !== undefined) listener(session.id, message)
+        })
+      },
+      onStatus(listener) {
+        return ctx.on('agent/status', (payload: { agent: DshAgent; status: 'idle' | 'running' }) => {
+          listener(payload.agent.id, { live: true, running: payload.status === 'running' })
+        })
+      },
+      onError(listener) {
+        return ctx.on('agent/error', (payload: { agent: DshAgent; error: unknown }) => {
+          if (options.debug) console.error('pantheon agent error', payload.error)
+          log.warn(`pantheon: agent ${payload.agent.id} errored: ${payload.error instanceof Error ? (payload.error.stack ?? payload.error.message) : String(payload.error)}`)
+          listener(payload.agent.id, humanProblem(payload.error))
+        })
+      },
+    },
+
+    async availableTools() {
+      const registered = new Set((ctx.tools?.definitions() ?? []).map((definition) => definition.name))
+      return Object.entries(LOGICAL_TOOLS).filter(([, names]) => names.some((name) => registered.has(name))).map(([logical]) => logical)
+    },
+
+    async listSkills() {
+      try {
+        const skills = ctx.get('skills') as { list?: (...args: unknown[]) => unknown } | undefined
+        const listed = skills?.list?.() as unknown
+        if (!Array.isArray(listed)) return []
+        return listed.map((item) => {
+          const record = item as { name?: string; id?: string; description?: string }
+          const id = String(record.name ?? record.id ?? '')
+          return { id, name: id, description: String(record.description ?? '') }
+        })
+      } catch (error) {
+        log.warn(`pantheon: could not list host skills: ${String(error)}`)
+        return []
+      }
+    },
+
+    async spawn(node, parent, charter) {
+      const sessionId = globalThis.crypto.randomUUID()
+      options.pending?.set(sessionId, node.nodeId)
+      if (parent === undefined) {
+        // 树根：一位队长，一个持久的会话。
+        const handle = await registry().create({
+          sessionId,
+          ...(node.cwd === undefined ? {} : { meta: { cwd: node.cwd } }),
+          ...(options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions }),
+        })
+        return { sessionId: handle.agent.id }
+      }
+      const captain = await ensureRootLive(parent.sessionId)
+      const activation = await subagents().startActivation({
+        provider: 'spawn',
+        label: node.name,
+        prompt: [{ type: 'text', text: charter }],
+        parent: captain,
+        signal: never.signal,
+        // 结果不送回队长：队员说了什么，内核从会话里自己看（ADR-004 内核只投递和记账）。
+        delivery: 'caller',
+        childId: sessionId,
+        ...(node.cwd === undefined ? {} : { cwd: node.cwd }),
+        ...(options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions }),
+      })
+      return { sessionId: activation.childId }
+    },
+  }
+}

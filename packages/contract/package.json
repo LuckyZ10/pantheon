@@ -1,0 +1,30 @@
+{
+  "name": "pantheon-contract",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pantheon 前后端契约：界面和后台之间说的话——类型、校验、通道协议，以及 PantheonClient 的真实现。改这里 = 改契约 = 走设计决定。",
+  "type": "module",
+  "license": "MIT",
+  "author": "LuckyZ10",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LuckyZ10/pantheon.git",
+    "directory": "packages/contract"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema": "./src/schema.ts",
+    "./wire": "./src/wire.ts",
+    "./client": "./src/client.ts",
+    "./host": "./src/host.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "zod": "^4.6.6"
+  }
+}
