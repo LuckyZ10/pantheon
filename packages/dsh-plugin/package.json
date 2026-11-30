@@ -35,7 +35,7 @@
     "index.js",
     "client.js",
     "cordis.patch.yml",
-    "locale/*.json"
+    "locale"
   ],
   "peerDependencies": {
     "@deepseek-ai/cordis": "*"

@@ -429,9 +429,9 @@ var GODS = [
   { id: "hestia", name: "Hestia", duty: "\u5F00\u6E90\u7BA1\u5BB6\uFF1A\u5B88\u7740\u4E07\u795E\u6BBF\u7684\u5BB6", x: 690, y: 420, accent: 2 }
 ];
 var INHERITED = [
-  { id: "mother/canvas", name: "\u753B\u5E03", gives: "\u5728\u56FE\u4E0A\u770B\u5F97\u89C1\u3001\u70B9\u5F97\u5F00\u3001\u6539\u5F97\u56DE", accent: 1, frame: { x: 36, y: 170, w: 940, h: 400 } },
-  { id: "mother/llm", name: "\u5927\u6A21\u578B\u7BA1\u7406", gives: "\u7528\u54EA\u6863 AI\u3001\u6700\u591A\u5546\u91CF\u51E0\u8F6E\u3001\u82B1\u4E86\u591A\u5C11\u8BB0\u7740\u8D26", accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
-  { id: "mother/tools", name: "\u5DE5\u5177\u7BB1", gives: "\u4F1A\u7528\u7684\u5DE5\u5177\uFF1A\u8BFB\u6587\u4EF6\u3001\u5199\u6587\u4EF6\u3001\u4E0A\u7F51\u67E5", accent: 2, frame: { x: 84, y: 218, w: 844, h: 304 } }
+  { id: "pantheon-canvas", name: "\u753B\u5E03", gives: "\u5728\u56FE\u4E0A\u770B\u5F97\u89C1\u3001\u70B9\u5F97\u5F00\u3001\u6539\u5F97\u56DE", accent: 1, frame: { x: 36, y: 170, w: 940, h: 400 } },
+  { id: "pantheon-llm", name: "\u5927\u6A21\u578B\u7BA1\u7406", gives: "\u7528\u54EA\u6863 AI\u3001\u6700\u591A\u5546\u91CF\u51E0\u8F6E\u3001\u82B1\u4E86\u591A\u5C11\u8BB0\u7740\u8D26", accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
+  { id: "pantheon-toolbox", name: "\u5DE5\u5177\u7BB1", gives: "\u4F1A\u7528\u7684\u5DE5\u5177\uFF1A\u8BFB\u6587\u4EF6\u3001\u5199\u6587\u4EF6\u3001\u4E0A\u7F51\u67E5", accent: 2, frame: { x: 84, y: 218, w: 844, h: 304 } }
 ];
 var SETTING_LLM = [
   { key: "maxRounds", label: "\u6700\u591A\u5546\u91CF\u51E0\u8F6E", value: 5, kind: "number", unit: "\u8F6E", min: 1, max: 10, scope: "sheet", locked: false },
@@ -487,10 +487,10 @@ function buildPantheon() {
     shape: "frame",
     members: [...memberIds, "hermes"],
     layout: { ...d.frame },
-    settings: d.id === "mother/llm" ? SETTING_LLM : []
+    settings: d.id === "pantheon-llm" ? SETTING_LLM : []
   }));
   const captain = {
-    id: "pantheon/captain",
+    id: "pantheon-captain",
     name: "\u4E07\u795E\u6BBF",
     gives: "\u5E26\u961F\u4F0D\u7684\u89C4\u77E9\uFF1A\u5206\u6D3E\u3001\u5B88\u4E0A\u9650\u3001\u4EF2\u88C1\u3001\u5E26\u56DE\u51B3\u7B56",
     accent: 0,
@@ -572,7 +572,7 @@ function project(s, total, index) {
     header: { name: s.name, index, total },
     inherited: s.domains.filter((d) => d.origin === "inherited"),
     own: s.domains.filter((d) => d.origin === "own"),
-    captain: s.domains.find((d) => d.id === "pantheon/captain"),
+    captain: s.domains.find((d) => d.id === "pantheon-captain"),
     nodes: s.nodes,
     edges: s.edges,
     annotations: s.annotations,

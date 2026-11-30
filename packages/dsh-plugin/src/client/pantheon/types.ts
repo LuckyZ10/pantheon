@@ -23,6 +23,9 @@ export type Frame = { x: number; y: number; w: number; h: number }
 /** 环绕圈：一条闭合路径的采样点。第一版只画框，环绕圈原样留着不画。 */
 export type LoopPath = { points: { x: number; y: number }[] }
 
+/** 一句人话拆开后的零件（契约总则 4）：谁、做了什么、动了什么。整句替不了时界面拿它兜底组句。 */
+export type Parts = { who: string; did: string; what: string }
+
 // ---------- 1. 读模型 ----------
 export type SheetStatus =
   | 'idle' | 'working' | 'negotiating' | 'needs-you' | 'paused' | 'done' | 'assembling'
@@ -157,7 +160,7 @@ export type AnnotationView = {
   status: 'pending' | 'fixing' | 'done' | 'cancelled' | 'open' | 'filled' | 'returned'
   statusLabel: string
   replies: { byName: string; at: string; text: string }[]
-  changes: { id: ChangeId; note: string }[]
+  changes: { id: ChangeId; note: string; parts?: Parts }[]
 }
 
 export type NegotiationView = {
@@ -203,7 +206,7 @@ export type Message = {
   text: string
   at: string
   /** 「已改：给它的要求里加了一条」那条灰记录 */
-  change?: { id: ChangeId; note: string }
+  change?: { id: ChangeId; note: string; parts?: Parts }
 }
 
 export type RequirementView = { text: string; at: string; fresh: boolean }
@@ -284,7 +287,7 @@ export type ErrorCode =
   | 'unknown'
 
 export type CommandReceipt =
-  | { ok: true; changeId: ChangeId; note: string; echo?: Message; confirmAllSheets?: boolean }
+  | { ok: true; changeId: ChangeId; note: string; parts?: Parts; echo?: Message; confirmAllSheets?: boolean }
   | { ok: false; error: { code: ErrorCode; message: string; whatYouCanDo?: string } }
 
 export type Command =
@@ -360,11 +363,11 @@ export type Push =
       kind: 'sheet.changed'
       sheetId: SheetId
       view: SheetView
-      changes: { id: ChangeId; note: string; undoable: boolean }[]
+      changes: { id: ChangeId; note: string; undoable: boolean; parts?: Parts }[]
       say?: string
       lost?: string
     }
-  | { kind: 'toast'; sheetId: SheetId; changeId?: ChangeId; text: string; undoable: boolean }
+  | { kind: 'toast'; sheetId: SheetId; changeId?: ChangeId; text: string; undoable: boolean; parts?: Parts }
   | { kind: 'sheet.status'; sheetId: SheetId; status: SheetStatus; statusLine: string }
   | { kind: 'sheet.list'; sheets: SheetSummary[] }
   | {

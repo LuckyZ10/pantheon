@@ -47,9 +47,9 @@ const GODS: Seed[] = [
 ]
 
 const INHERITED: { id: string; name: string; gives: string; accent: 0 | 1 | 2 | 3 | 4; frame: { x: number; y: number; w: number; h: number } }[] = [
-  { id: 'mother/canvas', name: '画布', gives: '在图上看得见、点得开、改得回', accent: 1, frame: { x: 36, y: 170, w: 940, h: 400 } },
-  { id: 'mother/llm', name: '大模型管理', gives: '用哪档 AI、最多商量几轮、花了多少记着账', accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
-  { id: 'mother/tools', name: '工具箱', gives: '会用的工具：读文件、写文件、上网查', accent: 2, frame: { x: 84, y: 218, w: 844, h: 304 } },
+  { id: 'pantheon-canvas', name: '画布', gives: '在图上看得见、点得开、改得回', accent: 1, frame: { x: 36, y: 170, w: 940, h: 400 } },
+  { id: 'pantheon-llm', name: '大模型管理', gives: '用哪档 AI、最多商量几轮、花了多少记着账', accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
+  { id: 'pantheon-toolbox', name: '工具箱', gives: '会用的工具：读文件、写文件、上网查', accent: 2, frame: { x: 84, y: 218, w: 844, h: 304 } },
 ]
 
 const SETTING_LLM = [
@@ -131,11 +131,11 @@ function buildPantheon(): SheetState {
     shape: 'frame',
     members: [...memberIds, 'hermes'],
     layout: { ...d.frame },
-    settings: d.id === 'mother/llm' ? SETTING_LLM : [],
+    settings: d.id === 'pantheon-llm' ? SETTING_LLM : [],
   }))
   // 队长的框：derived ← mother/lead，成员是六位神（队长自己站框上）
   const captain: DomainView = {
-    id: 'pantheon/captain',
+    id: 'pantheon-captain',
     name: '万神殿',
     gives: '带队伍的规矩：分派、守上限、仲裁、带回决策',
     accent: 0,
@@ -227,7 +227,7 @@ function project(s: SheetState, total: number, index: number): SheetView {
     header: { name: s.name, index, total },
     inherited: s.domains.filter((d) => d.origin === 'inherited'),
     own: s.domains.filter((d) => d.origin === 'own'),
-    captain: s.domains.find((d) => d.id === 'pantheon/captain')!,
+    captain: s.domains.find((d) => d.id === 'pantheon-captain')!,
     nodes: s.nodes,
     edges: s.edges,
     annotations: s.annotations,
