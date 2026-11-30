@@ -85,7 +85,7 @@ var require_dist = __commonJS({
     });
     module2.exports = __toCommonJS2(index_exports2);
     var React2 = __toESM2(require("react"));
-    var { useRef: useRef3, useEffect: useEffect7, isValidElement } = React2;
+    var { useRef: useRef4, useEffect: useEffect7, isValidElement } = React2;
     var _a2;
     var ReactSecretInternals = (
       //@ts-ignore
@@ -225,7 +225,7 @@ var require_dist = __commonJS({
       counters.delete(val);
     }
     function useRenderCounter(name) {
-      const val = useRef3(null);
+      const val = useRef4(null);
       if (val.current != null) {
         val.current.count += 1;
       }
@@ -422,17 +422,17 @@ var seq = 0;
 var uid = (p) => `${p}-${Date.now().toString(36)}-${(seq++).toString(36)}`;
 var PAGE = 50;
 var GODS = [
-  { id: "prometheus", name: "Prometheus", duty: "\u4EA7\u54C1\uFF1A\u8BA9\u4E0D\u61C2\u4EE3\u7801\u7684\u4EBA\u4E5F\u80FD\u9020\u8F6F\u4EF6", x: 150, y: 268, accent: 2 },
-  { id: "daedalus", name: "Daedalus", duty: "\u67B6\u6784\uFF1A\u8BBE\u8BA1\u961F\u4F0D\u600E\u4E48\u642D\u3001\u8C01\u8DDF\u8C01\u600E\u4E48\u8BF4\u8BDD", x: 420, y: 268, accent: 1 },
-  { id: "iris", name: "Iris", duty: "\u524D\u7AEF\uFF1A\u628A\u4E1C\u897F\u753B\u51FA\u6765\uFF0C\u8BA9\u4F60\u770B\u5F97\u61C2", x: 690, y: 268, accent: 3 },
-  { id: "atlas", name: "Atlas", duty: "\u540E\u7AEF\uFF1A\u8BA9\u961F\u4F0D\u771F\u7684\u8F6C\u8D77\u6765\u3001\u4E1C\u897F\u5B58\u5F97\u4F4F", x: 150, y: 420, accent: 4 },
-  { id: "athena", name: "Athena", duty: "\u8BBE\u8BA1\uFF1A\u628A\u8BA1\u7B97\u673A\u7684\u590D\u6742\u85CF\u8FDB\u4EBA\u7684\u76F4\u89C9", x: 420, y: 420, accent: 1 },
-  { id: "hestia", name: "Hestia", duty: "\u5F00\u6E90\u7BA1\u5BB6\uFF1A\u5B88\u7740\u4E07\u795E\u6BBF\u7684\u5BB6", x: 690, y: 420, accent: 2 }
+  { id: "prometheus", name: "Prometheus", duty: "\u4EA7\u54C1\uFF1A\u8BA9\u4E0D\u61C2\u4EE3\u7801\u7684\u4EBA\u4E5F\u80FD\u9020\u8F6F\u4EF6", x: 136, y: 310, accent: 2 },
+  { id: "daedalus", name: "Daedalus", duty: "\u67B6\u6784\uFF1A\u8BBE\u8BA1\u961F\u4F0D\u600E\u4E48\u642D\u3001\u8C01\u8DDF\u8C01\u600E\u4E48\u8BF4\u8BDD", x: 400, y: 310, accent: 1 },
+  { id: "iris", name: "Iris", duty: "\u524D\u7AEF\uFF1A\u628A\u4E1C\u897F\u753B\u51FA\u6765\uFF0C\u8BA9\u4F60\u770B\u5F97\u61C2", x: 664, y: 310, accent: 3 },
+  { id: "atlas", name: "Atlas", duty: "\u540E\u7AEF\uFF1A\u8BA9\u961F\u4F0D\u771F\u7684\u8F6C\u8D77\u6765\u3001\u4E1C\u897F\u5B58\u5F97\u4F4F", x: 136, y: 458, accent: 4 },
+  { id: "athena", name: "Athena", duty: "\u8BBE\u8BA1\uFF1A\u628A\u8BA1\u7B97\u673A\u7684\u590D\u6742\u85CF\u8FDB\u4EBA\u7684\u76F4\u89C9", x: 400, y: 458, accent: 1 },
+  { id: "hestia", name: "Hestia", duty: "\u5F00\u6E90\u7BA1\u5BB6\uFF1A\u5B88\u7740\u4E07\u795E\u6BBF\u7684\u5BB6", x: 664, y: 458, accent: 2 }
 ];
 var INHERITED = [
-  { id: "pantheon-canvas", name: "\u753B\u5E03", gives: "\u5728\u56FE\u4E0A\u770B\u5F97\u89C1\u3001\u70B9\u5F97\u5F00\u3001\u6539\u5F97\u56DE", accent: 1, frame: { x: 36, y: 170, w: 940, h: 400 } },
-  { id: "pantheon-llm", name: "\u5927\u6A21\u578B\u7BA1\u7406", gives: "\u7BA1\u7528\u54EA\u4E2A AI\u3001\u6700\u591A\u5546\u91CF\u51E0\u8F6E\u3001\u82B1\u4E86\u591A\u5C11\u94B1", accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
-  { id: "pantheon-toolbox", name: "\u5DE5\u5177\u7BB1", gives: "\u4F1A\u7528\u7684\u5DE5\u5177\uFF1A\u8BFB\u6587\u4EF6\u3001\u5199\u6587\u4EF6\u3001\u4E0A\u7F51\u67E5", accent: 2, frame: { x: 84, y: 218, w: 844, h: 304 } }
+  { id: "pantheon-canvas", name: "\u753B\u5E03", gives: "\u5728\u56FE\u4E0A\u770B\u5F97\u89C1\u3001\u70B9\u5F97\u5F00\u3001\u6539\u5F97\u56DE", accent: 1, frame: { x: 36, y: 24, w: 940, h: 622 } },
+  { id: "pantheon-llm", name: "\u5927\u6A21\u578B\u7BA1\u7406", gives: "\u7BA1\u7528\u54EA\u4E2A AI\u3001\u6700\u591A\u5546\u91CF\u51E0\u8F6E\u3001\u82B1\u4E86\u591A\u5C11\u94B1", accent: 0, frame: { x: 60, y: 48, w: 892, h: 574 } },
+  { id: "pantheon-toolbox", name: "\u5DE5\u5177\u7BB1", gives: "\u4F1A\u7528\u7684\u5DE5\u5177\uFF1A\u8BFB\u6587\u4EF6\u3001\u5199\u6587\u4EF6\u3001\u4E0A\u7F51\u67E5", accent: 2, frame: { x: 84, y: 72, w: 844, h: 526 } }
 ];
 var SETTING_LLM = [
   { key: "maxRounds", label: "\u6700\u591A\u5546\u91CF\u51E0\u8F6E", value: 5, kind: "number", unit: "\u8F6E", min: 1, max: 10, scope: "sheet", locked: false },
@@ -471,8 +471,8 @@ function buildPantheon() {
     accent: 0,
     badge: { state: "idle", label: "\u7A7A\u95F2", note: "\u7B49\u7740\u63A5\u6D3B" },
     domains: [],
-    // 队长站在自己框的正上方：线从它往下扇形展开到每位神，不穿过别人的卡片
-    layout: { x: 400, y: 40 },
+    // 队长站在继承圈里、自己框的上方（96–190）：线从它往下扇形展开到每位神，不穿过别人的卡片
+    layout: { x: 400, y: 96 },
     departed: false,
     can: { talk: true, annotate: true, depart: false, requirements: true }
   };
@@ -501,7 +501,7 @@ function buildPantheon() {
     shape: "frame",
     ownerId: "hermes",
     members: memberIds,
-    layout: { x: 100, y: 242, w: 812, h: 324 },
+    layout: { x: 108, y: 212, w: 796, h: 362 },
     settings: []
   };
   for (const n of [...nodes, captainNode]) {
@@ -9859,9 +9859,10 @@ function projectDomains(view) {
 // src/client/ui/parts.tsx
 var import_jsx_runtime2 = require("react/jsx-runtime");
 var glyph = (name) => name.trim().charAt(0) || "\u65B0";
-var Card = (0, import_react4.memo)(function Card2({ data, selected }) {
+var Card = (0, import_react4.memo)(function Card2({ data }) {
   const v = data.view;
   const st2 = badgeClass(v.badge.state);
+  const selected = !!data.selected;
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
     "div",
     {
@@ -10305,6 +10306,30 @@ function samePerson(view, panel, push) {
   return a !== null && a === b;
 }
 
+// src/client/ui/place.ts
+var within = (a, b) => a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
+var cardRect = (n) => ({ x: n.layout.x, y: n.layout.y, w: n.layout.w ?? CARD_W, h: n.layout.h ?? CARD_H });
+function unionRects(rs) {
+  let b = null;
+  for (const r of rs) {
+    if (!b) {
+      b = { ...r };
+      continue;
+    }
+    const x2 = Math.max(b.x + b.w, r.x + r.w), y2 = Math.max(b.y + b.h, r.y + r.h);
+    b.x = Math.min(b.x, r.x);
+    b.y = Math.min(b.y, r.y);
+    b.w = x2 - b.x;
+    b.h = y2 - b.y;
+  }
+  return b;
+}
+function fitTransform(b, w, h, pad, minZoom, maxZoom) {
+  const bw = Math.max(1, b.w + pad * 2), bh = Math.max(1, b.h + pad * 2);
+  const zoom3 = Math.min(maxZoom, Math.max(minZoom, Math.min(w / bw, h / bh)));
+  return { x: (w - b.w * zoom3) / 2 - b.x * zoom3, y: (h - b.h * zoom3) / 2 - b.y * zoom3, zoom: zoom3 };
+}
+
 // src/client/ui/Toc.tsx
 var import_jsx_runtime5 = require("react/jsx-runtime");
 function Toc({ store: store2 }) {
@@ -10517,6 +10542,8 @@ function FlowDots({ path }) {
 
 // src/client/ui/SheetPage.tsx
 var import_jsx_runtime7 = require("react/jsx-runtime");
+var FIT_PAD = 28;
+var FIT_MIN_ZOOM = 0.5;
 var nodeTypes = { card: Card, ghost: Ghost };
 var edgeTypes = { float: FlowEdge };
 function SheetPage(props) {
@@ -10548,6 +10575,51 @@ function SheetView({ store: store2 }) {
   const nodes = (0, import_react9.useMemo)(() => projectNodes(view, selected), [view, selected]);
   const edges = (0, import_react9.useMemo)(() => projectEdges(view), [view]);
   const domains = (0, import_react9.useMemo)(() => projectDomains(view), [view]);
+  const rf = Sn();
+  const canvasRef = (0, import_react9.useRef)(null);
+  const [box, setBox] = (0, import_react9.useState)(null);
+  (0, import_react9.useLayoutEffect)(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth, h = el.clientHeight;
+      if (w && h) setBox((b) => b && b.w === w && b.h === h ? b : { w, h });
+    };
+    measure();
+    const ro2 = new ResizeObserver(measure);
+    ro2.observe(el);
+    return () => ro2.disconnect();
+  }, []);
+  const bounds = (0, import_react9.useMemo)(
+    () => unionRects([...view.nodes.filter((n) => !n.departed).map(cardRect), ...domains.map(({ r }) => r)]),
+    [view, domains]
+  );
+  const boundsRef = (0, import_react9.useRef)(null);
+  boundsRef.current = bounds;
+  const userMoved = (0, import_react9.useRef)(false);
+  const animating = (0, import_react9.useRef)(0);
+  const fittedKey = (0, import_react9.useRef)("");
+  const hasPanel = store2.talking !== null;
+  (0, import_react9.useEffect)(() => {
+    const b = boundsRef.current;
+    if (!box || !b) return;
+    const fit = () => fitTransform(b, box.w, box.h, FIT_PAD, FIT_MIN_ZOOM, 1);
+    const key = `${view.sheet.id}|${hasPanel ? 1 : 0}|${box.w}x${box.h}`;
+    if (key !== fittedKey.current) {
+      fittedKey.current = key;
+      userMoved.current = false;
+      animating.current = Date.now() + 300;
+      void rf.setViewport(fit(), { duration: 220 });
+      return;
+    }
+    if (userMoved.current) return;
+    const vp = rf.getViewport();
+    const seen = { x: -vp.x / vp.zoom, y: -vp.y / vp.zoom, w: box.w / vp.zoom, h: box.h / vp.zoom };
+    if (!within(b, seen)) {
+      animating.current = Date.now() + 300;
+      void rf.setViewport(fit(), { duration: 220 });
+    }
+  }, [view, hasPanel, box, rf]);
   const selectedNode = view.nodes.find((n) => n.id === selected && !n.departed) ?? null;
   (0, import_react9.useEffect)(() => {
     const h = (e2) => {
@@ -10591,7 +10663,7 @@ function SheetView({ store: store2 }) {
       /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "pt-btn ghost pt-tip", "data-tip": view.undo.label, disabled: !view.undo.available, onClick: () => void store2.undo(), children: "\u64A4\u9500" }),
       /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "pt-btn line pt-tip", "data-tip": "\u770B\u770B\u901A\u4E0D\u901A\uFF08\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u505A\u597D\uFF09", disabled: true, children: "\u8BD5\u4E00\u6B21" })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "pt-canvas", "data-nodes": nodes.length, "data-edges": edges.length, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "pt-canvas", ref: canvasRef, "data-nodes": nodes.length, "data-edges": edges.length, children: box && /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
       _a,
       {
         nodes,
@@ -10599,10 +10671,12 @@ function SheetView({ store: store2 }) {
         nodeTypes,
         edgeTypes,
         defaultEdgeOptions: { type: "float" },
-        fitView: true,
-        fitViewOptions: { padding: 0.25, maxZoom: 1 },
+        defaultViewport: bounds ? fitTransform(bounds, box.w, box.h, FIT_PAD, FIT_MIN_ZOOM, 1) : { x: 0, y: 0, zoom: 1 },
         minZoom: 0.2,
         maxZoom: 2,
+        onMove: (_e, vp) => {
+          if (vp && Date.now() > animating.current) userMoved.current = true;
+        },
         nodesDraggable: false,
         nodesConnectable: false,
         elementsSelectable: true,

@@ -7,25 +7,32 @@
  * 坐标系：圈、批注纸条、选中卡片的小工具条，都放进 React Flow 的 ViewportPortal——
  * 和节点在同一个坐标系里，跟着一起缩放平移，不用自己算变换（之前自己算过一次，飘了）。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
   ReactFlow,
   ReactFlowProvider,
   ViewportPortal,
+  useReactFlow,
 } from '@xyflow/react'
 import type { PantheonClient } from '../pantheon/types.ts'
 import { AnnotatePop, Card, CardTools, Ghost, Note, Zone, ZoneTag } from './parts.tsx'
 import { DepartPop } from './DepartPop.tsx'
 import { Panel } from './Panel.tsx'
 import { projectDomains, projectEdges, projectNodes } from './project.ts'
+import { cardRect, fitTransform, unionRects, within, type Rect } from './place.ts'
 import { Toc } from './Toc.tsx'
 import { useSheetStore, type SheetStore } from './store.ts'
 import { FlowEdge } from './edges.tsx'
 import { setBridgeSheet, setFlowStore } from './flowStore.ts'
 
 export type PageProps = { client: PantheonClient }
+
+/** 调视野时图纸四周留的空（图纸坐标）：放得下选中卡片上方的小工具条，也不贴边 */
+const FIT_PAD = 28
+/** 调视野最小缩到多少：图纸再大也不无限缩小，字还要能看；放不下就只保证中心在眼前 */
+const FIT_MIN_ZOOM = 0.5
 
 const nodeTypes = { card: Card, ghost: Ghost }
 // React Flow 要求 types 对象稳定（模块级常量）；每次渲染新建会让它重新初始化、边渲染不出来
@@ -60,6 +67,60 @@ function SheetView({ store }: { store: SheetStore }) {
   const nodes = useMemo(() => projectNodes(view, selected), [view, selected])
   const edges = useMemo(() => projectEdges(view), [view])
   const domains = useMemo(() => projectDomains(view), [view])
+
+  // ===== 视野：让整张图纸落在眼前的画布里 =====
+  // 为什么不用 React Flow 自带的 fitView：它只认卡片；圈、批注纸条在它眼里不算数，会被截在画布外
+  // （Athena 走查 W54：“打开面板后图纸右侧被截”）。这里按“卡片 + 圈”的整个范围自己算，再交给 setViewport。
+  const rf = useReactFlow()
+  const canvasRef = useRef<HTMLDivElement>(null)
+  // 画布多大：先量一次，量到了再挂画布——首屏就能把图纸摆正，不先闪一下默认位置
+  const [box, setBox] = useState<{ w: number; h: number } | null>(null)
+  useLayoutEffect(() => {
+    const el = canvasRef.current
+    if (!el) return
+    const measure = () => {
+      const w = el.clientWidth, h = el.clientHeight
+      if (w && h) setBox((b) => (b && b.w === w && b.h === h ? b : { w, h }))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const bounds = useMemo(
+    () => unionRects([...view.nodes.filter((n) => !n.departed).map(cardRect), ...domains.map(({ r }) => r)]),
+    [view, domains],
+  )
+  const boundsRef = useRef<Rect | null>(null)
+  boundsRef.current = bounds
+  // 人自己拖过图纸、滚轮缩放过，就不再替他调视野：人正在看的地方不该被拽走。
+  // 我自己调视野也会触发 onMove，用 animating 记下“这几百毫秒是我在动”，不算人动的
+  const userMoved = useRef(false)
+  const animating = useRef(0)
+  const fittedKey = useRef('')
+  const hasPanel = store.talking !== null
+  useEffect(() => {
+    const b = boundsRef.current
+    if (!box || !b) return
+    const fit = () => fitTransform(b, box.w, box.h, FIT_PAD, FIT_MIN_ZOOM, 1)
+    const key = `${view.sheet.id}|${hasPanel ? 1 : 0}|${box.w}x${box.h}`
+    if (key !== fittedKey.current) {
+      // 打开图纸、开关对话面板、窗口大小变了：一定调，并把“人动过”清零
+      fittedKey.current = key
+      userMoved.current = false
+      animating.current = Date.now() + 300
+      void rf.setViewport(fit(), { duration: 220 })
+      return
+    }
+    if (userMoved.current) return
+    // 图纸上的东西变了（比如新贴的纸条伸到眼前之外）：只有整张图纸放不在眼前时才补一下
+    const vp = rf.getViewport()
+    const seen = { x: -vp.x / vp.zoom, y: -vp.y / vp.zoom, w: box.w / vp.zoom, h: box.h / vp.zoom }
+    if (!within(b, seen)) {
+      animating.current = Date.now() + 300
+      void rf.setViewport(fit(), { duration: 220 })
+    }
+  }, [view, hasPanel, box, rf])
   // 走了的人不出工具条：卡片都没了，工具条悬在原地会挡住断线
   const selectedNode = view.nodes.find((n) => n.id === selected && !n.departed) ?? null
 
@@ -94,17 +155,19 @@ function SheetView({ store }: { store: SheetStore }) {
         <button type="button" className="pt-btn line pt-tip" data-tip="看看通不通（这一步还没做好）" disabled>试一次</button>
       </header>
       {/* 不要在这里挂 onClick 清选中：点卡片的事件会冒泡上来，把刚设的选中清掉。清选中只在 onPaneClick */}
-      <div className="pt-canvas" data-nodes={nodes.length} data-edges={edges.length}>
+      <div className="pt-canvas" ref={canvasRef} data-nodes={nodes.length} data-edges={edges.length}>
+        {box && (
         <ReactFlow
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           defaultEdgeOptions={{ type: 'float' }}
-          fitView
-          fitViewOptions={{ padding: 0.25, maxZoom: 1 }}
+          // 首屏按整张图纸摆正（见上面的“视野”）；之后开关面板、窗口变化由那里调
+          defaultViewport={bounds ? fitTransform(bounds, box.w, box.h, FIT_PAD, FIT_MIN_ZOOM, 1) : { x: 0, y: 0, zoom: 1 }}
           minZoom={0.2}
           maxZoom={2}
+          onMove={(_e, vp) => { if (vp && Date.now() > animating.current) userMoved.current = true }}
           nodesDraggable={false}
           nodesConnectable={false}
           elementsSelectable
@@ -190,6 +253,7 @@ function SheetView({ store }: { store: SheetStore }) {
             )
           })()}
         </ReactFlow>
+        )}
       </div>
 
       {/* ⋯ 里只放工具条上没有的两样（Athena 走查 W54）：给它的要求 / 请它离开。能不能做看后台给的 can */}

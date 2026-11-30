@@ -103,6 +103,14 @@ async function runTheme(theme) {
   }
   const shot = async (name) => { await capture(name); await wordScan(name) }
   const center = (sel) => ev(`const e=document.querySelector(${JSON.stringify(sel)});if(!e)return null;const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+  // 点一块空白（取消选中）：点画布最左边往里 12 像素。图纸四周留着空，这个位置永远是空的；写死屏幕坐标会点到卡片
+  const clickBlank = async () => { const p = await ev(`const c=document.querySelector('.pt-canvas').getBoundingClientRect();return {x:c.left+12,y:c.top+c.height/2}`); await click(p.x, p.y) }
+  // 关对话面板，并等视野停稳：面板一关画布变宽，图纸会动画着挪回去（220 毫秒），这时候量坐标会量到半路上的
+  const closePanel = async () => { const x = await center('.pt-ph .x'); if (x) await click(x.x, x.y); await sleep(400) }
+  // 哪些元素露在画布外（“打开面板后图纸右侧被截”——Athena 走查 W54）。空串 = 都在画布里
+  const outsideCanvas = (sel) => ev(`const c=document.querySelector('.pt-canvas').getBoundingClientRect();return [...document.querySelectorAll(${JSON.stringify(sel)})].filter(e=>{const r=e.getBoundingClientRect();return r.width&&(r.left<c.left-1||r.right>c.right+1||r.top<c.top-1||r.bottom>c.bottom+1)}).map(e=>e.className.split(' ')[1]||e.className).join(',')`)
+  // 圈的嵌套对不对：里层整块在外层里面；空串 = 都对
+  const nesting = () => ev(`const z=[...document.querySelectorAll('.pt-zone')];const by=(c)=>z.filter(e=>e.classList.contains(c));const ih=[...document.querySelectorAll('.pt-zone.inherited')];const cap=document.querySelector('.pt-zone.captain');const inside=(a,b)=>{const x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return x.left>=y.left-1&&x.right<=y.right+1&&x.top>=y.top-1&&x.bottom<=y.bottom+1};const bad=[];if(!inside(cap,ih[2]))bad.push('队长的框没套在最里层的继承圈里');if(!inside(ih[2],ih[1])||!inside(ih[1],ih[0]))bad.push('三个继承圈没有一层套一层');for(const c of document.querySelectorAll('.pt-card')){if(!inside(c,ih[0]))bad.push(c.querySelector('.nm').textContent+' 在继承圈外')}return bad.join(',')`)
   const wait = async (expr, ms = 8000) => { for (let i = 0; i < ms / 100; i++) { try { if (await ev(expr)) return true } catch (_) { /* 页面还在变 */ } await sleep(100) } return false }
 
   for (let i = 0; i < 100 && !wsUrl; i++) await sleep(100)
@@ -141,6 +149,12 @@ async function runTheme(theme) {
     check('三个继承的圈 + 队长的框', await ev(`return document.querySelectorAll('.pt-zone.inherited').length===3 && document.querySelectorAll('.pt-zone.captain').length===1`), 'zones=' + await ev(`return [...document.querySelectorAll('.pt-zone')].map(z=>z.className).join('|')`))
     check('六根连线', await ev(`return document.querySelectorAll('.pt-edge').length===6`), 'edges=' + await ev(`return document.querySelectorAll('.pt-edge').length`))
     check('底部状态栏说的是这张图纸', await ev(`return document.querySelector('.pt-status')&&/位队员/.test(document.querySelector('.pt-status').textContent)`), await ev(`return document.querySelector('.pt-status')&&document.querySelector('.pt-status').textContent`))
+    // —— Athena 走查 W54：圈和它说的话要一致、图纸不能被截 ——
+    await sleep(400)
+    let bad = await nesting()
+    check('三个继承圈把七位队员都包住，各层框线一层套一层', bad === '', bad)
+    bad = await outsideCanvas('.pt-card, .pt-zone, .pt-ztag .pt-tag')
+    check('整张图纸（卡片、圈、名牌）都在画布里', bad === '', bad)
     check('队长的框认得出是谁的：名牌写“队长 · Hermes”', await ev(`const t=document.querySelector('.pt-ztag.captain .pt-tag');return !!t&&t.textContent.includes('队长')&&t.textContent.includes('Hermes')&&t.textContent.includes('6 位队员')`), await ev(`return document.querySelector('.pt-ztag.captain .pt-tag')&&document.querySelector('.pt-ztag.captain .pt-tag').textContent`))
     check('继承圈的名牌人数跟着名牌的字色走（不是深底深灰字）', await ev(`const z=document.querySelector('.pt-ztag.inherited .pt-zc'),t=document.querySelector('.pt-ztag.inherited .pt-tag');return !!z&&getComputedStyle(z).color===getComputedStyle(t).color`))
     // 量实际尺寸，不信肉眼：名字没被省略、职责没被截掉（Athena 走查 W54：“让队员名、状态和一句职责都能读懂”）
@@ -153,7 +167,9 @@ async function runTheme(theme) {
     check('名牌最中间那一眼就是名牌自己（没被连线、卡片盖住）', await ev(`const e=document.querySelector('.pt-ztag.captain .pt-tag');const r=e.getBoundingClientRect();const h=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !!h&&h.closest('.pt-tag')===e`), await ev(`const e=document.querySelector('.pt-ztag.captain .pt-tag');const r=e.getBoundingClientRect();const h=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return h&&(h.tagName+'.'+h.className)`))
     await click(tagH.x, tagH.y)
     check('点队长框的名牌：打开和 Hermes 的对话', await wait(`return !!document.querySelector('.pt-panel .pt-ph .nm') && document.querySelector('.pt-panel .pt-ph .nm').textContent==='Hermes'`, 4000))
-    const xh = await center('.pt-ph .x'); await click(xh.x, xh.y)
+    await closePanel()
+    bad = await outsideCanvas('.pt-card, .pt-zone, .pt-ztag .pt-tag')
+    check('面板关掉后，图纸整个回到眼前', bad === '', bad)
 
     // 点 Daedalus 卡片 → 小工具条 → 跟它说话
     const d = await center('.pt-card[title^="Daedalus"]')
@@ -164,6 +180,11 @@ async function runTheme(theme) {
     const talk = await center('.pt-ctools button')
     await click(talk.x, talk.y)
     check('右边对话面板打开', await wait(`return !!document.querySelector('.pt-panel .pt-ph .nm') && document.querySelector('.pt-panel .pt-ph .nm').textContent==='Daedalus'`))
+    // 打开面板后画布变窄了：视野要跟着调，整张图纸还在眼前（Athena 走查 W54：“右侧被截掉一大半”）
+    await sleep(450)
+    bad = await outsideCanvas('.pt-card, .pt-zone, .pt-ztag .pt-tag')
+    check('面板打开后，整张图纸仍在眼前（没有被截）', bad === '', bad)
+    check('面板开着时正说着话的那位也在眼前', await ev(`const c=document.querySelector('.pt-canvas').getBoundingClientRect();const r=document.querySelector('.pt-card.sel').getBoundingClientRect();return r.left>=c.left-1&&r.right<=c.right+1`))
 
     // —— 契约 §12.2：历史分页 ——
     check('第一页最多 50 条，且有“看更早的话”', await wait(`return document.querySelectorAll('.pt-pbody .pt-msg').length===50 && !!document.querySelector('.pt-older')`, 4000), 'msgs=' + await ev(`return document.querySelectorAll('.pt-pbody .pt-msg').length`))
@@ -178,7 +199,7 @@ async function runTheme(theme) {
     await shot('04a-history')
 
     // —— 契约 §12.2：队长的两种入口是同一个人 ——
-    let xx = await center('.pt-ph .x'); await click(xx.x, xx.y)
+    await closePanel()
     const h = await center('.pt-card[title^="Hermes"]')
     await click(h.x, h.y)
     const talkH = await center('.pt-ctools button')
@@ -188,7 +209,7 @@ async function runTheme(theme) {
     await type('帮我看看队伍现在怎么样。')
     const sendH = await center('.pt-pin .pt-btn'); await click(sendH.x, sendH.y)
     check('队长回话只出现一次（captain 和 node 两种推送按编号去重）', await wait(`return document.querySelectorAll('.pt-pbody .pt-msg.a').length===1`, 6000), 'a=' + await ev(`return document.querySelectorAll('.pt-pbody .pt-msg.a').length`))
-    xx = await center('.pt-ph .x'); await click(xx.x, xx.y)
+    await closePanel()
     // 回到 Daedalus 继续原来的流程
     await click(d.x, d.y)
     const talk2 = await center('.pt-ctools button')
@@ -219,7 +240,7 @@ async function runTheme(theme) {
     }
 
     // 关面板，写批注
-    const x = await center('.pt-ph .x'); await click(x.x, x.y)
+    await closePanel()
     const i = await center('.pt-card[title^="Iris"]')
     await click(i.x, i.y)
     const ann = await ev(`const b=[...document.querySelectorAll('.pt-ctools button')].find(b=>b.textContent==='写批注');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
@@ -244,7 +265,7 @@ async function runTheme(theme) {
     await shot('07-annot-done')
 
     // 断开一根线 → 接回
-    await click(600, 600)
+    await clickBlank()
     await sleep(200)
     const edgePt = await ev(`const g=[...document.querySelectorAll('.pt-edge')].find(g=>g.closest('[data-id="edge-hermes-prometheus"]'));if(!g)return null;
       const p=g.querySelector('.react-flow__edge-path')||g.querySelector('path');const len=p.getTotalLength();
@@ -269,16 +290,16 @@ async function runTheme(theme) {
       }
     }
 
-    // 推送驱动状态变
-    const before = await ev(`return [...document.querySelectorAll('.pt-card')].filter(c=>c.querySelector('.pt-pill.working')).length`)
-    await sleep(4500)
-    const after = await ev(`return [...document.querySelectorAll('.pt-card')].filter(c=>c.querySelector('.pt-pill.working')).length`)
-    check('定时推送让“正在工作”的数量变了', before !== after, `before=${before} after=${after}`)
+    // 推送驱动状态变。盯着看“正在工作”的人数：一变就算（假后台每 4 秒动一次，一次 +1 或 −1）。
+    // 不赌固定时长：4.5 秒的窗口里有时会落进两次跳动，一加一减看着像没变（Athena 走查 W54 提醒过这条是随机断言）
+    const workingNow = `[...document.querySelectorAll('.pt-card')].filter(c=>c.querySelector('.pt-pill.working')).length`
+    const before = await ev(`return ${workingNow}`)
+    check('定时推送让“正在工作”的数量变了', await wait(`return ${workingNow}!==${before}`, 6000), `before=${before} after=` + await ev(`return ${workingNow}`))
     check('状态栏跟着变', await ev(`return /正在工作|等着接活|一切正常/.test(document.querySelector('.pt-status').textContent)`), await ev(`return document.querySelector('.pt-status').textContent`))
     await shot('09-live')
 
     // —— 对账单 §3：批注的撤销指向真实那一笔 ——
-    await click(600, 600); await sleep(200)
+    await clickBlank(); await sleep(200)
     const a2 = await center('.pt-card[title^="Athena"]'); await click(a2.x, a2.y)
     const ann2 = await ev(`const b=[...document.querySelectorAll('.pt-ctools button')].find(b=>b.textContent==='写批注');const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
     await click(ann2.x, ann2.y)
@@ -295,7 +316,7 @@ async function runTheme(theme) {
 
     // 请走一位：先说后果，再动手；撤销能让人和线一起回来（原型 g）。
     // 请的是 Prometheus：Iris 的批注纸条钉在她下方，正盖着 Hestia（Athena 走查 W54“批注挡人”，纸条找空位是下一步要修的）
-    await click(560, 150); await sleep(200)
+    await clickBlank(); await sleep(200)
     const hh = await center('.pt-card[title^="Prometheus"]'); await click(hh.x, hh.y)
     const more2 = await ev(`const b=[...document.querySelectorAll('.pt-ctools button')].find(b=>b.getAttribute('aria-label')==='更多');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
     if (more2) await click(more2.x, more2.y)

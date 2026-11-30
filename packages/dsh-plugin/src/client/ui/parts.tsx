@@ -12,9 +12,12 @@ import { accentVar, type CardNode } from './project.ts'
 const glyph = (name: string): string => name.trim().charAt(0) || '新'
 
 /** 队员卡片：212×94，头像 + 名字 + 一句话，左下角小彩点，右上角状态角标 */
-export const Card = memo(function Card({ data, selected }: NodeProps<CardNode>) {
+export const Card = memo(function Card({ data }: NodeProps<CardNode>) {
   const v = data.view as NodeView
   const st = badgeClass(v.badge.state)
+  // 选中的样子看我们自己记的选中（data.selected），不看画布库的：库的选中状态在每次推送新节点表时会被冲掉，
+  // 描边每 4 秒自己消失一次，而上方的小工具条还留着——两处各说各的
+  const selected = !!data.selected
   return (
     <div
       className={`pt-card${selected ? ' sel' : ''}${v.badge.state === 'fixing' ? ' fixing' : ''}${v.kind === 'captain' ? ' captain' : ''}`}

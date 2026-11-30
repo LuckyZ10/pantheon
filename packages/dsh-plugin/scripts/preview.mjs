@@ -14,6 +14,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { designDir, STYLEBOOK_NAME } from './design-dir.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pkgDir = join(here, '..')
@@ -21,8 +22,9 @@ const pkgDir = join(here, '..')
 // Windows 上一次跑完留下的连接会让同一个端口几分钟内绑不上（EADDRINUSE），换端口就不受影响
 const PORT = Number(process.env.PORT ?? 5178)
 
-// 宿主主题变量：从 Athena 的样式册里抽 .h / .h.dark 两块（它照宿主 design-platform.css 摘录）
-const STYLEBOOK = process.env.PANTHEON_STYLEBOOK || join(pkgDir, '..', '..', '..', 'docs', 'design', '设计语言-样式册.html')
+// 宿主主题变量：从 Athena 的样式册里抽 .h / .h.dark 两块（它照宿主 design-platform.css 摘录）。
+// 样式册在哪：环境变量 → 本树 docs/design/ → 旁边共用的 team/docs/design/（和导出脚本找同一个地方，见 design-dir.mjs）
+const STYLEBOOK = process.env.PANTHEON_STYLEBOOK || join(designDir(), STYLEBOOK_NAME)
 /**
  * 为什么两块都挂在 body 上、深色块还要补齐（Athena 走查 W54：“贴上去”在深色下黑底黑字）：
  *   变量里“引用另一个变量”的写法（--a: var(--b)）只在声明它的那个元素上算一次，再往下继承的是算好的值。

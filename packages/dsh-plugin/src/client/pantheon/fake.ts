@@ -40,21 +40,27 @@ const PAGE = 50
 // 名字照 AGENTS.md；职责写成日常话、要短（卡片只有两行的地方；用词表：一句话不超过 20 个字）。
 // AGENTS.md 里“协商式运行时内核”“超图模型”是给神看的内部词，不给用户看（用词表第八节）。
 // 色相槽位后台分配：队长用 0（蓝），其余轮流。
+//
+// 摆位（图纸坐标）：最上面是队长的卡片，下面两行三列是六位队员。
+//   队长卡片 96–190；第一行 310–404；第二行 458–552（行距 54，列距 52）。
+//   队长和第一行之间留 120：放得下“选中时的小工具条”（卡片上方 40）和断线的小标签（28 高），互不打架。
 type Seed = { id: string; name: string; duty: string; x: number; y: number; accent: 0 | 1 | 2 | 3 | 4 }
 const GODS: Seed[] = [
-  { id: 'prometheus', name: 'Prometheus', duty: '产品：让不懂代码的人也能造软件', x: 150, y: 268, accent: 2 },
-  { id: 'daedalus', name: 'Daedalus', duty: '架构：设计队伍怎么搭、谁跟谁怎么说话', x: 420, y: 268, accent: 1 },
-  { id: 'iris', name: 'Iris', duty: '前端：把东西画出来，让你看得懂', x: 690, y: 268, accent: 3 },
-  { id: 'atlas', name: 'Atlas', duty: '后端：让队伍真的转起来、东西存得住', x: 150, y: 420, accent: 4 },
-  { id: 'athena', name: 'Athena', duty: '设计：把计算机的复杂藏进人的直觉', x: 420, y: 420, accent: 1 },
-  { id: 'hestia', name: 'Hestia', duty: '开源管家：守着万神殿的家', x: 690, y: 420, accent: 2 },
+  { id: 'prometheus', name: 'Prometheus', duty: '产品：让不懂代码的人也能造软件', x: 136, y: 310, accent: 2 },
+  { id: 'daedalus', name: 'Daedalus', duty: '架构：设计队伍怎么搭、谁跟谁怎么说话', x: 400, y: 310, accent: 1 },
+  { id: 'iris', name: 'Iris', duty: '前端：把东西画出来，让你看得懂', x: 664, y: 310, accent: 3 },
+  { id: 'atlas', name: 'Atlas', duty: '后端：让队伍真的转起来、东西存得住', x: 136, y: 458, accent: 4 },
+  { id: 'athena', name: 'Athena', duty: '设计：把计算机的复杂藏进人的直觉', x: 400, y: 458, accent: 1 },
+  { id: 'hestia', name: 'Hestia', duty: '开源管家：守着万神殿的家', x: 664, y: 458, accent: 2 },
 ]
 
-// 母体的三个圈，名字是用户在 A10 亲自定的（“大模型管理”“画布”“工具箱”），照原样用，不做机械替换
+// 母体的三个圈，名字是用户在 A10 亲自定的（“大模型管理”“画布”“工具箱”），照原样用，不做机械替换。
+// 三个继承圈套在一起，一层隔 24，把七位队员全包进去——名牌上写的就是“7 位队员”，图和话得说同一套
+// （Athena 走查 W54：原来队长画在三个圈外）。最外层 36–976 × 24–646。
 const INHERITED: { id: string; name: string; gives: string; accent: 0 | 1 | 2 | 3 | 4; frame: { x: number; y: number; w: number; h: number } }[] = [
-  { id: 'pantheon-canvas', name: '画布', gives: '在图上看得见、点得开、改得回', accent: 1, frame: { x: 36, y: 170, w: 940, h: 400 } },
-  { id: 'pantheon-llm', name: '大模型管理', gives: '管用哪个 AI、最多商量几轮、花了多少钱', accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
-  { id: 'pantheon-toolbox', name: '工具箱', gives: '会用的工具：读文件、写文件、上网查', accent: 2, frame: { x: 84, y: 218, w: 844, h: 304 } },
+  { id: 'pantheon-canvas', name: '画布', gives: '在图上看得见、点得开、改得回', accent: 1, frame: { x: 36, y: 24, w: 940, h: 622 } },
+  { id: 'pantheon-llm', name: '大模型管理', gives: '管用哪个 AI、最多商量几轮、花了多少钱', accent: 0, frame: { x: 60, y: 48, w: 892, h: 574 } },
+  { id: 'pantheon-toolbox', name: '工具箱', gives: '会用的工具：读文件、写文件、上网查', accent: 2, frame: { x: 84, y: 72, w: 844, h: 526 } },
 ]
 
 const SETTING_LLM = [
@@ -118,8 +124,8 @@ function buildPantheon(): SheetState {
     accent: 0,
     badge: { state: 'idle', label: '空闲', note: '等着接活' },
     domains: [],
-    // 队长站在自己框的正上方：线从它往下扇形展开到每位神，不穿过别人的卡片
-    layout: { x: 400, y: 40 },
+    // 队长站在继承圈里、自己框的上方（96–190）：线从它往下扇形展开到每位神，不穿过别人的卡片
+    layout: { x: 400, y: 96 },
     departed: false,
     can: { talk: true, annotate: true, depart: false, requirements: true },
   }
@@ -138,7 +144,9 @@ function buildPantheon(): SheetState {
     layout: { ...d.frame },
     settings: d.id === 'pantheon-llm' ? SETTING_LLM : [],
   }))
-  // 队长的框：derived ← mother/lead，成员是六位神（队长自己站框上）
+  // 队长的框：derived ← mother/lead，成员是六位神（队长自己站在框的上方、三个继承圈里）。
+  // 108–904 × 212–574，整整齐齐套在最里层的继承圈（84–928 × 72–598）里面，四周各隔 24；
+  // 原来它和继承圈的底边互相穿插，看着像两个圈打架
   const captain: DomainView = {
     id: 'pantheon-captain',
     name: '万神殿',
@@ -150,7 +158,7 @@ function buildPantheon(): SheetState {
     shape: 'frame',
     ownerId: 'hermes',
     members: memberIds,
-    layout: { x: 100, y: 242, w: 812, h: 324 },
+    layout: { x: 108, y: 212, w: 796, h: 362 },
     settings: [],
   }
 
