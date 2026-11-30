@@ -91,20 +91,24 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-canvas{position:relative;background-color:var(--dsw-alias-bg-module-platform);background-image:radial-gradient(var(--dsw-alias-border-l3) 1.2px,transparent 1.3px);background-size:22px 22px;min-height:0}
 
 /* ===== 队员卡片：212×94，头像 + 名字 + 一句话，左下角小彩点，右上角状态角标 ===== */
-.pt-card{position:relative;width:212px;min-height:94px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:var(--dsw-shadow-1);padding:12px;display:flex;gap:10px;align-items:center;transition:box-shadow .2s;cursor:pointer;font-family:inherit;text-align:left;color:var(--dsw-alias-label-primary)}
+.pt-card{position:relative;width:212px;min-height:94px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:var(--dsw-shadow-1);padding:10px 12px;display:flex;flex-direction:column;gap:2px;justify-content:center;transition:box-shadow .2s;cursor:pointer;font-family:inherit;text-align:left;color:var(--dsw-alias-label-primary)}
 .pt-card.sel{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent),var(--dsw-shadow-1)}
 .pt-card.fixing{border-color:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 16%,transparent),var(--dsw-shadow-1)}
 .pt-card.born{animation:pt-born .45s cubic-bezier(.2,.8,.2,1)}
-.pt-card .lcol{display:flex;flex-direction:column;align-items:center;gap:4px;flex:none}
-.pt-card .av{width:42px;height:42px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:17px;color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--h) 16%,transparent)}
-.pt-card .mcol{min-width:0;flex:1;padding-right:2px}
-/* 角标“正在工作”四个字会和名字打架：有角标时，名字区右侧给它让出位置。
-   212 − 24 内边距 − 42 头像 − 10 间距 = 136 给文字；让 58 给角标，还剩 78 放名字 */
-.pt-card:has(.pt-pill.working,.pt-pill.negotiating,.pt-pill.needs-you,.pt-pill.fixing) .mcol{padding-right:58px}
-.pt-card:has(.pt-pill.done) .mcol{padding-right:40px}
-.pt-card .pt-pill{top:7px;right:8px;padding:0 7px;font-size:11.5px;gap:3px}
-.pt-card .nm{font-size:14.5px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pt-card .jb{font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:3px}
+.pt-card .lcol{display:flex;flex-direction:column;align-items:center;gap:3px;flex:none}
+.pt-card .av{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--h) 16%,transparent)}
+/* 排布（Athena 走查 W54：“让队员名、状态和一句职责都能读懂”）：
+   第一行 名字 + 角标，横跨整个卡片宽度（186 像素）；下面一行 头像 34 + 两行职责（144 像素宽，放得下 24 个字）。
+   为什么名字不放在头像右边（设计语言原来写的是“右边名字 + 一句话职责”）：头像右边只有 132 像素，
+   “Daedalus”（72）加“正在工作”角标（60）放不下一行，名字会被截成“Daed…”。
+   这是对设计语言的一处改动，已报给 Athena 定夺；要保留原排布就得把卡片加宽到 236。
+   高度：角标 21 + 间距 2 +（头像 34 + 间距 3 + 彩点 12）= 72，正好是 94 − 2 边 − 20 内边距 */
+.pt-card .top{display:flex;align-items:center;gap:4px;min-width:0;flex:none}
+.pt-card .nm{flex:0 1 auto;min-width:0;font-size:14.5px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pt-card .pt-pill{position:static;flex:none;height:21px;padding:0 7px;font-size:11.5px;gap:3px}
+.pt-card .body{display:flex;gap:8px;align-items:center;min-width:0;flex:none}
+.pt-card .mcol{min-width:0;flex:1}
+.pt-card .jb{font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .pt-card .bd{display:flex;gap:3px;height:12px}
 .pt-card .bd i{width:12px;height:12px;border-radius:50%;background:var(--c);border:2px solid var(--dsw-alias-bg-layer-1);display:block}
 .pt-pill{position:absolute;top:8px;right:10px;display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;background:var(--dsw-alias-bg-multi-select);color:var(--dsw-alias-label-secondary)}
@@ -151,6 +155,9 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-elab{position:absolute;display:inline-flex;align-items:center;max-width:260px;height:24px;padding:0 9px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l3);font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:var(--dsw-shadow-1);transform:translate(-50%,-50%);pointer-events:none}
 .pt-cutchip{position:absolute;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px 0 8px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--dsw-alias-label-secondary);color:var(--dsw-alias-label-primary);font-size:12.5px;font-weight:600;transform:translate(-50%,-50%);white-space:nowrap;box-shadow:var(--dsw-shadow-1);cursor:pointer;font-family:inherit}
 .pt-cutchip:hover{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}
+/* 人已经走了的线：标签只是说明，不是入口（“换个人接”这一步还没接通，就不做成能点的样子） */
+.pt-cutchip.dead{cursor:default;border-style:dashed}
+.pt-cutchip.dead:hover{border-color:var(--dsw-alias-label-secondary);color:var(--dsw-alias-label-primary)}
 .pt-cutchip svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
 /* ===== 圈：框（虚线淡彩） / 继承圈（实线带锁，底色极淡） / 队长的框（实线） ===== */
@@ -158,17 +165,24 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-zone.own{border:2px dashed var(--h);background:color-mix(in srgb,var(--h) 11%,transparent)}
 .pt-zone.inherited{border:1.5px solid color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent);background:color-mix(in srgb,var(--h) 4%,transparent)}
 .pt-zone.captain{border:2.5px solid var(--h);background:color-mix(in srgb,var(--h) 7%,transparent)}
-.pt-zone .pt-tag{pointer-events:auto;position:absolute;left:16px;top:0;transform:translateY(-50%);display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px 0 9px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--h);color:var(--dsw-alias-label-primary);font-size:12px;font-weight:600;white-space:nowrap;box-shadow:var(--dsw-shadow-1);cursor:pointer;font-family:inherit}
+/* 名牌的层：贴着框的顶边（高 0、内容溢出可见），自己不挡鼠标，只有名牌本身可点 */
+.pt-ztag{position:absolute;height:0;overflow:visible;pointer-events:none}
+.pt-ztag .pt-tag{pointer-events:auto;position:absolute;left:16px;top:0;transform:translateY(-50%);display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px 0 9px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--h);color:var(--dsw-alias-label-primary);font-size:12px;font-weight:600;white-space:nowrap;box-shadow:var(--dsw-shadow-1);cursor:default;font-family:inherit}
+/* 名牌是入口（能跟圈主说话）时才像按钮：手型、悬停发亮。不是入口的名牌不做成能点的样子 */
+.pt-ztag button.pt-tag{cursor:pointer;transition:border-color .12s,box-shadow .12s}
+.pt-ztag button.pt-tag:hover{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}
 /* 继承圈的名牌：贴在自己框线的里侧顶上（要写在通用规则后面才赢）。
    三层框线相隔 24px，名牌 24 高，天然一层一个，不叠、不压卡片 */
-.pt-zone.inherited .pt-tag{top:2px;transform:none;height:24px;border-radius:6px;background:var(--dsw-alias-tooltip-bg);color:var(--dsw-alias-tooltip-label);border-color:var(--dsw-alias-tooltip-bg);cursor:default}
+.pt-ztag.inherited .pt-tag{top:2px;transform:none;height:24px;border-radius:6px;background:var(--dsw-alias-tooltip-bg);color:var(--dsw-alias-tooltip-label);border-color:var(--dsw-alias-tooltip-bg);cursor:default}
 /* 队长的框：最大的那个，名牌骑在框线右上角（左上角让给三层继承圈的名牌） */
-.pt-zone.captain .pt-tag{left:auto;right:16px}
-.pt-zone .pt-tag i{width:8px;height:8px;border-radius:50%;background:var(--h)}
-.pt-zone.inherited .pt-tag i{display:none}
-.pt-zone .pt-tag small{font-weight:500;opacity:.7;font-size:11.5px}
-.pt-zone .pt-tag svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.pt-zone .pt-zc{padding-left:8px;border-left:1px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);font-weight:500}
+.pt-ztag.captain .pt-tag{left:auto;right:16px}
+.pt-ztag .pt-tag i{width:8px;height:8px;border-radius:50%;background:var(--h)}
+.pt-ztag.inherited .pt-tag i{display:none}
+.pt-ztag .pt-tag small{font-weight:500;opacity:.7;font-size:11.5px}
+.pt-ztag .pt-tag svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.pt-ztag .pt-zc{padding-left:8px;border-left:1px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);font-weight:500}
+/* 继承名牌是深底提示样式（宿主 tooltip）：人数要跟着名牌的字色走，不然深底配深灰字，看不清（Athena 走查 W54） */
+.pt-ztag.inherited .pt-zc{border-left-color:color-mix(in srgb,currentColor 30%,transparent);color:inherit}
 
 /* ===== 批注：钉在图上的小纸条 ===== */
 .pt-note{position:absolute;width:216px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l3);border-left-width:3px;border-radius:10px;padding:8px 10px;box-shadow:var(--dsw-shadow-1);font-size:12.5px;line-height:1.45;color:var(--dsw-alias-label-primary);z-index:4}
@@ -204,8 +218,14 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-pop label{display:block;font-size:12.5px;color:var(--dsw-alias-label-secondary);margin:10px 0 5px}
 .pt-pop input{width:100%;height:34px;border:1px solid var(--dsw-alias-border-l4);border-radius:8px;padding:0 10px;font-size:13.5px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-family:inherit}
 .pt-pop input:focus{outline:none;border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent)}
+/* 请走之前说后果的小窗：一条一条列出来 */
+.pt-pop .cons{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;font-size:13px;line-height:1.5}
+.pt-pop .cons li{position:relative;padding-left:14px}
+.pt-pop .cons li::before{content:"";position:absolute;left:2px;top:8px;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-warn-primary)}
+.pt-chip.on,.pt-chip.on:hover{background:var(--dsw-alias-state-business-tertiary);border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}
 
-.pt-toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;height:38px;padding:0 6px 0 14px;background:var(--dsw-alias-toast-bg);color:var(--dsw-alias-toast-label);border-radius:10px;font-size:13px;box-shadow:var(--dsw-shadow-2);white-space:nowrap;z-index:40;animation:pt-born .2s ease-out}
+/* 提示条一条条竖着排（外面那个容器是竖向的弹性盒）。之前写成了绝对定位，两条同时出现会叠在一起 */
+.pt-toast{position:relative;display:flex;align-items:center;gap:12px;height:38px;padding:0 6px 0 14px;background:var(--dsw-alias-toast-bg);color:var(--dsw-alias-toast-label);border-radius:10px;font-size:13px;box-shadow:var(--dsw-shadow-2);white-space:nowrap;z-index:40;animation:pt-born .2s ease-out}
 .pt-toast b{color:var(--dsw-alias-toast-action);font-weight:600;padding:4px 8px;border-radius:6px;cursor:pointer}
 .pt-toast b.mut{color:inherit;opacity:.7}
 .pt-toasts{position:absolute;inset:0;pointer-events:none;z-index:40}

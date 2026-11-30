@@ -16,7 +16,8 @@ import {
   ViewportPortal,
 } from '@xyflow/react'
 import type { PantheonClient } from '../pantheon/types.ts'
-import { AnnotatePop, Card, CardTools, Note, Zone } from './parts.tsx'
+import { AnnotatePop, Card, CardTools, Ghost, Note, Zone, ZoneTag } from './parts.tsx'
+import { DepartPop } from './DepartPop.tsx'
 import { Panel } from './Panel.tsx'
 import { projectDomains, projectEdges, projectNodes } from './project.ts'
 import { Toc } from './Toc.tsx'
@@ -26,7 +27,7 @@ import { setBridgeSheet, setFlowStore } from './flowStore.ts'
 
 export type PageProps = { client: PantheonClient }
 
-const nodeTypes = { card: Card }
+const nodeTypes = { card: Card, ghost: Ghost }
 // React Flow 要求 types 对象稳定（模块级常量）；每次渲染新建会让它重新初始化、边渲染不出来
 const edgeTypes = { float: FlowEdge }
 
@@ -54,16 +55,18 @@ function SheetView({ store }: { store: SheetStore }) {
   const [menu, setMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null)
   const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; edgeId: string } | null>(null)
   const [annotating, setAnnotating] = useState<string | null>(null)
+  const [departing, setDeparting] = useState<string | null>(null)
 
   const nodes = useMemo(() => projectNodes(view, selected), [view, selected])
   const edges = useMemo(() => projectEdges(view), [view])
   const domains = useMemo(() => projectDomains(view), [view])
-  const selectedNode = view.nodes.find((n) => n.id === selected) ?? null
+  // 走了的人不出工具条：卡片都没了，工具条悬在原地会挡住断线
+  const selectedNode = view.nodes.find((n) => n.id === selected && !n.departed) ?? null
 
   // 关菜单：不挂 window 监听（React 的 onEdgeClick 先开菜单，同一次点击再冒泡到 window 就把它关了）；
   // 改成点图纸空白 / 点卡片 / 按 Esc 时关
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') { setMenu(null); setEdgeMenu(null); setAnnotating(null) } }
+    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') { setMenu(null); setEdgeMenu(null); setAnnotating(null); setDeparting(null) } }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
   }, [])
@@ -78,7 +81,7 @@ function SheetView({ store }: { store: SheetStore }) {
     setAnnotating(null)
   }
 
-  const pickNode = (id: string) => { setSelected(id); setMenu(null); setAnnotating(null) }
+  const pickNode = (id: string) => { setSelected(id); setMenu(null); setAnnotating(null); setDeparting(null) }
 
   return (
     <div className="pt-center">
@@ -106,18 +109,38 @@ function SheetView({ store }: { store: SheetStore }) {
           nodesConnectable={false}
           elementsSelectable
           onNodeClick={(_, n) => { pickNode(n.id); setEdgeMenu(null) }}
-          onEdgeClick={(ev, e) => { ev.stopPropagation(); setSelected(null); setAnnotating(null); setMenu(null); setEdgeMenu({ x: 0, y: 0, edgeId: e.id }) }}
-          onPaneClick={() => { setSelected(null); setAnnotating(null); setEdgeMenu(null); setMenu(null) }}
+          onEdgeClick={(ev, e) => { ev.stopPropagation(); setSelected(null); setAnnotating(null); setMenu(null); setDeparting(null); setEdgeMenu({ x: 0, y: 0, edgeId: e.id }) }}
+          onPaneClick={() => { setSelected(null); setAnnotating(null); setEdgeMenu(null); setMenu(null); setDeparting(null) }}
           className="pt-flow"
           proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} color="var(--dsw-alias-border-l3)" />
-          {/* 圈：和节点同一个坐标系，画在节点下面（ViewportPortal 不收 style，层级放在里面这层） */}
+          {/* 圈的框：和节点同一个坐标系，画在卡片和连线下面（ViewportPortal 不收 style，层级放在里面这层） */}
           <ViewportPortal>
             <div style={{ position: 'absolute', inset: 0, zIndex: -1, pointerEvents: 'none' }}>
               {domains.map(({ d, r }) => (
-                <Zone key={d.id} d={d} r={r} memberCount={d.members.length} onClick={() => {}} />
+                <Zone key={d.id} d={d} r={r} owner={d.ownerId ? view.nodes.find((n) => n.id === d.ownerId) ?? null : null} />
               ))}
+            </div>
+          </ViewportPortal>
+          {/* 圈的名牌：单独一层，在连线上面——不然连线那条看不见的感应带会压住名牌，点名牌就点成了点线（见 parts.tsx 的 ZoneTag） */}
+          <ViewportPortal>
+            <div style={{ position: 'absolute', inset: 0, zIndex: 1, pointerEvents: 'none' }}>
+              {domains.map(({ d, r }) => {
+                // 名牌写圈主（“队长 · Hermes”）；能跟圈主说话，名牌才是按钮
+                const owner = d.ownerId ? view.nodes.find((n) => n.id === d.ownerId) ?? null : null
+                return (
+                  <ZoneTag
+                    key={d.id}
+                    d={d}
+                    r={r}
+                    memberCount={d.members.filter((id) => view.nodes.some((n) => n.id === id && !n.departed)).length}
+                    owner={owner ? { name: owner.name, kind: owner.kind } : null}
+                    sheetName={view.sheet.name}
+                    onTalk={owner?.can.talk ? () => store.talkTo({ kind: 'domain', id: d.id }) : undefined}
+                  />
+                )
+              })}
             </div>
           </ViewportPortal>
           {/* 批注纸条：钉在卡片下面（不挡右边的邻居），和节点同一个坐标系 */}
@@ -169,13 +192,24 @@ function SheetView({ store }: { store: SheetStore }) {
         </ReactFlow>
       </div>
 
+      {/* ⋯ 里只放工具条上没有的两样（Athena 走查 W54）：给它的要求 / 请它离开。能不能做看后台给的 can */}
       {menu && (() => { const n = view.nodes.find((x) => x.id === menu.nodeId); if (!n) return null; return (
         <div className="pt-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
-          <button type="button" onClick={() => { store.talkTo({ kind: 'node', id: n.id }); setMenu(null) }}>跟它说话</button>
-          <button type="button" onClick={() => { setAnnotating(n.id); setMenu(null) }}>写批注</button>
-          {n.can.depart && <button type="button" className="last" onClick={() => { setMenu(null) }}>请它离开</button>}
+          {n.can.requirements && <button type="button" onClick={() => { store.talkTo({ kind: 'node', id: n.id }, 'req'); setMenu(null) }}>给它的要求</button>}
+          {n.can.depart && <button type="button" className="last" onClick={() => { setDeparting(n.id); setMenu(null) }}>请它离开</button>}
         </div>
       ) })()}
+
+      {/* 请走之前先说后果（原型 g2） */}
+      {departing && (() => {
+        const n = view.nodes.find((x) => x.id === departing)
+        if (!n || n.departed) return null
+        return (
+          <ViewportPortal>
+            <DepartPop store={store} node={n} onDone={() => setDeparting(null)} onClose={() => setDeparting(null)} />
+          </ViewportPortal>
+        )
+      })()}
 
       {edgeMenu && (() => { const e = view.edges.find((x) => x.id === edgeMenu.edgeId); if (!e) return null; return (
         <div className="pt-menu" style={{ left: '50%', top: 52, transform: 'translateX(-50%)' }} onClick={(ev) => ev.stopPropagation()}>

@@ -26,7 +26,6 @@ const THEMES = flag('--theme') === 'dark' ? ['dark'] : flag('--theme') === 'ligh
 // 截图默认写到系统临时目录，不落在仓库里（要留着看就自己 --out 指一个）
 const OUT = path.resolve(flag('--out') || path.join(process.env.TEMP || process.env.TMPDIR || '/tmp', 'pantheon-verify'))
 const KEEP = argv.includes('--keep')
-const PORT = Number(process.env.PORT || 5181)
 
 function findChrome() {
   const cands = [
@@ -57,11 +56,17 @@ if (!CHROME) { console.error('找不到 Chromium / Edge。用 --chrome <路径> 
 fs.mkdirSync(OUT, { recursive: true })
 
 // ---------- 起预览台 ----------
-const preview = spawn(process.execPath, [path.join(here, 'preview.mjs')], { env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'pipe'] })
+// 端口让系统挑（PORT=0），从它报的地址里读：写死端口的话，上一轮跑完留下的连接会让这一轮绑不上
+const preview = spawn(process.execPath, [path.join(here, 'preview.mjs')], { env: { ...process.env, PORT: process.env.PORT || '0' }, stdio: ['ignore', 'pipe', 'pipe'] })
+let PORT = 0
 let previewUp = false
-preview.stdout.on('data', (d) => { if (String(d).includes('preview:')) previewUp = true })
+preview.stdout.on('data', (d) => { const m = String(d).match(/preview: http:\/\/127\.0\.0\.1:(\d+)\//); if (m) { PORT = Number(m[1]); previewUp = true } })
+// 预览台的报错要透出来：它的错误输出接了管子却没人读的话，起不来时只会看到“没起来”，看不到为什么
+preview.stderr.on('data', (d) => process.stderr.write('[预览台] ' + d))
+preview.on('exit', (code) => { if (!previewUp) process.stderr.write(`[预览台] 没起来就退出了（code=${code}）\n`) })
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-for (let i = 0; i < 50 && !previewUp; i++) await sleep(100)
+// 预览台启动时要现场打一份 jsx-runtime，冷启动偶尔超过 5 秒；给足 15 秒，别把“慢”误判成“没起来”
+for (let i = 0; i < 150 && !previewUp; i++) await sleep(100)
 if (!previewUp) { console.error('预览台没起来'); preview.kill(); process.exit(2) }
 const stopPreview = () => { if (!KEEP) { try { preview.kill() } catch (_) { /* 已退出 */ } } }
 
@@ -86,7 +91,17 @@ async function runTheme(theme) {
   const mouse = async (type, x, y) => send('Input.dispatchMouseEvent', { type, x: Math.round(x), y: Math.round(y), button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 }, sid)
   const click = async (x, y) => { await mouse('mousePressed', x, y); await mouse('mouseReleased', x, y) }
   const type = async (text) => { for (const ch of text) { await send('Input.insertText', { text: ch }, sid); await sleep(15) } }
-  const shot = async (name) => { const s = await send('Page.captureScreenshot', { format: 'png' }, sid); fs.writeFileSync(path.join(OUT, `${name}-${theme}.png`), Buffer.from(s.data, 'base64')) }
+  const capture = async (name) => { const s = await send('Page.captureScreenshot', { format: 'png' }, sid); fs.writeFileSync(path.join(OUT, `${name}-${theme}.png`), Buffer.from(s.data, 'base64')) }
+  // 用词表第八节的禁用词：每拍一张图，就把图纸和面板扫一遍（Athena 走查 W54：原来只在总目录扫，图纸和面板是漏网处）。
+  // “大模型管理”“画布”“工具箱”是用户在 A10 亲自定的圈名，不替换——扫之前先摘出去。
+  // 短的英文词按整词比，免得“daedalus”这种名字里碰巧带两个字母就算撞上
+  const BANNED = ['节点', 'agent', '智能体', 'bot', '数据流', '数据', '参数', 'payload', '输入', '输出', '域', '赋能', '超图', '超边', '能力叠加', '配置', 'system prompt', '提示词', 'prompt', '模型', 'llm', '档位', 'token', '上下文', '工具', '插件', 'api', '接口', 'mcp', '集成', '运行', '执行', '磨合', '协商', 'negotiate', '预算', 'budget', '报错', '异常', '错误', 'error', '失败', '超时', '日志', 'log', 'trace', '堆栈', '调试', 'debug', '部署', '发布', 'deploy', 'release', '回滚', '快照', '版本号', '触发器', '分支', '循环', '路由', '拓扑', 'dag', '依赖', '工作流', 'workflow', '编排', 'pipeline', '租户', '工作区', '运行时', 'runtime', 'schema', 'json', '变量', '函数', '确认', '提交', '确定']
+  const wordScan = async (where) => {
+    const text = (await ev(`const m=document.getElementById('main'),b=document.getElementById('bottom');return ((m&&m.innerText)||'')+'\\n'+((b&&b.innerText)||'')`)).toLowerCase().replace(/大模型管理|工具箱|画布/g, '')
+    const hits = BANNED.filter((w) => (/^[a-z ]+$/.test(w) ? new RegExp(`(^|[^a-z])${w}($|[^a-z])`).test(text) : text.includes(w)))
+    check('没有禁用词 · ' + where, hits.length === 0, hits.join(','))
+  }
+  const shot = async (name) => { await capture(name); await wordScan(name) }
   const center = (sel) => ev(`const e=document.querySelector(${JSON.stringify(sel)});if(!e)return null;const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
   const wait = async (expr, ms = 8000) => { for (let i = 0; i < ms / 100; i++) { try { if (await ev(expr)) return true } catch (_) { /* 页面还在变 */ } await sleep(100) } return false }
 
@@ -126,9 +141,19 @@ async function runTheme(theme) {
     check('三个继承的圈 + 队长的框', await ev(`return document.querySelectorAll('.pt-zone.inherited').length===3 && document.querySelectorAll('.pt-zone.captain').length===1`), 'zones=' + await ev(`return [...document.querySelectorAll('.pt-zone')].map(z=>z.className).join('|')`))
     check('六根连线', await ev(`return document.querySelectorAll('.pt-edge').length===6`), 'edges=' + await ev(`return document.querySelectorAll('.pt-edge').length`))
     check('底部状态栏说的是这张图纸', await ev(`return document.querySelector('.pt-status')&&/位队员/.test(document.querySelector('.pt-status').textContent)`), await ev(`return document.querySelector('.pt-status')&&document.querySelector('.pt-status').textContent`))
-    check('Hermes 是队长的框', await ev(`return document.querySelector('.pt-zone.captain .pt-tag')&&document.querySelector('.pt-zone.captain .pt-tag').textContent.includes('万神殿')`))
+    check('队长的框认得出是谁的：名牌写“队长 · Hermes”', await ev(`const t=document.querySelector('.pt-ztag.captain .pt-tag');return !!t&&t.textContent.includes('队长')&&t.textContent.includes('Hermes')&&t.textContent.includes('6 位队员')`), await ev(`return document.querySelector('.pt-ztag.captain .pt-tag')&&document.querySelector('.pt-ztag.captain .pt-tag').textContent`))
+    check('继承圈的名牌人数跟着名牌的字色走（不是深底深灰字）', await ev(`const z=document.querySelector('.pt-ztag.inherited .pt-zc'),t=document.querySelector('.pt-ztag.inherited .pt-tag');return !!z&&getComputedStyle(z).color===getComputedStyle(t).color`))
+    // 量实际尺寸，不信肉眼：名字没被省略、职责没被截掉（Athena 走查 W54：“让队员名、状态和一句职责都能读懂”）
+    check('七位队员的名字和职责都没被截断', await ev(`return [...document.querySelectorAll('.pt-card')].every(c=>{const n=c.querySelector('.nm'),j=c.querySelector('.jb');return n.scrollWidth<=n.clientWidth+1&&j.scrollHeight<=j.clientHeight+1})`), await ev(`return [...document.querySelectorAll('.pt-card')].filter(c=>{const n=c.querySelector('.nm'),j=c.querySelector('.jb');return n.scrollWidth>n.clientWidth+1||j.scrollHeight>j.clientHeight+1}).map(c=>c.querySelector('.nm').textContent).join(',')`))
     await sleep(600)
     await shot('02-sheet')
+    // 圈的名牌是入口：点队长框的名牌 → 和队长说话（原型 c5；Athena 走查 W54：原来点了没动作）
+    check('继承圈的名牌不是按钮（没有圈主，不做成能点的样子）', await ev(`return [...document.querySelectorAll('.pt-ztag.inherited .pt-tag')].every(t=>t.tagName==='DIV')`))
+    const tagH = await center('.pt-ztag.captain .pt-tag')
+    check('名牌最中间那一眼就是名牌自己（没被连线、卡片盖住）', await ev(`const e=document.querySelector('.pt-ztag.captain .pt-tag');const r=e.getBoundingClientRect();const h=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !!h&&h.closest('.pt-tag')===e`), await ev(`const e=document.querySelector('.pt-ztag.captain .pt-tag');const r=e.getBoundingClientRect();const h=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return h&&(h.tagName+'.'+h.className)`))
+    await click(tagH.x, tagH.y)
+    check('点队长框的名牌：打开和 Hermes 的对话', await wait(`return !!document.querySelector('.pt-panel .pt-ph .nm') && document.querySelector('.pt-panel .pt-ph .nm').textContent==='Hermes'`, 4000))
+    const xh = await center('.pt-ph .x'); await click(xh.x, xh.y)
 
     // 点 Daedalus 卡片 → 小工具条 → 跟它说话
     const d = await center('.pt-card[title^="Daedalus"]')
@@ -178,6 +203,20 @@ async function runTheme(theme) {
     check('它回了一句', await wait(`return document.querySelectorAll('.pt-msg.a').length>0`, 6000))
     check('回话下面有“已改 · 撤销”', await wait(`return !!document.querySelector('.pt-rec')`, 4000))
     await shot('04-talk')
+    // ⋯ 里只有工具条上没有的两样；“给它的要求”直接开到那一页（Athena 走查 W54）
+    const more = await ev(`const b=[...document.querySelectorAll('.pt-ctools button')].find(b=>b.getAttribute('aria-label')==='更多');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    check('工具条上有 ⋯', !!more)
+    if (more) {
+      await click(more.x, more.y)
+      check('⋯ 里是“给它的要求 / 请它离开”，不重复工具条上的', await wait(`return [...document.querySelectorAll('.pt-menu button')].map(b=>b.textContent).join('|')==='给它的要求|请它离开'`, 3000), await ev(`return [...document.querySelectorAll('.pt-menu button')].map(b=>b.textContent).join('|')`))
+      const req = await ev(`const b=[...document.querySelectorAll('.pt-menu button')].find(b=>b.textContent==='给它的要求');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+      if (req) await click(req.x, req.y)
+      check('点“给它的要求”：面板换到那一页', await wait(`const t=document.querySelector('.pt-ptab.on');return !!t&&t.textContent.startsWith('给它的要求')`, 3000))
+      await shot('04b-requirements')
+      const back = await ev(`const b=[...document.querySelectorAll('.pt-ptab')].find(b=>b.textContent==='说话');const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+      await click(back.x, back.y)
+      check('点“说话”回到对话', await wait(`const t=document.querySelector('.pt-ptab.on');return !!t&&t.textContent==='说话'`, 3000))
+    }
 
     // 关面板，写批注
     const x = await center('.pt-ph .x'); await click(x.x, x.y)
@@ -254,15 +293,41 @@ async function runTheme(theme) {
     // （假后台的重做是否真重做，由假后台自己的单元测试验；界面第一版没有“恢复”按钮：
     //   契约 SheetView.undo 只给 available/label，没说能不能重做——要问 Daedalus）
 
+    // 请走一位：先说后果，再动手；撤销能让人和线一起回来（原型 g）。
+    // 请的是 Prometheus：Iris 的批注纸条钉在她下方，正盖着 Hestia（Athena 走查 W54“批注挡人”，纸条找空位是下一步要修的）
+    await click(560, 150); await sleep(200)
+    const hh = await center('.pt-card[title^="Prometheus"]'); await click(hh.x, hh.y)
+    const more2 = await ev(`const b=[...document.querySelectorAll('.pt-ctools button')].find(b=>b.getAttribute('aria-label')==='更多');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    if (more2) await click(more2.x, more2.y)
+    const dep = await ev(`const b=[...document.querySelectorAll('.pt-menu button')].find(b=>b.textContent==='请它离开');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    check('⋯ 里有“请它离开”', !!dep)
+    if (dep) await click(dep.x, dep.y)
+    check('先弹出后果：手里几件活、几根线会断、留多久', await wait(`const p=document.querySelector('.pt-pop');const t=p&&p.textContent;return !!t&&t.includes('1 根线会一起断开')&&t.includes('天内都能找回来')&&(t.includes('它手里还有')||t.includes('没有做到一半的活'))`, 4000), await ev(`return document.querySelector('.pt-pop')&&document.querySelector('.pt-pop').textContent`))
+    const pick = await ev(`const c=document.querySelector('.pt-pop .pt-chip');if(!c)return null;const r=c.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    if (pick) {
+      check('有活没做完：没选谁接之前，“请它离开”按不了', await ev(`const b=[...document.querySelectorAll('.pt-pop .pt-btn')].find(b=>b.textContent==='请它离开');return !!b&&b.disabled`))
+      await click(pick.x, pick.y)
+      check('选了谁接，“请它离开”才能按', await ev(`const b=[...document.querySelectorAll('.pt-pop .pt-btn')].find(b=>b.textContent==='请它离开');return !!b&&!b.disabled`))
+    }
+    await shot('10-depart-preview')
+    const go = await ev(`const b=[...document.querySelectorAll('.pt-pop .pt-btn')].find(b=>b.textContent==='请它离开');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    if (go) await click(go.x, go.y)
+    check('请走后：卡片没了', await wait(`return !document.querySelector('.pt-card[title^="Prometheus"]') && document.querySelectorAll('.pt-card').length===6`, 4000), 'cards=' + await ev(`return document.querySelectorAll('.pt-card').length`))
+    check('连着它的线断在原地，标着“Prometheus 不在了 · 换个人接”', await wait(`return [...document.querySelectorAll('.pt-cutchip')].some(c=>c.textContent.includes('Prometheus 不在了'))`, 4000), await ev(`return [...document.querySelectorAll('.pt-cutchip')].map(c=>c.textContent).join('|')`))
+    check('这个标签只是说明，不是能点的样子（换个人接还没接通）', await ev(`const c=[...document.querySelectorAll('.pt-cutchip')].find(c=>c.textContent.includes('Prometheus 不在了'));return !!c&&c.tagName==='SPAN'`))
+    check('走了的人不出工具条（不然悬在原地挡住断线）', await ev(`return !document.querySelector('.pt-ctools')`))
+    check('同时来的几条提示竖着排，不叠在一起', await ev(`const rs=[...document.querySelectorAll('.pt-toast')].map(t=>t.getBoundingClientRect()).sort((a,b)=>a.top-b.top);return rs.length<2||rs.every((r,i)=>!i||r.top>=rs[i-1].bottom-1)`), await ev(`return [...document.querySelectorAll('.pt-toast')].map(t=>Math.round(t.getBoundingClientRect().top)+'-'+Math.round(t.getBoundingClientRect().bottom)).join('|')`))
+    await shot('10-departed')
+    const undoD = await ev(`const t=[...document.querySelectorAll('.pt-toast')].find(t=>t.textContent.includes('请走了'));if(!t)return null;const b=t.querySelector('b');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    check('提示条上有“撤销”', !!undoD)
+    if (undoD) { await click(undoD.x, undoD.y); check('撤销：人和线一起回来', await wait(`return document.querySelectorAll('.pt-card').length===7 && ![...document.querySelectorAll('.pt-cutchip')].some(c=>c.textContent.includes('Prometheus'))`, 4000), 'cards=' + await ev(`return document.querySelectorAll('.pt-card').length`)) }
+    await shot('10-depart-undone')
+
     // 回总目录
     const toc = await center('.pt-head .pt-tocbtn'); await click(toc.x, toc.y)
     check('回到总目录', await wait(`return !!document.querySelector('.pt-toc') && !document.querySelector('.pt-card')`, 4000))
-
-    // 零术语
-    const banned = ['节点', 'agent', '数据流', '报错', 'error', '执行', 'json', '智能体', 'bot', '域', 'api', '接口', 'token', '模型', 'prompt', '调试', '部署']
-    const text = (await ev(`return document.body.innerText`)).toLowerCase()
-    const hits = banned.filter((w) => text.includes(w))
-    check('页面上没有禁用词', hits.length === 0, hits.join(','))
+    // 禁用词每一张图都扫过了（见 shot）；总目录这一页再扫一次
+    await wordScan('总目录')
   } catch (e) {
     check('脚本执行', false, e.message || e)
   }

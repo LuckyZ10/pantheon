@@ -17,10 +17,20 @@ import { build } from 'esbuild'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pkgDir = join(here, '..')
-const PORT = Number(process.env.PORT || 5178)
+// 端口：默认 5178（人开着看的时候地址稳定）。PORT=0 让系统挑一个空的——自动验证用这个：
+// Windows 上一次跑完留下的连接会让同一个端口几分钟内绑不上（EADDRINUSE），换端口就不受影响
+const PORT = Number(process.env.PORT ?? 5178)
 
 // 宿主主题变量：从 Athena 的样式册里抽 .h / .h.dark 两块（它照宿主 design-platform.css 摘录）
 const STYLEBOOK = process.env.PANTHEON_STYLEBOOK || join(pkgDir, '..', '..', '..', 'docs', 'design', '设计语言-样式册.html')
+/**
+ * 为什么两块都挂在 body 上、深色块还要补齐（Athena 走查 W54：“贴上去”在深色下黑底黑字）：
+ *   变量里“引用另一个变量”的写法（--a: var(--b)）只在声明它的那个元素上算一次，再往下继承的是算好的值。
+ *   之前浅色挂在 :root、深色挂在 body：深色块里没重写的引用不会重新算，沿用浅色——按钮底色近黑、字也近黑。
+ *   真宿主（design-platform.css）是 body{浅色} + body[data-ds-dark-theme]{深色}，两块在同一元素上，
+ *   且深色块是完整的重定义。这里照它：两块都挂 body；样式册深色块没写的，按浅色原文带进深色块重写一遍。
+ */
+const DECL = /(--[\w-]+)\s*:\s*([^;]+);/g
 function hostVars() {
   if (!existsSync(STYLEBOOK)) return { light: '', dark: '', found: false }
   const html = readFileSync(STYLEBOOK, 'utf8')
@@ -30,7 +40,11 @@ function hostVars() {
     const j = html.indexOf('\n}', i)
     return html.slice(i + cls.length + 2, j)
   }
-  return { light: grab('.h'), dark: grab('.h.dark'), found: true }
+  const light = grab('.h')
+  const dark = grab('.h.dark')
+  const darkNames = new Set([...dark.matchAll(DECL)].map((m) => m[1]))
+  const carried = [...light.matchAll(DECL)].filter((m) => !darkNames.has(m[1])).map((m) => `${m[1]}:${m[2]};`)
+  return { light, dark: dark + carried.join(''), carried: carried.length, found: true }
 }
 const vars = hostVars()
 
@@ -43,8 +57,8 @@ const jsxRuntime = await build({
 
 const HTML = (theme) => `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>万神殿 · 图纸页预览（${theme}）</title>
 <style>
-/* 宿主的外壳变量：浅色在 :root，深色在 body[data-ds-dark-theme] */
-:root{${vars.light}}
+/* 宿主的外壳变量：照真宿主，浅色和深色都挂在 body 上（见 hostVars 的说明） */
+body{${vars.light}}
 body[data-ds-dark-theme]{${vars.dark}}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
@@ -128,8 +142,9 @@ const server = createServer((req, res) => {
   res.end(body ?? readFileSync(file))
 })
 server.listen(PORT, '127.0.0.1', () => {
-  process.stdout.write(`preview: http://127.0.0.1:${PORT}/   dark: http://127.0.0.1:${PORT}/?theme=dark\n`)
+  const port = server.address().port
+  process.stdout.write(`preview: http://127.0.0.1:${port}/   dark: http://127.0.0.1:${port}/?theme=dark\n`)
   if (!vars.found) process.stdout.write(`(没找到样式册 ${STYLEBOOK}，宿主变量是空的)\n`)
   else if (!vars.light) process.stdout.write(`(样式册里没抽到 .h 变量块，宿主变量是空的)\n`)
-  else process.stdout.write(`(宿主变量：浅色 ${vars.light.split('\n').length} 行，深色 ${vars.dark.split('\n').length} 行)\n`)
+  else process.stdout.write(`(宿主变量：浅色 ${vars.light.split('\n').length} 行，深色 ${vars.dark.split('\n').length} 行，其中 ${vars.carried} 个是样式册深色块没写、按浅色原文补进的)\n`)
 })

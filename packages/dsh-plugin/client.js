@@ -85,7 +85,7 @@ var require_dist = __commonJS({
     });
     module2.exports = __toCommonJS2(index_exports2);
     var React2 = __toESM2(require("react"));
-    var { useRef: useRef3, useEffect: useEffect6, isValidElement } = React2;
+    var { useRef: useRef3, useEffect: useEffect7, isValidElement } = React2;
     var _a2;
     var ReactSecretInternals = (
       //@ts-ignore
@@ -229,7 +229,7 @@ var require_dist = __commonJS({
       if (val.current != null) {
         val.current.count += 1;
       }
-      useEffect6(() => {
+      useEffect7(() => {
         if (val.current == null) {
           const counter = { count: 0 };
           registerRenderCounter(name, counter);
@@ -424,14 +424,14 @@ var PAGE = 50;
 var GODS = [
   { id: "prometheus", name: "Prometheus", duty: "\u4EA7\u54C1\uFF1A\u8BA9\u4E0D\u61C2\u4EE3\u7801\u7684\u4EBA\u4E5F\u80FD\u9020\u8F6F\u4EF6", x: 150, y: 268, accent: 2 },
   { id: "daedalus", name: "Daedalus", duty: "\u67B6\u6784\uFF1A\u8BBE\u8BA1\u961F\u4F0D\u600E\u4E48\u642D\u3001\u8C01\u8DDF\u8C01\u600E\u4E48\u8BF4\u8BDD", x: 420, y: 268, accent: 1 },
-  { id: "iris", name: "Iris", duty: "\u524D\u7AEF\uFF1A\u753B\u5E03\u548C\u4E00\u5207\u770B\u5F97\u89C1\u7684\u4EA4\u4E92", x: 690, y: 268, accent: 3 },
+  { id: "iris", name: "Iris", duty: "\u524D\u7AEF\uFF1A\u628A\u4E1C\u897F\u753B\u51FA\u6765\uFF0C\u8BA9\u4F60\u770B\u5F97\u61C2", x: 690, y: 268, accent: 3 },
   { id: "atlas", name: "Atlas", duty: "\u540E\u7AEF\uFF1A\u8BA9\u961F\u4F0D\u771F\u7684\u8F6C\u8D77\u6765\u3001\u4E1C\u897F\u5B58\u5F97\u4F4F", x: 150, y: 420, accent: 4 },
   { id: "athena", name: "Athena", duty: "\u8BBE\u8BA1\uFF1A\u628A\u8BA1\u7B97\u673A\u7684\u590D\u6742\u85CF\u8FDB\u4EBA\u7684\u76F4\u89C9", x: 420, y: 420, accent: 1 },
   { id: "hestia", name: "Hestia", duty: "\u5F00\u6E90\u7BA1\u5BB6\uFF1A\u5B88\u7740\u4E07\u795E\u6BBF\u7684\u5BB6", x: 690, y: 420, accent: 2 }
 ];
 var INHERITED = [
   { id: "pantheon-canvas", name: "\u753B\u5E03", gives: "\u5728\u56FE\u4E0A\u770B\u5F97\u89C1\u3001\u70B9\u5F97\u5F00\u3001\u6539\u5F97\u56DE", accent: 1, frame: { x: 36, y: 170, w: 940, h: 400 } },
-  { id: "pantheon-llm", name: "\u5927\u6A21\u578B\u7BA1\u7406", gives: "\u7528\u54EA\u6863 AI\u3001\u6700\u591A\u5546\u91CF\u51E0\u8F6E\u3001\u82B1\u4E86\u591A\u5C11\u8BB0\u7740\u8D26", accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
+  { id: "pantheon-llm", name: "\u5927\u6A21\u578B\u7BA1\u7406", gives: "\u7BA1\u7528\u54EA\u4E2A AI\u3001\u6700\u591A\u5546\u91CF\u51E0\u8F6E\u3001\u82B1\u4E86\u591A\u5C11\u94B1", accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
   { id: "pantheon-toolbox", name: "\u5DE5\u5177\u7BB1", gives: "\u4F1A\u7528\u7684\u5DE5\u5177\uFF1A\u8BFB\u6587\u4EF6\u3001\u5199\u6587\u4EF6\u3001\u4E0A\u7F51\u67E5", accent: 2, frame: { x: 84, y: 218, w: 844, h: 304 } }
 ];
 var SETTING_LLM = [
@@ -441,9 +441,9 @@ var SETTING_LLM = [
 function badgeFor(id2) {
   const m = {
     prometheus: ["idle", "\u7A7A\u95F2", "\u7B49\u7740\u63A5\u6D3B"],
-    daedalus: ["working", "\u6B63\u5728\u5DE5\u4F5C", "\u6B63\u5728\u628A\u5951\u7EA6\u91CC\u201C\u5546\u91CF\u600E\u4E48\u53D6\u8BDD\u201D\u90A3\u6BB5\u518D\u60F3\u6E05\u695A\u4E00\u70B9"],
+    daedalus: ["working", "\u6B63\u5728\u5DE5\u4F5C", "\u6B63\u5728\u60F3\uFF1A\u4E24\u4F4D\u961F\u5458\u600E\u4E48\u5546\u91CF\uFF0C\u8BDD\u624D\u8BF4\u5F97\u6E05"],
     iris: ["idle", "\u7A7A\u95F2", "\u7B49\u7740\u63A5\u6D3B"],
-    atlas: ["working", "\u6B63\u5728\u5DE5\u4F5C", "\u6B63\u5728\u9020\u5185\u6838\u7684\u50A8\u7269\u67DC"],
+    atlas: ["working", "\u6B63\u5728\u5DE5\u4F5C", "\u6B63\u5728\u642D\u5B58\u4E1C\u897F\u7684\u5730\u65B9"],
     athena: ["idle", "\u7A7A\u95F2", "\u7B49\u7740\u63A5\u6D3B"],
     hestia: ["idle", "\u7A7A\u95F2", "\u7B49\u7740\u63A5\u6D3B"]
   };
@@ -493,7 +493,7 @@ function buildPantheon() {
   const captain = {
     id: "pantheon-captain",
     name: "\u4E07\u795E\u6BBF",
-    gives: "\u5E26\u961F\u4F0D\u7684\u89C4\u77E9\uFF1A\u5206\u6D3E\u3001\u5B88\u4E0A\u9650\u3001\u4EF2\u88C1\u3001\u5E26\u56DE\u51B3\u7B56",
+    gives: "\u6D3E\u6D3B\u3001\u5B88\u4E0A\u9650\u3001\u628A\u8BE5\u4F60\u5B9A\u7684\u4E8B\u5E26\u56DE\u6765",
     accent: 0,
     origin: "derived",
     fromName: "\u9886\u8896",
@@ -552,16 +552,18 @@ function buildPantheon() {
   };
 }
 function statusLineOf(s) {
-  const working = s.nodes.filter((n) => n.badge.state === "working").length;
-  const negotiating = s.nodes.filter((n) => n.badge.state === "negotiating").length;
-  const needs = s.nodes.filter((n) => n.badge.state === "needs-you").length;
-  const idle = s.nodes.filter((n) => n.badge.state === "idle").length;
+  const live = s.nodes.filter((n) => !n.departed);
+  const count = (state) => live.filter((n) => n.badge.state === state).length;
+  const needs = count("needs-you"), negotiating = count("negotiating"), working = count("working"), fixing = count("fixing"), idle = count("idle");
+  const cut = s.edges.filter((e2) => e2.state === "disconnected").length;
   const inherited = s.domains.filter((d) => d.origin === "inherited").length;
   const parts = [];
   if (needs) parts.push(`\u9700\u8981\u4F60\u5B9A ${needs} \u4EF6\u4E8B`);
   if (negotiating) parts.push(`\u6B63\u5728\u5546\u91CF ${negotiating} \u4EF6\u4E8B\uFF0C\u4E0D\u7528\u4F60\u7BA1`);
   if (working) parts.push(`${working} \u4F4D\u961F\u5458\u6B63\u5728\u5DE5\u4F5C`);
-  if (!working && !negotiating && !needs) parts.push("\u4E00\u5207\u6B63\u5E38");
+  if (fixing) parts.push(`${fixing} \u4F4D\u961F\u5458\u6B63\u5728\u7167\u6279\u6CE8\u6539`);
+  if (cut) parts.push(`${cut} \u6839\u8FDE\u7EBF\u65AD\u5F00\u7740`);
+  if (!working && !negotiating && !needs && !fixing) parts.push("\u4E00\u5207\u6B63\u5E38");
   if (idle) parts.push(`${idle} \u4F4D\u961F\u5458\u7B49\u7740\u63A5\u6D3B`);
   parts.push(`\u7EE7\u627F ${inherited} \u4E2A\u5708`);
   return parts.join(" \xB7 ");
@@ -610,13 +612,13 @@ function summaryOf(s) {
     status,
     statusLabel: label[status],
     counts: {
-      working: s.nodes.filter((n) => n.badge.state === "working").length,
-      negotiating: s.nodes.filter((n) => n.badge.state === "negotiating").length,
-      needsYou: s.nodes.filter((n) => n.badge.state === "needs-you").length,
+      working: s.nodes.filter((n) => !n.departed && n.badge.state === "working").length,
+      negotiating: s.nodes.filter((n) => !n.departed && n.badge.state === "negotiating").length,
+      needsYou: s.nodes.filter((n) => !n.departed && n.badge.state === "needs-you").length,
       freshLessons: 0,
       pendingPits: s.annotations.filter((a) => a.kind === "pit" && (a.status === "open" || a.status === "pending")).length
     },
-    members: s.nodes.map((n) => ({ name: n.name, duty: n.duty })),
+    members: s.nodes.filter((n) => !n.departed).map((n) => ({ name: n.name, duty: n.duty })),
     domains: s.domains.filter((d) => d.origin === "own").length,
     inherited: s.domains.filter((d) => d.origin === "inherited").length,
     openedAt: s.openedAt,
@@ -673,12 +675,12 @@ function createFakePantheonClient() {
   function tick() {
     const s = sheets.get("pantheon");
     if (!s) return;
-    const idle = s.nodes.filter((n) => n.kind !== "captain" && n.badge.state === "idle");
-    const working = s.nodes.filter((n) => n.badge.state === "working");
+    const idle = s.nodes.filter((n) => n.kind !== "captain" && !n.departed && n.badge.state === "idle");
+    const working = s.nodes.filter((n) => !n.departed && n.badge.state === "working");
     if (idle.length && (working.length === 0 || Math.random() < 0.4)) {
       const n = idle[Math.floor(Math.random() * idle.length)];
       n.badge = { state: "working", label: "\u6B63\u5728\u5DE5\u4F5C", note: "\u6B63\u5728\u505A\u961F\u957F\u6D3E\u7684\u6D3B" };
-      const e2 = s.edges.find((x) => x.to === n.id);
+      const e2 = s.edges.find((x) => x.to === n.id && x.state === "connected");
       if (e2) {
         e2.flow = "flowing";
         e2.flowingThing = "\u4E00\u5F20\u4EFB\u52A1\u5355";
@@ -693,12 +695,12 @@ function createFakePantheonClient() {
     } else if (working.length) {
       const n = working[Math.floor(Math.random() * working.length)];
       n.badge = { state: "idle", label: "\u7A7A\u95F2", note: "\u7B49\u7740\u63A5\u6D3B" };
-      const e2 = s.edges.find((x) => x.to === n.id);
+      const e2 = s.edges.find((x) => x.to === n.id && x.state === "connected");
       if (e2) {
         e2.flow = "none";
         e2.flowingThing = void 0;
       }
-      s.log.push({ at: now(), text: `${n.name} \u505A\u597D\u4E86\u624B\u91CC\u7684\u8BDD\uFF0C\u7B49\u7740\u63A5\u6D3B`, kind: "ok" });
+      s.log.push({ at: now(), text: `${n.name} \u505A\u597D\u4E86\u624B\u91CC\u7684\u6D3B\uFF0C\u7B49\u7740\u63A5\u6D3B`, kind: "ok" });
       commit(s, `${n.name} \u505A\u597D\u4E86`, () => {
       }, () => {
       }, false);
@@ -729,7 +731,7 @@ function createFakePantheonClient() {
       const start2 = Math.max(0, end - PAGE);
       return {
         title: n?.name ?? "\u5708",
-        subtitle: n ? n.kind === "captain" ? "\u8FD9\u4E2A\u9879\u76EE\u7684\u603B\u7BA1\uFF0C\u5E2E\u4F60\u5F20\u7F57\u5168\u961F" : n.duty : "",
+        subtitle: n ? n.kind === "captain" ? "\u8FD9\u4E2A\u9879\u76EE\u7684\u961F\u957F\uFF0C\u66FF\u4F60\u5F20\u7F57\u5168\u961F" : n.duty : "",
         status: n ? { state: n.badge.state, note: n.badge.note } : void 0,
         messages: c.messages.slice(start2, end),
         more: start2 > 0,
@@ -766,9 +768,20 @@ function createFakePantheonClient() {
       };
       return mother;
     },
-    async previewDepart(_sheetId, nodeId) {
-      const s = sheets.get("pantheon");
-      return { pendingTasks: 0, edgesAffected: s.edges.filter((e2) => e2.from === nodeId || e2.to === nodeId).length, keepDays: 30, handOverOptions: [] };
+    /**
+     * 请走之前先把后果说清楚（设计语言“底色”第 4 条；原型 g2）：手里几件活、几根线会断、保留几天、可以交给谁。
+     * 数字都是照这张图纸此刻的样子数的，不编。
+     */
+    async previewDepart(sheetId2, nodeId) {
+      const s = sheets.get(sheetId2) ?? sheets.get("pantheon");
+      const n = s.nodes.find((x) => x.id === nodeId);
+      const busy = !!n && (n.badge.state === "working" || n.badge.state === "fixing" || n.badge.state === "negotiating");
+      return {
+        pendingTasks: (busy ? 1 : 0) + (n?.hoarding ?? 0),
+        edgesAffected: s.edges.filter((e2) => (e2.from === nodeId || e2.to === nodeId) && e2.state === "connected").length,
+        keepDays: 30,
+        handOverOptions: s.nodes.filter((x) => x.id !== nodeId && !x.departed).sort((x, y) => (x.kind === "captain" ? 0 : 1) - (y.kind === "captain" ? 0 : 1)).map((x) => ({ id: x.id, name: x.kind === "captain" ? `${x.name}\uFF08\u961F\u957F\uFF09` : x.name }))
+      };
     },
     async previewChange(_sheetId, changeId) {
       const s = sheets.get("pantheon");
@@ -852,7 +865,8 @@ function createFakePantheonClient() {
         }
         case "annotation.create": {
           const a = cmd.payload.anchor;
-          const target = a.kind === "node" ? { kind: "node", id: a.id } : { kind: "captain" };
+          const edge = a.kind === "edge" ? s.edges.find((x) => x.id === a.id) : void 0;
+          const target = a.kind === "node" ? { kind: "node", id: a.id } : edge ? { kind: "node", id: edge.to } : { kind: "captain" };
           const n = targetNode(s, target);
           const ann = {
             id: uid("a"),
@@ -1046,6 +1060,42 @@ function createFakePantheonClient() {
           pushStatus(s);
           return { ok: true, changeId: h.id, note };
         }
+        case "node.depart": {
+          const n = s.nodes.find((x) => x.id === cmd.payload.nodeId);
+          if (!n || n.departed) return fail("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
+          if (!n.can.depart) return fail("locked", `\u300C${n.name}\u300D\u4E0D\u80FD\u8BF7\u8D70`, "\u5B83\u662F\u961F\u957F");
+          const taker = cmd.payload.handOverTo ? s.nodes.find((x) => x.id === cmd.payload.handOverTo && !x.departed) : void 0;
+          if (cmd.payload.handOverTo && !taker) return fail("unknown", "\u627E\u4E0D\u5230\u63A5\u6D3B\u7684\u90A3\u4F4D", "\u6362\u4E00\u4E2A\u4EBA");
+          const live = s.edges.filter((e2) => (e2.from === n.id || e2.to === n.id) && e2.state === "connected");
+          const before = live.map((e2) => ({ e: e2, state: e2.state, flow: e2.flow, thing: e2.flowingThing, hoarded: e2.hoarded, can: { ...e2.can } }));
+          const prevBadge = n.badge, takerPrev = taker?.badge, hadWork = prevBadge.state !== "idle";
+          const depart = () => {
+            n.departed = true;
+            n.badge = { state: "idle", label: "\u4E0D\u5728\u4E86", note: "\u5DF2\u7ECF\u79BB\u5F00\u961F\u4F0D" };
+            for (const b of before) {
+              b.e.state = "cut";
+              b.e.flow = "none";
+              b.e.flowingThing = void 0;
+              b.e.hoarded = void 0;
+              b.e.departedName = n.name;
+              b.e.can = { ...b.e.can, disconnect: false, reconnect: false, annotate: false };
+            }
+            if (taker && hadWork) taker.badge = { state: "working", label: "\u6B63\u5728\u5DE5\u4F5C", note: `\u6B63\u5728\u505A\u300C${n.name}\u300D\u7559\u4E0B\u7684\u6D3B` };
+          };
+          const restore = () => {
+            n.departed = false;
+            n.badge = prevBadge;
+            for (const b of before) Object.assign(b.e, { state: b.state, flow: b.flow, flowingThing: b.thing, hoarded: b.hoarded, departedName: void 0, can: b.can });
+            if (taker && takerPrev) taker.badge = takerPrev;
+          };
+          depart();
+          const changeId = commit(s, `\u8BF7\u8D70\u4E86\u300C${n.name}\u300D`, restore, depart);
+          const note = taker && hadWork ? `\u8BF7\u8D70\u4E86\u300C${n.name}\u300D\xB7 \u6D3B\u4EA4\u7ED9\u4E86\u300C${taker.name}\u300D` : `\u8BF7\u8D70\u4E86\u300C${n.name}\u300D`;
+          pushSheet(s, [{ id: changeId, note: `\u8BF7\u8D70\u4E86\u300C${n.name}\u300D`, undoable: true }]);
+          toast(s, note, changeId);
+          pushStatus(s);
+          return { ok: true, changeId, note };
+        }
         case "sheet.open": {
           const t = sheets.get(cmd.payload.id);
           if (!t) return fail("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
@@ -1073,7 +1123,7 @@ function createFakePantheonClient() {
 }
 
 // src/client/ui/SheetPage.tsx
-var import_react8 = require("react");
+var import_react9 = require("react");
 
 // node_modules/@xyflow/react/dist/index.js
 var import_react_compiler_runtime = __toESM(require_dist(), 1);
@@ -9659,8 +9709,15 @@ function useSheetStore(client) {
   const [current, setCurrent] = (0, import_react3.useState)(null);
   const [toasts, setToasts] = (0, import_react3.useState)([]);
   const [talking, setTalking] = (0, import_react3.useState)(null);
+  const [talkingTab, setTalkingTab] = (0, import_react3.useState)("talk");
+  const [talkingSeq, setTalkingSeq] = (0, import_react3.useState)(0);
   const currentId = (0, import_react3.useRef)(null);
   const seq2 = (0, import_react3.useRef)(0);
+  const talkTo = (0, import_react3.useCallback)((t, tab = "talk") => {
+    setTalking(t);
+    setTalkingTab(tab);
+    setTalkingSeq((n) => n + 1);
+  }, []);
   const addToast = (0, import_react3.useCallback)((text, changeId, undoable = !!changeId) => {
     const id2 = `t${seq2.current++}`;
     setToasts((t) => [...t.slice(-3), { id: id2, text, changeId, undoable, at: Date.now() }]);
@@ -9730,8 +9787,8 @@ function useSheetStore(client) {
   }, [send]);
   const dismissToast = (0, import_react3.useCallback)((id2) => setToasts((t) => t.filter((x) => x.id !== id2)), []);
   return (0, import_react3.useMemo)(
-    () => ({ client, sheets, current, toasts, talking, openToc, openSheet, talkTo: setTalking, send, undo, dismissToast }),
-    [client, sheets, current, toasts, talking, openToc, openSheet, send, undo, dismissToast]
+    () => ({ client, sheets, current, toasts, talking, talkingTab, talkingSeq, openToc, openSheet, talkTo, send, undo, dismissToast }),
+    [client, sheets, current, toasts, talking, talkingTab, talkingSeq, openToc, openSheet, talkTo, send, undo, dismissToast]
   );
 }
 var badgeClass = (s) => s === "working" ? "working" : s === "negotiating" ? "negotiating" : s === "needs-you" ? "needs-you" : s === "fixing" ? "fixing" : s === "done" ? "done" : s === "paused" ? "paused" : s === "queued" ? "queued" : "idle";
@@ -9747,7 +9804,7 @@ var CARD_W = 212;
 var CARD_H = 94;
 function projectNodes(view, selectedId) {
   const accentOf = new Map(view.inherited.concat(view.own, view.captain).map((d) => [d.id, d.accent]));
-  return view.nodes.filter((n) => !n.departed).map((n) => ({
+  const cards = view.nodes.filter((n) => !n.departed).map((n) => ({
     id: n.id,
     type: "card",
     position: { x: n.layout.x, y: n.layout.y },
@@ -9762,6 +9819,19 @@ function projectNodes(view, selectedId) {
     width: n.layout.w ?? CARD_W,
     height: n.layout.h ?? CARD_H
   }));
+  const ghosts = view.nodes.filter((n) => n.departed).map((n) => ({
+    id: n.id,
+    type: "ghost",
+    position: { x: n.layout.x, y: n.layout.y },
+    data: {},
+    draggable: false,
+    selectable: false,
+    focusable: false,
+    width: n.layout.w ?? CARD_W,
+    height: n.layout.h ?? CARD_H,
+    style: { width: n.layout.w ?? CARD_W, height: n.layout.h ?? CARD_H, opacity: 0, pointerEvents: "none" }
+  }));
+  return [...cards, ...ghosts];
 }
 function projectEdges(view) {
   return view.edges.map((e2) => ({
@@ -9799,17 +9869,19 @@ var Card = (0, import_react4.memo)(function Card2({ data, selected }) {
       style: { ["--h"]: `var(${accentVar(v.accent)})` },
       title: `${v.name}\uFF1A${v.duty}`,
       children: [
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "lcol", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "av", children: glyph(v.name) }),
-          v.domains.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "bd", children: (data.dots ?? []).map((d) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { style: { ["--c"]: `var(${accentVar(d.accent)})` }, title: `\u5728\u300C${d.name}\u300D\u91CC\uFF1A${d.gives}${d.inFrame ? "\uFF08\u4ED6\u6240\u5728\u7684\u6846\uFF09" : ""}` }, d.id)) })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "mcol", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "top", children: [
           /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "nm", children: v.name }),
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "jb", children: v.duty })
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: `pt-pill ${st2}`, title: v.badge.note, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", {}),
+            v.badge.label
+          ] })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: `pt-pill ${st2}`, title: v.badge.note, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", {}),
-          v.badge.label
+        /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "body", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "lcol", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "av", children: glyph(v.name) }),
+            v.domains.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "bd", children: (data.dots ?? []).map((d) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", { style: { ["--c"]: `var(${accentVar(d.accent)})` }, title: `\u5728\u300C${d.name}\u300D\u91CC\uFF1A${d.gives}${d.inFrame ? "\uFF08\u5B83\u6240\u5728\u7684\u6846\uFF09" : ""}` }, d.id)) })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "mcol", children: /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "jb", children: v.duty }) })
         ] }),
         v.hoarding ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "hoard", children: [
           "\u6512\u7740 ",
@@ -9824,32 +9896,51 @@ var Card = (0, import_react4.memo)(function Card2({ data, selected }) {
     }
   );
 });
+var Ghost = (0, import_react4.memo)(function Ghost2() {
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(import_jsx_runtime2.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(fr, { type: "source", position: Position.Bottom, className: "pt-handle pt-handle-out", isConnectable: false }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)(fr, { type: "target", position: Position.Top, className: "pt-handle pt-handle-in", isConnectable: false })
+  ] });
+});
 function CardTools({ v, onTalk, onAnnotate, onMore }) {
+  const more = v.can.requirements || v.can.depart;
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "pt-ctools", onPointerDown: (e2) => e2.stopPropagation(), onClick: (e2) => e2.stopPropagation(), children: [
     v.can.talk && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", onClick: onTalk, children: "\u8DDF\u5B83\u8BF4\u8BDD" }),
     v.can.annotate && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", onClick: onAnnotate, children: "\u5199\u6279\u6CE8" }),
-    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", onClick: onMore, "aria-label": "\u66F4\u591A", children: "\u22EF" })
+    more && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", onClick: onMore, "aria-label": "\u66F4\u591A", children: "\u22EF" })
   ] });
 }
-function Zone({ d, r, memberCount, onClick }) {
-  const cls = d.origin === "inherited" ? "inherited" : d.ownerId ? "captain" : "own";
-  const hue = `var(${accentVar(d.accent)})`;
-  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: `pt-zone ${cls}`, style: { left: r.x, top: r.y, width: r.w, height: r.h, ["--h"]: hue }, children: /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("button", { type: "button", className: "pt-tag", onClick: (e2) => {
+var zoneClass = (d, owner) => d.origin === "inherited" ? "inherited" : owner ? "captain" : "own";
+function Zone({ d, r, owner }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: `pt-zone ${zoneClass(d, owner)}`, style: { left: r.x, top: r.y, width: r.w, height: r.h, ["--h"]: `var(${accentVar(d.accent)})` } });
+}
+function ZoneTag({ d, r, memberCount, owner, sheetName, onTalk }) {
+  const tip = d.origin === "inherited" ? `\u7EE7\u627F \xB7 ${d.name} \xB7 \u6765\u81EA\u300C${d.fromName ?? "\u6BCD\u4F53"}\u300D\uFF1A${d.gives}\u3002\u53EA\u80FD\u8C03\uFF0C\u4E0D\u80FD\u62C6` : `${d.name}\uFF1A${d.gives}${d.fromName ? `\uFF08\u4ECE\u300C${d.fromName}\u300D\u957F\u51FA\u6765\uFF09` : ""}`;
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: `pt-ztag ${zoneClass(d, owner)}`, style: { left: r.x, top: r.y, width: r.w, height: 0, ["--h"]: `var(${accentVar(d.accent)})` }, children: onTalk ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("button", { type: "button", className: "pt-tag", title: tip, onClick: (e2) => {
     e2.stopPropagation();
-    onClick();
-  }, title: d.gives, children: [
+    onTalk();
+  }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", {}),
+    owner.kind === "captain" ? "\u961F\u957F" : "\u5708\u4E3B",
+    " \xB7 ",
+    owner.name,
+    d.name !== sheetName ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("small", { children: [
+      "\u300C",
+      d.name,
+      "\u300D"
+    ] }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "pt-zc", children: [
+      "\u5E26\u7740 ",
+      memberCount,
+      " \u4F4D\u961F\u5458"
+    ] })
+  ] }) : /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "pt-tag", title: tip, children: [
     d.origin === "inherited" && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("svg", { viewBox: "0 0 16 16", "aria-hidden": "true", children: [
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("rect", { x: "3", y: "7", width: "10", height: "7", rx: "1.5" }),
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("path", { d: "M5 7V5a3 3 0 0 1 6 0v2" })
     ] }),
-    d.origin !== "inherited" && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("i", {}),
     d.origin === "inherited" ? "\u7EE7\u627F \xB7 " : "",
     d.name,
-    d.origin === "derived" && d.fromName ? /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("small", { children: [
-      "\u4ECE\u300C",
-      d.fromName,
-      "\u300D\u957F\u51FA\u6765"
-    ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("span", { className: "pt-zc", children: [
       memberCount,
       " \u4F4D\u961F\u5458"
@@ -9923,8 +10014,65 @@ function AnnotatePop({ store: store2, node, onSubmit, onClose }) {
   ] });
 }
 
-// src/client/ui/Panel.tsx
+// src/client/ui/DepartPop.tsx
 var import_react6 = require("react");
+var import_jsx_runtime3 = require("react/jsx-runtime");
+function DepartPop({ store: store2, node, onDone, onClose }) {
+  const [p, setP] = (0, import_react6.useState)(null);
+  const [failed, setFailed] = (0, import_react6.useState)(false);
+  const [to2, setTo] = (0, import_react6.useState)("");
+  const [busy, setBusy] = (0, import_react6.useState)(false);
+  const sheetId2 = store2.current?.sheet.id;
+  (0, import_react6.useEffect)(() => {
+    let live = true;
+    if (!sheetId2) return;
+    store2.client.previewDepart(sheetId2, node.id).then((x) => {
+      if (live) setP(x);
+    }, () => {
+      if (live) setFailed(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, [store2.client, sheetId2, node.id]);
+  async function go2() {
+    setBusy(true);
+    const r = await store2.send({ type: "node.depart", payload: { nodeId: node.id, handOverTo: to2 || void 0 } });
+    if (r.ok) onDone();
+    else setBusy(false);
+  }
+  const needPick = !!p && p.pendingTasks > 0 && p.handOverOptions.length > 0;
+  const ready = !!p && !failed && !busy && (!needPick || !!to2);
+  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-pop", style: { position: "absolute", left: node.layout.x + 106 - 150, top: node.layout.y - 10, transform: "translateY(-100%)", zIndex: 50 }, onPointerDown: (e2) => e2.stopPropagation(), onClick: (e2) => e2.stopPropagation(), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("h4", { children: [
+      "\u8BF7\u300C",
+      node.name,
+      "\u300D\u79BB\u5F00\uFF1F"
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "sub", children: "\u5148\u8BF4\u6E05\u695A\u4F1A\u600E\u4E48\u6837\uFF0C\u4F60\u518D\u51B3\u5B9A" }),
+    failed ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "sub", children: "\u73B0\u5728\u7B97\u4E0D\u51FA\u8BF7\u8D70\u5B83\u7684\u540E\u679C\uFF0C\u8FC7\u4E00\u4F1A\u513F\u518D\u8BD5\u3002" }) : !p ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "sub", children: "\u6B63\u5728\u770B\u5B83\u624B\u91CC\u6709\u4EC0\u4E48\u2026" }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("ul", { className: "cons", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("li", { children: p.pendingTasks ? `\u5B83\u624B\u91CC\u8FD8\u6709 ${p.pendingTasks} \u4EF6\u6D3B\u6CA1\u505A\u5B8C` : "\u5B83\u624B\u91CC\u6CA1\u6709\u505A\u5230\u4E00\u534A\u7684\u6D3B" }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("li", { children: p.edgesAffected ? `\u8FDE\u7740\u5B83\u7684 ${p.edgesAffected} \u6839\u7EBF\u4F1A\u4E00\u8D77\u65AD\u5F00` : "\u6CA1\u6709\u7EBF\u8FDE\u7740\u5B83" }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("li", { children: [
+        "\u5B83\u505A\u8FC7\u7684\u4E1C\u897F\u4E0D\u4F1A\u4E22\uFF0C",
+        p.keepDays,
+        " \u5929\u5185\u90FD\u80FD\u627E\u56DE\u6765"
+      ] })
+    ] }),
+    needPick && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(import_jsx_runtime3.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("label", { children: "\u6CA1\u505A\u5B8C\u7684\u6D3B\u4EA4\u7ED9\u8C01" }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "pt-chips", children: p.handOverOptions.map((o) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: `pt-chip${to2 === o.id ? " on" : ""}`, onClick: () => setTo(o.id), children: o.name }, o.id)) })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "row", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "pt-btn ghost", onClick: onClose, children: "\u5148\u4E0D\u8BF7" }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "pt-btn danger", disabled: !ready, onClick: () => void go2(), children: "\u8BF7\u5B83\u79BB\u5F00" })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "pt-btn ghost", style: { position: "absolute", right: 10, top: 10, height: 24, padding: "0 6px" }, onClick: onClose, "aria-label": "\u5173\u6389", children: "\u2715" })
+  ] });
+}
+
+// src/client/ui/Panel.tsx
+var import_react7 = require("react");
 
 // src/client/ui/speaker.ts
 function resolveSpeaker(view, t) {
@@ -9944,7 +10092,7 @@ function displayText(text) {
 }
 
 // src/client/ui/Panel.tsx
-var import_jsx_runtime3 = require("react/jsx-runtime");
+var import_jsx_runtime4 = require("react/jsx-runtime");
 function mergeMessages(before, after) {
   const out = /* @__PURE__ */ new Map();
   for (const m of before) out.set(m.id, m);
@@ -9956,22 +10104,21 @@ function Panel({ store: store2, target }) {
   const sheetId2 = store2.current?.sheet.id;
   const speakerId = store2.current ? resolveSpeaker(store2.current, target) : null;
   const token = `${sheetId2 ?? ""}|${target.kind}|${"id" in target ? target.id : ""}`;
-  const [conv, setConv] = (0, import_react6.useState)(null);
-  const [status, setStatus] = (0, import_react6.useState)(null);
-  const [tab, setTab] = (0, import_react6.useState)("talk");
-  const [echoes, setEchoes] = (0, import_react6.useState)([]);
-  const [text, setText] = (0, import_react6.useState)("");
-  const [error, setError] = (0, import_react6.useState)("");
-  const [loadingMore, setLoadingMore] = (0, import_react6.useState)(false);
-  const [sending, setSending] = (0, import_react6.useState)(false);
-  const bodyRef = (0, import_react6.useRef)(null);
-  const tokenRef = (0, import_react6.useRef)(token);
+  const [conv, setConv] = (0, import_react7.useState)(null);
+  const [status, setStatus] = (0, import_react7.useState)(null);
+  const [tab, setTab] = (0, import_react7.useState)(store2.talkingTab);
+  const [echoes, setEchoes] = (0, import_react7.useState)([]);
+  const [text, setText] = (0, import_react7.useState)("");
+  const [error, setError] = (0, import_react7.useState)("");
+  const [loadingMore, setLoadingMore] = (0, import_react7.useState)(false);
+  const [sending, setSending] = (0, import_react7.useState)(false);
+  const bodyRef = (0, import_react7.useRef)(null);
+  const tokenRef = (0, import_react7.useRef)(token);
   tokenRef.current = token;
   const alive = () => tokenRef.current === token;
-  (0, import_react6.useEffect)(() => {
+  (0, import_react7.useEffect)(() => {
     setConv(null);
     setStatus(null);
-    setTab("talk");
     setEchoes([]);
     setText("");
     setError("");
@@ -9989,7 +10136,10 @@ function Panel({ store: store2, target }) {
       live = false;
     };
   }, [token]);
-  (0, import_react6.useEffect)(() => {
+  (0, import_react7.useEffect)(() => {
+    setTab(store2.talkingTab);
+  }, [token, store2.talkingSeq]);
+  (0, import_react7.useEffect)(() => {
     if (!sheetId2) return;
     return store2.client.subscribe((p) => {
       if (p.kind !== "conversation" || p.sheetId !== sheetId2) return;
@@ -10005,18 +10155,18 @@ function Panel({ store: store2, target }) {
   }, [token]);
   const node = store2.current?.nodes.find((n) => n.id === speakerId);
   const shownStatus = status ?? (node ? { state: node.badge.state, note: node.badge.note } : null);
-  const followRef = (0, import_react6.useRef)(true);
-  const toTopRef = (0, import_react6.useRef)(false);
+  const followRef = (0, import_react7.useRef)(true);
+  const toTopRef = (0, import_react7.useRef)(false);
   const onBodyScroll = () => {
     const b = bodyRef.current;
     if (b) followRef.current = b.scrollHeight - b.scrollTop - b.clientHeight < 48;
   };
   const newestId = conv?.messages.length ? conv.messages[conv.messages.length - 1].id : void 0;
-  (0, import_react6.useEffect)(() => {
+  (0, import_react7.useEffect)(() => {
     const b = bodyRef.current;
     if (b && followRef.current) b.scrollTo({ top: b.scrollHeight });
   }, [newestId, echoes.length]);
-  (0, import_react6.useLayoutEffect)(() => {
+  (0, import_react7.useLayoutEffect)(() => {
     const b = bodyRef.current;
     if (b && toTopRef.current) {
       b.scrollTop = 0;
@@ -10061,7 +10211,7 @@ function Panel({ store: store2, target }) {
         setError(r.error.whatYouCanDo ? `${r.error.message} \xB7 ${r.error.whatYouCanDo}` : r.error.message);
       }
     } catch {
-      if (alive()) setError("\u8FD9\u53E5\u8BDD\u6CA1\u53D1\u51FA\u53BB\uFF0C\u8F93\u5165\u8FD8\u5728\uFF0C\u53EF\u4EE5\u518D\u53D1\u4E00\u6B21");
+      if (alive()) setError("\u8FD9\u53E5\u8BDD\u6CA1\u53D1\u51FA\u53BB\uFF0C\u4F60\u5199\u7684\u8BDD\u8FD8\u5728\uFF0C\u53EF\u4EE5\u518D\u53D1\u4E00\u6B21");
     } finally {
       if (tokenRef.current === myToken) setSending(false);
     }
@@ -10070,54 +10220,54 @@ function Panel({ store: store2, target }) {
   const stCls = !shownStatus ? "" : shownStatus.state === "idle" ? "idle" : shownStatus.state === "needs-you" ? "needs-you" : shownStatus.state === "fixing" || shownStatus.state === "negotiating" ? "fixing" : "";
   const fresh = conv?.requirements?.filter((r) => r.fresh).length ?? 0;
   const messages = [...conv?.messages ?? [], ...echoes.filter((e2) => !conv?.messages.some((m) => m.id === e2.id))];
-  return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("aside", { className: "pt-panel", onClick: (e2) => e2.stopPropagation(), children: [
-    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-ph", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "av", style: { ["--h"]: hue }, children: conv?.title?.charAt(0) ?? node?.name?.charAt(0) ?? "\u961F" }),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { style: { minWidth: 0 }, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "nm", children: conv?.title ?? node?.name ?? "\u2026" }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "jb", children: conv?.subtitle ?? node?.duty ?? "" })
+  return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("aside", { className: "pt-panel", onClick: (e2) => e2.stopPropagation(), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-ph", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "av", style: { ["--h"]: hue }, children: conv?.title?.charAt(0) ?? node?.name?.charAt(0) ?? "\u961F" }),
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { style: { minWidth: 0 }, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "nm", children: conv?.title ?? node?.name ?? "\u2026" }),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "jb", children: conv?.subtitle ?? node?.duty ?? "" })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "x", onClick: () => store2.talkTo(null), "aria-label": "\u5173\u6389", children: "\u2715" })
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "x", onClick: () => store2.talkTo(null), "aria-label": "\u5173\u6389", children: "\u2715" })
     ] }),
-    shownStatus && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: `pt-pstatus ${stCls}`, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("i", {}),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { children: [
+    shownStatus && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: `pt-pstatus ${stCls}`, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("i", {}),
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { children: [
         STATE_LABEL[shownStatus.state] ?? "",
         shownStatus.note ? `\uFF1A${shownStatus.note}` : ""
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-ptabs", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: `pt-ptab${tab === "talk" ? " on" : ""}`, onClick: () => setTab("talk"), children: "\u8BF4\u8BDD" }),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("button", { type: "button", className: `pt-ptab${tab === "req" ? " on" : ""}`, onClick: () => setTab("req"), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-ptabs", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: `pt-ptab${tab === "talk" ? " on" : ""}`, onClick: () => setTab("talk"), children: "\u8BF4\u8BDD" }),
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("button", { type: "button", className: `pt-ptab${tab === "req" ? " on" : ""}`, onClick: () => setTab("req"), children: [
         "\u7ED9\u5B83\u7684\u8981\u6C42",
-        fresh > 0 && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "fresh", children: [
+        fresh > 0 && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "fresh", children: [
           "\u65B0 ",
           fresh
         ] })
       ] })
     ] }),
-    tab === "talk" ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(import_jsx_runtime3.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-pbody", ref: bodyRef, onScroll: onBodyScroll, children: [
-        conv?.more && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "pt-older", onClick: () => void loadMore(), disabled: loadingMore, children: loadingMore ? "\u6B63\u5728\u8BFB\u2026" : "\u770B\u66F4\u65E9\u7684\u8BDD" }),
-        messages.length === 0 && !error && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-empty", children: [
+    tab === "talk" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(import_jsx_runtime4.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-pbody", ref: bodyRef, onScroll: onBodyScroll, children: [
+        conv?.more && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "pt-older", onClick: () => void loadMore(), disabled: loadingMore, children: loadingMore ? "\u6B63\u5728\u8BFB\u2026" : "\u770B\u66F4\u65E9\u7684\u8BDD" }),
+        messages.length === 0 && !error && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-empty", children: [
           "\u70B9\u4E00\u4E0B\u5C31\u80FD\u8DDF\u5B83\u8BF4\u8BDD\u3002",
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("br", {}),
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("br", {}),
           "\u4E0D\u77E5\u9053\u8BF4\u4EC0\u4E48\uFF1F\u4E0B\u9762\u6709\u4E09\u53E5\u73B0\u6210\u7684\u3002"
         ] }),
-        messages.map((m) => m.by === "system" ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "pt-msg sys", children: displayText(m.text) }, m.id) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: `pt-msg ${m.by === "user" ? "u" : "a"}`, title: hm(m.at), children: displayText(m.text) }, m.id)),
-        messages.filter((m) => m.change).slice(-1).map((m) => /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-rec", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: m.change.note }),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("b", { onClick: () => store2.undo(m.change.id), children: "\u64A4\u9500" })
+        messages.map((m) => m.by === "system" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "pt-msg sys", children: displayText(m.text) }, m.id) : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: `pt-msg ${m.by === "user" ? "u" : "a"}`, title: hm(m.at), children: displayText(m.text) }, m.id)),
+        messages.filter((m) => m.change).slice(-1).map((m) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-rec", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { children: m.change.note }),
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("b", { onClick: () => store2.undo(m.change.id), children: "\u64A4\u9500" })
         ] }, `r${m.id}`))
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-pin", children: [
-        error && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-perr", role: "alert", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-pin", children: [
+        error && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-perr", role: "alert", children: [
           error,
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", onClick: () => setError(""), children: "\u77E5\u9053\u4E86" })
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", onClick: () => setError(""), children: "\u77E5\u9053\u4E86" })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "pt-chips", children: (conv?.quickReplies ?? []).map((q) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "pt-chip", onClick: () => setText(q), children: q }, q)) }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: `box${text ? " focus" : ""}`, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "pt-chips", children: (conv?.quickReplies ?? []).map((q) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "pt-chip", onClick: () => setText(q), children: q }, q)) }),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: `box${text ? " focus" : ""}`, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
             "textarea",
             {
               value: text,
@@ -10132,20 +10282,20 @@ function Panel({ store: store2, target }) {
               }
             }
           ),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "pt-btn", disabled: !conv?.canSend || !text.trim() || sending, onClick: () => void send(), children: sending ? "\u53D1\u9001\u4E2D" : "\u53D1\u9001" })
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "pt-btn", disabled: !conv?.canSend || !text.trim() || sending, onClick: () => void send(), children: sending ? "\u53D1\u9001\u4E2D" : "\u53D1\u9001" })
         ] })
       ] })
-    ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-pbody", children: [
-      (conv?.requirements ?? []).length === 0 && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "pt-empty", children: "\u8FD8\u6CA1\u6709\u8981\u6C42\u3002\u8DDF\u5B83\u8BF4\u4E00\u53E5\uFF0C\u5B83\u8BB0\u4F4F\u4E86\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002" }),
-      (conv?.requirements ?? []).map((r, i) => /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-req", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "n", children: i + 1 }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { className: "tx", children: [
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-pbody", children: [
+      (conv?.requirements ?? []).length === 0 && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "pt-empty", children: "\u8FD8\u6CA1\u6709\u8981\u6C42\u3002\u8DDF\u5B83\u8BF4\u4E00\u53E5\uFF0C\u5B83\u8BB0\u4F4F\u4E86\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002" }),
+      (conv?.requirements ?? []).map((r, i) => /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-req", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "n", children: i + 1 }),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "tx", children: [
           r.text,
-          r.fresh ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "fresh", style: { marginLeft: 6, fontSize: 11, color: "var(--dsw-alias-state-business-primary)" }, children: "\u521A\u521A\u52A0\u7684" }) : null
+          r.fresh ? /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "fresh", style: { marginLeft: 6, fontSize: 11, color: "var(--dsw-alias-state-business-primary)" }, children: "\u521A\u521A\u52A0\u7684" }) : null
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "rm", onClick: () => void store2.send({ type: "node.setRequirements", payload: { nodeId: speakerId, texts: [r.text], mode: "remove" } }), children: "\u5220\u6389" })
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "rm", onClick: () => void store2.send({ type: "node.setRequirements", payload: { nodeId: speakerId, texts: [r.text], mode: "remove" } }), children: "\u5220\u6389" })
       ] }, i)),
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "pt-note-hint", children: "\u8FD9\u4E9B\u90FD\u662F\u5B83\u8BB0\u4F4F\u7684\u8981\u6C42\uFF0C\u5168\u662F\u4EBA\u8BDD\u53E5\u5B50\uFF0C\u968F\u624B\u80FD\u6539\u3002" })
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "pt-note-hint", children: "\u8FD9\u4E9B\u90FD\u662F\u5B83\u8BB0\u4F4F\u7684\u8981\u6C42\uFF0C\u5168\u662F\u4EBA\u8BDD\u53E5\u5B50\uFF0C\u968F\u624B\u80FD\u6539\u3002" })
     ] })
   ] });
 }
@@ -10156,78 +10306,78 @@ function samePerson(view, panel, push) {
 }
 
 // src/client/ui/Toc.tsx
-var import_jsx_runtime4 = require("react/jsx-runtime");
+var import_jsx_runtime5 = require("react/jsx-runtime");
 function Toc({ store: store2 }) {
   const mother = store2.sheets.find((s) => s.isMother);
   const sheets = store2.sheets.filter((s) => !s.isMother);
   const need = sheets.reduce((n, s) => n + s.counts.needsYou, 0);
-  return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "pt-toc", children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "wrap", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("h2", { children: "\u56FE\u7EB8" }),
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "sub", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "pt-toc", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "wrap", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("h2", { children: "\u56FE\u7EB8" }),
+    /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "sub", children: [
       "\u56FE\u518C\u91CC\u5171 ",
       sheets.length,
       " \u5F20\u56FE\u7EB8",
       need ? ` \xB7 \u6709 ${need} \u4EF6\u4E8B\u9700\u8981\u4F60` : ""
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-mother", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("b", { children: "\u6BCD\u4F53 \xB7 \u4E07\u795E\u6BBF" }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { style: { color: "var(--dsw-alias-label-secondary)" }, children: "\u6240\u6709\u56FE\u7EB8\u90FD\u7EE7\u627F\u5B83\u7684\u5708\u548C\u7ECF\u9A8C" }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "pt-sp-tag", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "pt-mother", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("b", { children: "\u6BCD\u4F53 \xB7 \u4E07\u795E\u6BBF" }),
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { style: { color: "var(--dsw-alias-label-secondary)" }, children: "\u6240\u6709\u56FE\u7EB8\u90FD\u7EE7\u627F\u5B83\u7684\u5708\u548C\u7ECF\u9A8C" }),
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "pt-sp-tag", children: [
         "\u7EE7\u627F ",
         mother?.inherited ?? 3,
         " \u4E2A\u5708"
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "sp" })
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "sp" })
     ] }),
-    sheets.map((s) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(Row, { s, onOpen: () => store2.openSheet(s.id) }, s.id))
+    sheets.map((s) => /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(Row, { s, onOpen: () => store2.openSheet(s.id) }, s.id))
   ] }) });
 }
 function Row({ s, onOpen }) {
   const c = s.counts;
   const at2 = new Date(s.openedAt);
   const when = Number.isNaN(at2.getTime()) ? "" : `${String(at2.getHours()).padStart(2, "0")}:${String(at2.getMinutes()).padStart(2, "0")}`;
-  return /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("button", { type: "button", className: "pt-cardrow", onClick: onOpen, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-thumb", "aria-hidden": "true", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("i", { style: { left: 12, top: 12, width: 36, height: 16 } }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("i", { style: { left: 54, top: 30, width: 36, height: 16 } }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("i", { style: { left: 76, top: 54, width: 36, height: 16 } }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("i", { style: { left: 22, top: 50, width: 36, height: 16 } })
+  return /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("button", { type: "button", className: "pt-cardrow", onClick: onOpen, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "pt-thumb", "aria-hidden": "true", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", { style: { left: 12, top: 12, width: 36, height: 16 } }),
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", { style: { left: 54, top: 30, width: 36, height: 16 } }),
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", { style: { left: 76, top: 54, width: 36, height: 16 } }),
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", { style: { left: 22, top: 50, width: 36, height: 16 } })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { style: { minWidth: 0, flex: 1 }, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "nm", children: s.name }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "ds", children: s.purpose }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "ps", children: [
-        s.status === "assembling" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "pt-sp-tag busy", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("i", {}),
+    /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { style: { minWidth: 0, flex: 1 }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "nm", children: s.name }),
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("div", { className: "ds", children: s.purpose }),
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "ps", children: [
+        s.status === "assembling" ? /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "pt-sp-tag busy", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", {}),
           "\u6B63\u5728\u7EC4\u961F"
-        ] }) : c.needsYou ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "pt-sp-tag need", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("i", {}),
+        ] }) : c.needsYou ? /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "pt-sp-tag need", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", {}),
           "\u9700\u8981\u6211 ",
           c.needsYou
-        ] }) : c.negotiating ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "pt-sp-tag talk", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("i", {}),
+        ] }) : c.negotiating ? /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "pt-sp-tag talk", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", {}),
           "\u6B63\u5728\u5546\u91CF ",
           c.negotiating
-        ] }) : c.working ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "pt-sp-tag busy", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("i", {}),
+        ] }) : c.working ? /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "pt-sp-tag busy", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", {}),
           "\u6B63\u5728\u5DE5\u4F5C ",
           c.working
-        ] }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "pt-sp-tag", children: "\u4E00\u5207\u6B63\u5E38" }),
-        c.pendingPits > 0 && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "pt-sp-tag pit", children: [
+        ] }) : /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("span", { className: "pt-sp-tag", children: "\u4E00\u5207\u6B63\u5E38" }),
+        c.pendingPits > 0 && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "pt-sp-tag pit", children: [
           "\u6709\u65B0\u5751 ",
           c.pendingPits
         ] }),
-        c.freshLessons > 0 && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "pt-sp-tag lesson", children: [
+        c.freshLessons > 0 && /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "pt-sp-tag lesson", children: [
           "\u65B0\u7ECF\u9A8C ",
           c.freshLessons
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "pt-sp-tag", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "pt-sp-tag", children: [
           "\u7EE7\u627F ",
           s.inherited,
           " \u4E2A\u5708"
         ] })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "mt", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "mt", children: [
         s.members.length,
         " \u4F4D\u961F\u5458 \xB7 ",
         when,
@@ -10263,7 +10413,7 @@ function onBridgeSheet(l) {
 }
 
 // src/client/ui/edges.tsx
-var import_jsx_runtime5 = require("react/jsx-runtime");
+var import_jsx_runtime6 = require("react/jsx-runtime");
 function FlowEdge(props) {
   const e2 = props.data.view;
   const store2 = getFlowStore();
@@ -10282,43 +10432,55 @@ function FlowEdge(props) {
   const chip = pointAt(path, 0.75);
   const chipX = chip?.x ?? labelX;
   const chipY = chip?.y ?? labelY;
-  return /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("g", { className: `pt-edge ${cls}${props.selected ? " sel" : ""}`, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("defs", { children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("marker", { id: arrowId, viewBox: "0 0 12 12", refX: "9", refY: "6", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("path", { d: "M2,2 L10,6 L2,10 Z", className: "arrow" }) }) }),
-    cut ? /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(import_jsx_runtime5.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(oi, { id: `${props.id}-a`, path: `${halfPath(path, 0, 0.67)}`, interactionWidth: 18 }),
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(oi, { id: `${props.id}-b`, path: `${halfPath(path, 0.83, 1)}`, interactionWidth: 18 })
-    ] }) : /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(oi, { id: props.id, path, markerEnd: `url(#${arrowId})`, interactionWidth: 18, className: "ln" }),
-    e2.flow === "flowing" && !cut && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(FlowDots, { path }),
-    e2.flow === "negotiating" && !cut && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(va, { children: /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "pt-nb talk", style: { position: "absolute", transform: `translate(-50%,-50%) translate(${labelX}px,${labelY}px)`, pointerEvents: "none" }, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("span", { className: "dots", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", {}),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", {}),
-        /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("i", {})
+  const chipBody = /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(import_jsx_runtime6.Fragment, { children: [
+    e2.state !== "cut" && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("svg", { viewBox: "0 0 16 16", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("path", { d: "M2 8h3M11 8h3" }),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("path", { d: "M5 5l-3 3 3 3M11 5l3 3-3 3" })
+    ] }),
+    e2.state === "cut" ? `${e2.departedName ?? "\u5B83"} \u4E0D\u5728\u4E86 \xB7 \u6362\u4E2A\u4EBA\u63A5` : "\u5148\u65AD\u5F00\u4E86 \xB7 \u70B9\u8FD9\u91CC\u63A5\u56DE",
+    e2.hoarded ? ` \xB7 \u6512\u7740 ${e2.hoarded} \u4EF6` : ""
+  ] });
+  return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("g", { className: `pt-edge ${cls}${props.selected ? " sel" : ""}`, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("defs", { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("marker", { id: arrowId, viewBox: "0 0 12 12", refX: "9", refY: "6", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("path", { d: "M2,2 L10,6 L2,10 Z", className: "arrow" }) }) }),
+    cut ? /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(import_jsx_runtime6.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(oi, { id: `${props.id}-a`, path: `${halfPath(path, 0, 0.67)}`, interactionWidth: 18 }),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(oi, { id: `${props.id}-b`, path: `${halfPath(path, 0.83, 1)}`, interactionWidth: 18 })
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(oi, { id: props.id, path, markerEnd: `url(#${arrowId})`, interactionWidth: 18, className: "ln" }),
+    e2.flow === "flowing" && !cut && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(FlowDots, { path }),
+    e2.flow === "negotiating" && !cut && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(va, { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-nb talk", style: { position: "absolute", transform: `translate(-50%,-50%) translate(${labelX}px,${labelY}px)`, pointerEvents: "none" }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { className: "dots", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("i", {}),
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("i", {}),
+        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("i", {})
       ] }),
       "\u6B63\u5728\u5546\u91CF"
     ] }) }),
-    (cut || e2.hoarded) && /* @__PURE__ */ (0, import_jsx_runtime5.jsx)(va, { children: cut ? /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(
-      "button",
-      {
-        type: "button",
-        className: "pt-cutchip",
-        style: { position: "absolute", transform: `translate(-50%,-50%) translate(${chipX}px,${chipY}px)`, zIndex: 10 },
-        onPointerDown: (ev) => ev.stopPropagation(),
-        onClick: (ev) => {
-          ev.stopPropagation();
-          if (store2 && e2.can.reconnect) void store2.send({ type: "edge.reconnect", payload: { edgeId: e2.id } });
-        },
-        title: e2.label,
-        children: [
-          /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("svg", { viewBox: "0 0 16 16", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("path", { d: "M2 8h3M11 8h3" }),
-            /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("path", { d: "M5 5l-3 3 3 3M11 5l3 3-3 3" })
-          ] }),
-          e2.state === "cut" ? `${e2.departedName ?? "\u5B83"} \u4E0D\u5728\u4E86 \xB7 \u6362\u4E2A\u4EBA\u63A5` : "\u5148\u65AD\u5F00\u4E86 \xB7 \u70B9\u8FD9\u91CC\u63A5\u56DE",
-          e2.hoarded ? ` \xB7 \u6512\u7740 ${e2.hoarded} \u4EF6` : ""
-        ]
-      }
-    ) : /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)("div", { className: "pt-hoard", style: { position: "absolute", transform: `translate(-50%,0) translate(${chipX}px,${chipY + 10}px)`, pointerEvents: "none" }, children: [
+    (cut || e2.hoarded) && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(va, { children: cut ? (
+      // 能接回来才是按钮；人已经走了的线只是说明——“换个人接”这一步还没接通，不做成能点的样子
+      e2.can.reconnect ? /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+        "button",
+        {
+          type: "button",
+          className: "pt-cutchip",
+          style: { position: "absolute", transform: `translate(-50%,-50%) translate(${chipX}px,${chipY}px)`, zIndex: 10 },
+          onPointerDown: (ev) => ev.stopPropagation(),
+          onClick: (ev) => {
+            ev.stopPropagation();
+            if (store2 && e2.can.reconnect) void store2.send({ type: "edge.reconnect", payload: { edgeId: e2.id } });
+          },
+          title: e2.label,
+          children: chipBody
+        }
+      ) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+        "span",
+        {
+          className: "pt-cutchip dead",
+          style: { position: "absolute", transform: `translate(-50%,-50%) translate(${chipX}px,${chipY}px)`, zIndex: 10 },
+          title: `${e2.label}\u3002${e2.state === "cut" ? "\u5B83\u5DF2\u7ECF\u79BB\u5F00\u4E86\u3002\u7ED9\u8FD9\u6839\u7EBF\u6362\u4E2A\u4EBA\u63A5\uFF0C\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u505A\u597D" : "\u8FD9\u6839\u7EBF\u73B0\u5728\u63A5\u4E0D\u56DE\u6765"}`,
+          children: chipBody
+        }
+      )
+    ) : /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-hoard", style: { position: "absolute", transform: `translate(-50%,0) translate(${chipX}px,${chipY + 10}px)`, pointerEvents: "none" }, children: [
       "\u6512\u7740 ",
       e2.hoarded,
       " \u4EF6\u6D3B"
@@ -10347,51 +10509,53 @@ function halfPath(path, from, to2) {
   return d;
 }
 function FlowDots({ path }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime5.jsxs)(import_jsx_runtime5.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("circle", { r: "4.5", fill: "var(--dsw-alias-state-business-primary)", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("animateMotion", { dur: "1.6s", repeatCount: "indefinite", path }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("circle", { r: "4.5", fill: "var(--dsw-alias-state-business-primary)", opacity: ".5", children: /* @__PURE__ */ (0, import_jsx_runtime5.jsx)("animateMotion", { dur: "1.6s", begin: "-0.8s", repeatCount: "indefinite", path }) })
+  return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(import_jsx_runtime6.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("circle", { r: "4.5", fill: "var(--dsw-alias-state-business-primary)", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("animateMotion", { dur: "1.6s", repeatCount: "indefinite", path }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("circle", { r: "4.5", fill: "var(--dsw-alias-state-business-primary)", opacity: ".5", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("animateMotion", { dur: "1.6s", begin: "-0.8s", repeatCount: "indefinite", path }) })
   ] });
 }
 
 // src/client/ui/SheetPage.tsx
-var import_jsx_runtime6 = require("react/jsx-runtime");
-var nodeTypes = { card: Card };
+var import_jsx_runtime7 = require("react/jsx-runtime");
+var nodeTypes = { card: Card, ghost: Ghost };
 var edgeTypes = { float: FlowEdge };
 function SheetPage(props) {
   const store2 = useSheetStore(props.client);
-  (0, import_react8.useEffect)(() => {
+  (0, import_react9.useEffect)(() => {
     setFlowStore(store2);
     return () => setFlowStore(null);
   }, [store2]);
   const sheetId2 = store2.current?.sheet.id ?? null;
-  (0, import_react8.useEffect)(() => {
+  (0, import_react9.useEffect)(() => {
     setBridgeSheet(sheetId2);
   }, [sheetId2]);
-  if (!store2.current) return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-page nopanel", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(Toasts, { store: store2 }),
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(Toc, { store: store2 })
+  if (!store2.current) return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-page nopanel", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(Toasts, { store: store2 }),
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(Toc, { store: store2 })
   ] });
-  return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: `pt-page${store2.talking ? "" : " nopanel"}`, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(pa, { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(SheetView, { store: store2 }) }),
-    store2.talking && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(Panel, { store: store2, target: store2.talking })
+  return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: `pt-page${store2.talking ? "" : " nopanel"}`, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(pa, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(SheetView, { store: store2 }) }),
+    store2.talking && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(Panel, { store: store2, target: store2.talking })
   ] });
 }
 function SheetView({ store: store2 }) {
   const view = store2.current;
-  const [selected, setSelected] = (0, import_react8.useState)(null);
-  const [menu, setMenu] = (0, import_react8.useState)(null);
-  const [edgeMenu, setEdgeMenu] = (0, import_react8.useState)(null);
-  const [annotating, setAnnotating] = (0, import_react8.useState)(null);
-  const nodes = (0, import_react8.useMemo)(() => projectNodes(view, selected), [view, selected]);
-  const edges = (0, import_react8.useMemo)(() => projectEdges(view), [view]);
-  const domains = (0, import_react8.useMemo)(() => projectDomains(view), [view]);
-  const selectedNode = view.nodes.find((n) => n.id === selected) ?? null;
-  (0, import_react8.useEffect)(() => {
+  const [selected, setSelected] = (0, import_react9.useState)(null);
+  const [menu, setMenu] = (0, import_react9.useState)(null);
+  const [edgeMenu, setEdgeMenu] = (0, import_react9.useState)(null);
+  const [annotating, setAnnotating] = (0, import_react9.useState)(null);
+  const [departing, setDeparting] = (0, import_react9.useState)(null);
+  const nodes = (0, import_react9.useMemo)(() => projectNodes(view, selected), [view, selected]);
+  const edges = (0, import_react9.useMemo)(() => projectEdges(view), [view]);
+  const domains = (0, import_react9.useMemo)(() => projectDomains(view), [view]);
+  const selectedNode = view.nodes.find((n) => n.id === selected && !n.departed) ?? null;
+  (0, import_react9.useEffect)(() => {
     const h = (e2) => {
       if (e2.key === "Escape") {
         setMenu(null);
         setEdgeMenu(null);
         setAnnotating(null);
+        setDeparting(null);
       }
     };
     window.addEventListener("keydown", h);
@@ -10410,23 +10574,24 @@ function SheetView({ store: store2 }) {
     setSelected(id2);
     setMenu(null);
     setAnnotating(null);
+    setDeparting(null);
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-center", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("header", { className: "pt-head", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", className: "pt-tocbtn", onClick: store2.openToc, children: "\u2630 \u603B\u76EE\u5F55" }),
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "pt-name", children: view.header.name }),
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { className: "pt-cnt", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-center", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("header", { className: "pt-head", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "pt-tocbtn", onClick: store2.openToc, children: "\u2630 \u603B\u76EE\u5F55" }),
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: "pt-name", children: view.header.name }),
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("span", { className: "pt-cnt", children: [
         "\u7B2C ",
         view.header.index,
         " \u5F20 \xB7 \u5171 ",
         view.header.total,
         " \u5F20"
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { className: "pt-sp" }),
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", className: "pt-btn ghost pt-tip", "data-tip": view.undo.label, disabled: !view.undo.available, onClick: () => void store2.undo(), children: "\u64A4\u9500" }),
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", className: "pt-btn line pt-tip", "data-tip": "\u770B\u770B\u901A\u4E0D\u901A\uFF08\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u505A\u597D\uFF09", disabled: true, children: "\u8BD5\u4E00\u6B21" })
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: "pt-sp" }),
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "pt-btn ghost pt-tip", "data-tip": view.undo.label, disabled: !view.undo.available, onClick: () => void store2.undo(), children: "\u64A4\u9500" }),
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "pt-btn line pt-tip", "data-tip": "\u770B\u770B\u901A\u4E0D\u901A\uFF08\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u505A\u597D\uFF09", disabled: true, children: "\u8BD5\u4E00\u6B21" })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "pt-canvas", "data-nodes": nodes.length, "data-edges": edges.length, children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "pt-canvas", "data-nodes": nodes.length, "data-edges": edges.length, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
       _a,
       {
         nodes,
@@ -10450,6 +10615,7 @@ function SheetView({ store: store2 }) {
           setSelected(null);
           setAnnotating(null);
           setMenu(null);
+          setDeparting(null);
           setEdgeMenu({ x: 0, y: 0, edgeId: e2.id });
         },
         onPaneClick: () => {
@@ -10457,20 +10623,35 @@ function SheetView({ store: store2 }) {
           setAnnotating(null);
           setEdgeMenu(null);
           setMenu(null);
+          setDeparting(null);
         },
         className: "pt-flow",
         proOptions: { hideAttribution: true },
         children: [
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(Ua, { variant: Ra.Dots, gap: 22, size: 1.2, color: "var(--dsw-alias-border-l3)" }),
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { style: { position: "absolute", inset: 0, zIndex: -1, pointerEvents: "none" }, children: domains.map(({ d, r }) => /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(Zone, { d, r, memberCount: d.members.length, onClick: () => {
-          } }, d.id)) }) }),
-          /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(ba, { children: view.annotations.map((a, i) => {
+          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(Ua, { variant: Ra.Dots, gap: 22, size: 1.2, color: "var(--dsw-alias-border-l3)" }),
+          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", inset: 0, zIndex: -1, pointerEvents: "none" }, children: domains.map(({ d, r }) => /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(Zone, { d, r, owner: d.ownerId ? view.nodes.find((n) => n.id === d.ownerId) ?? null : null }, d.id)) }) }),
+          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", inset: 0, zIndex: 1, pointerEvents: "none" }, children: domains.map(({ d, r }) => {
+            const owner = d.ownerId ? view.nodes.find((n) => n.id === d.ownerId) ?? null : null;
+            return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+              ZoneTag,
+              {
+                d,
+                r,
+                memberCount: d.members.filter((id2) => view.nodes.some((n) => n.id === id2 && !n.departed)).length,
+                owner: owner ? { name: owner.name, kind: owner.kind } : null,
+                sheetName: view.sheet.name,
+                onTalk: owner?.can.talk ? () => store2.talkTo({ kind: "domain", id: d.id }) : void 0
+              },
+              d.id
+            );
+          }) }) }),
+          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: view.annotations.map((a, i) => {
             if (a.anchor.kind !== "node" && a.anchor.kind !== "captain") return null;
             const key = a.anchor.kind === "captain" ? "captain" : a.anchor.id;
             const n = view.nodes.find((x) => a.anchor.kind === "captain" ? x.kind === "captain" : x.id === a.anchor.id);
             if (!n) return null;
             const row = view.annotations.slice(0, i).filter((b) => (b.anchor.kind === "captain" ? "captain" : b.anchor.id) === key).length;
-            return /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { style: { position: "absolute", left: n.layout.x, top: n.layout.y + 94 + 12 + row * 118, zIndex: 5 }, children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+            return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", left: n.layout.x, top: n.layout.y + 94 + 12 + row * 118, zIndex: 5 }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
               Note,
               {
                 a,
@@ -10481,7 +10662,7 @@ function SheetView({ store: store2 }) {
               }
             ) }, a.id);
           }) }),
-          selectedNode && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { style: { position: "absolute", left: selectedNode.layout.x + 106, top: selectedNode.layout.y - 6, transform: "translate(-50%, -100%)", zIndex: 6 }, children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
+          selectedNode && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", left: selectedNode.layout.x + 106, top: selectedNode.layout.y - 6, transform: "translate(-50%, -100%)", zIndex: 6 }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
             CardTools,
             {
               v: selectedNode,
@@ -10497,7 +10678,7 @@ function SheetView({ store: store2 }) {
           annotating && (() => {
             const n = view.nodes.find((x) => x.id === annotating);
             if (!n) return null;
-            return /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(AnnotatePop, { store: store2, node: n, onSubmit: (t) => void annotate(n.id, t), onClose: () => setAnnotating(null) }) });
+            return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(AnnotatePop, { store: store2, node: n, onSubmit: (t) => void annotate(n.id, t), onClose: () => setAnnotating(null) }) });
           })()
         ]
       }
@@ -10505,47 +10686,49 @@ function SheetView({ store: store2 }) {
     menu && (() => {
       const n = view.nodes.find((x) => x.id === menu.nodeId);
       if (!n) return null;
-      return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-menu", style: { left: menu.x, top: menu.y }, onClick: (e2) => e2.stopPropagation(), children: [
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", onClick: () => {
-          store2.talkTo({ kind: "node", id: n.id });
+      return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-menu", style: { left: menu.x, top: menu.y }, onClick: (e2) => e2.stopPropagation(), children: [
+        n.can.requirements && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", onClick: () => {
+          store2.talkTo({ kind: "node", id: n.id }, "req");
           setMenu(null);
-        }, children: "\u8DDF\u5B83\u8BF4\u8BDD" }),
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", onClick: () => {
-          setAnnotating(n.id);
-          setMenu(null);
-        }, children: "\u5199\u6279\u6CE8" }),
-        n.can.depart && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", className: "last", onClick: () => {
+        }, children: "\u7ED9\u5B83\u7684\u8981\u6C42" }),
+        n.can.depart && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "last", onClick: () => {
+          setDeparting(n.id);
           setMenu(null);
         }, children: "\u8BF7\u5B83\u79BB\u5F00" })
       ] });
     })(),
+    departing && (() => {
+      const n = view.nodes.find((x) => x.id === departing);
+      if (!n || n.departed) return null;
+      return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(DepartPop, { store: store2, node: n, onDone: () => setDeparting(null), onClose: () => setDeparting(null) }) });
+    })(),
     edgeMenu && (() => {
       const e2 = view.edges.find((x) => x.id === edgeMenu.edgeId);
       if (!e2) return null;
-      return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-menu", style: { left: "50%", top: 52, transform: "translateX(-50%)" }, onClick: (ev) => ev.stopPropagation(), children: [
-        /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { style: { padding: "7px 10px", color: "var(--dsw-alias-label-secondary)", fontSize: 12 }, children: e2.label }),
-        e2.state === "disconnected" ? /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("button", { type: "button", onClick: () => {
+      return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-menu", style: { left: "50%", top: 52, transform: "translateX(-50%)" }, onClick: (ev) => ev.stopPropagation(), children: [
+        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { padding: "7px 10px", color: "var(--dsw-alias-label-secondary)", fontSize: 12 }, children: e2.label }),
+        e2.state === "disconnected" ? /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("button", { type: "button", onClick: () => {
           void store2.send({ type: "edge.reconnect", payload: { edgeId: e2.id } });
           setEdgeMenu(null);
         }, children: [
           "\u63A5\u56DE\u6765",
           e2.hoarded ? `\uFF08\u6512\u7740 ${e2.hoarded} \u4EF6\u6D3B\u4E00\u8D77\u4EA4\u8FC7\u53BB\uFF09` : ""
-        ] }) : e2.can.disconnect && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", onClick: () => {
+        ] }) : e2.can.disconnect && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", onClick: () => {
           void store2.send({ type: "edge.disconnect", payload: { edgeId: e2.id } });
           setEdgeMenu(null);
         }, children: "\u5148\u65AD\u5F00\uFF08\u6682\u65F6\u505C\u4E00\u505C\uFF0C\u968F\u65F6\u63A5\u56DE\u6765\uFF09" }),
-        e2.can.remove && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("button", { type: "button", className: "last", onClick: () => {
+        e2.can.remove && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "last", onClick: () => {
           setEdgeMenu(null);
         }, children: "\u62C6\u6389\u8FD9\u6839\u7EBF" })
       ] });
     })(),
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(Toasts, { store: store2 })
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(Toasts, { store: store2 })
   ] });
 }
 function Toasts({ store: store2 }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { className: "pt-toasts", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("div", { style: { position: "absolute", left: "50%", top: 52, transform: "translateX(-50%)", display: "flex", flexDirection: "column", gap: 6, pointerEvents: "auto", alignItems: "center" }, children: store2.toasts.map((t) => /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-toast", onClick: () => store2.dismissToast(t.id), children: [
-    /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("span", { children: t.text }),
-    t.undoable && t.changeId && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("b", { onClick: (e2) => {
+  return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "pt-toasts", children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", left: "50%", top: 52, transform: "translateX(-50%)", display: "flex", flexDirection: "column", gap: 6, pointerEvents: "auto", alignItems: "center" }, children: store2.toasts.map((t) => /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-toast", onClick: () => store2.dismissToast(t.id), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { children: t.text }),
+    t.undoable && t.changeId && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("b", { onClick: (e2) => {
       e2.stopPropagation();
       void store2.undo(t.changeId);
     }, children: "\u64A4\u9500" })
@@ -10553,13 +10736,13 @@ function Toasts({ store: store2 }) {
 }
 
 // src/client/ui/StatusRow.tsx
-var import_react10 = require("react");
-var import_jsx_runtime7 = require("react/jsx-runtime");
+var import_react11 = require("react");
+var import_jsx_runtime8 = require("react/jsx-runtime");
 function StatusRow({ client }) {
-  const [sheets, setSheets] = (0, import_react10.useState)([]);
-  const [line, setLine] = (0, import_react10.useState)("");
-  const [status, setStatus] = (0, import_react10.useState)("idle");
-  (0, import_react10.useEffect)(() => {
+  const [sheets, setSheets] = (0, import_react11.useState)([]);
+  const [line, setLine] = (0, import_react11.useState)("");
+  const [status, setStatus] = (0, import_react11.useState)("idle");
+  (0, import_react11.useEffect)(() => {
     let alive = true;
     const pull = () => {
       const id2 = getBridgeSheet();
@@ -10578,7 +10761,7 @@ function StatusRow({ client }) {
     pull();
     return onBridgeSheet(pull);
   }, [client]);
-  (0, import_react10.useEffect)(() => {
+  (0, import_react11.useEffect)(() => {
     let alive = true;
     client.listSheets().then((l) => {
       if (alive) setSheets(l);
@@ -10602,18 +10785,18 @@ function StatusRow({ client }) {
   const dot = status === "needs-you" ? "need" : status === "negotiating" ? "talk" : status === "working" ? "busy" : status === "done" ? "" : "idle";
   const total = sheets.filter((s) => !s.isMother).length;
   const need = sheets.reduce((n, s) => n + s.counts.needsYou, 0);
-  return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-status", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: `dot ${dot}` }),
-    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { children: line || (need ? `${need} \u4EF6\u4E8B\u9700\u8981\u4F60\u5B9A \xB7 \u56FE\u518C\u91CC\u5171 ${total} \u5F20\u56FE\u7EB8` : `\u4E00\u5207\u6B63\u5E38 \xB7 \u56FE\u518C\u91CC\u5171 ${total} \u5F20\u56FE\u7EB8`) })
+  return /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("div", { className: "pt-status", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { className: `dot ${dot}` }),
+    /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { children: line || (need ? `${need} \u4EF6\u4E8B\u9700\u8981\u4F60\u5B9A \xB7 \u56FE\u518C\u91CC\u5171 ${total} \u5F20\u56FE\u7EB8` : `\u4E00\u5207\u6B63\u5E38 \xB7 \u56FE\u518C\u91CC\u5171 ${total} \u5F20\u56FE\u7EB8`) })
   ] });
 }
 
 // src/client/ui/PanelIcon.tsx
-var import_jsx_runtime8 = require("react/jsx-runtime");
+var import_jsx_runtime9 = require("react/jsx-runtime");
 function PanelIcon() {
-  return /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("span", { className: "pt-picon", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime8.jsxs)("svg", { viewBox: "0 0 16 16", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("path", { d: "M2 12a6 6 0 0 1 12 0" }),
-    /* @__PURE__ */ (0, import_jsx_runtime8.jsx)("path", { d: "M4.6 12a3.4 3.4 0 0 1 6.8 0" })
+  return /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("span", { className: "pt-picon", "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime9.jsxs)("svg", { viewBox: "0 0 16 16", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("path", { d: "M2 12a6 6 0 0 1 12 0" }),
+    /* @__PURE__ */ (0, import_jsx_runtime9.jsx)("path", { d: "M4.6 12a3.4 3.4 0 0 1 6.8 0" })
   ] }) });
 }
 
@@ -10700,20 +10883,24 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-canvas{position:relative;background-color:var(--dsw-alias-bg-module-platform);background-image:radial-gradient(var(--dsw-alias-border-l3) 1.2px,transparent 1.3px);background-size:22px 22px;min-height:0}
 
 /* ===== \u961F\u5458\u5361\u7247\uFF1A212\xD794\uFF0C\u5934\u50CF + \u540D\u5B57 + \u4E00\u53E5\u8BDD\uFF0C\u5DE6\u4E0B\u89D2\u5C0F\u5F69\u70B9\uFF0C\u53F3\u4E0A\u89D2\u72B6\u6001\u89D2\u6807 ===== */
-.pt-card{position:relative;width:212px;min-height:94px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:var(--dsw-shadow-1);padding:12px;display:flex;gap:10px;align-items:center;transition:box-shadow .2s;cursor:pointer;font-family:inherit;text-align:left;color:var(--dsw-alias-label-primary)}
+.pt-card{position:relative;width:212px;min-height:94px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:var(--dsw-shadow-1);padding:10px 12px;display:flex;flex-direction:column;gap:2px;justify-content:center;transition:box-shadow .2s;cursor:pointer;font-family:inherit;text-align:left;color:var(--dsw-alias-label-primary)}
 .pt-card.sel{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent),var(--dsw-shadow-1)}
 .pt-card.fixing{border-color:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 16%,transparent),var(--dsw-shadow-1)}
 .pt-card.born{animation:pt-born .45s cubic-bezier(.2,.8,.2,1)}
-.pt-card .lcol{display:flex;flex-direction:column;align-items:center;gap:4px;flex:none}
-.pt-card .av{width:42px;height:42px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:17px;color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--h) 16%,transparent)}
-.pt-card .mcol{min-width:0;flex:1;padding-right:2px}
-/* \u89D2\u6807\u201C\u6B63\u5728\u5DE5\u4F5C\u201D\u56DB\u4E2A\u5B57\u4F1A\u548C\u540D\u5B57\u6253\u67B6\uFF1A\u6709\u89D2\u6807\u65F6\uFF0C\u540D\u5B57\u533A\u53F3\u4FA7\u7ED9\u5B83\u8BA9\u51FA\u4F4D\u7F6E\u3002
-   212 \u2212 24 \u5185\u8FB9\u8DDD \u2212 42 \u5934\u50CF \u2212 10 \u95F4\u8DDD = 136 \u7ED9\u6587\u5B57\uFF1B\u8BA9 58 \u7ED9\u89D2\u6807\uFF0C\u8FD8\u5269 78 \u653E\u540D\u5B57 */
-.pt-card:has(.pt-pill.working,.pt-pill.negotiating,.pt-pill.needs-you,.pt-pill.fixing) .mcol{padding-right:58px}
-.pt-card:has(.pt-pill.done) .mcol{padding-right:40px}
-.pt-card .pt-pill{top:7px;right:8px;padding:0 7px;font-size:11.5px;gap:3px}
-.pt-card .nm{font-size:14.5px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pt-card .jb{font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:3px}
+.pt-card .lcol{display:flex;flex-direction:column;align-items:center;gap:3px;flex:none}
+.pt-card .av{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;color:var(--dsw-alias-label-primary);background:color-mix(in srgb,var(--h) 16%,transparent)}
+/* \u6392\u5E03\uFF08Athena \u8D70\u67E5 W54\uFF1A\u201C\u8BA9\u961F\u5458\u540D\u3001\u72B6\u6001\u548C\u4E00\u53E5\u804C\u8D23\u90FD\u80FD\u8BFB\u61C2\u201D\uFF09\uFF1A
+   \u7B2C\u4E00\u884C \u540D\u5B57 + \u89D2\u6807\uFF0C\u6A2A\u8DE8\u6574\u4E2A\u5361\u7247\u5BBD\u5EA6\uFF08186 \u50CF\u7D20\uFF09\uFF1B\u4E0B\u9762\u4E00\u884C \u5934\u50CF 34 + \u4E24\u884C\u804C\u8D23\uFF08144 \u50CF\u7D20\u5BBD\uFF0C\u653E\u5F97\u4E0B 24 \u4E2A\u5B57\uFF09\u3002
+   \u4E3A\u4EC0\u4E48\u540D\u5B57\u4E0D\u653E\u5728\u5934\u50CF\u53F3\u8FB9\uFF08\u8BBE\u8BA1\u8BED\u8A00\u539F\u6765\u5199\u7684\u662F\u201C\u53F3\u8FB9\u540D\u5B57 + \u4E00\u53E5\u8BDD\u804C\u8D23\u201D\uFF09\uFF1A\u5934\u50CF\u53F3\u8FB9\u53EA\u6709 132 \u50CF\u7D20\uFF0C
+   \u201CDaedalus\u201D\uFF0872\uFF09\u52A0\u201C\u6B63\u5728\u5DE5\u4F5C\u201D\u89D2\u6807\uFF0860\uFF09\u653E\u4E0D\u4E0B\u4E00\u884C\uFF0C\u540D\u5B57\u4F1A\u88AB\u622A\u6210\u201CDaed\u2026\u201D\u3002
+   \u8FD9\u662F\u5BF9\u8BBE\u8BA1\u8BED\u8A00\u7684\u4E00\u5904\u6539\u52A8\uFF0C\u5DF2\u62A5\u7ED9 Athena \u5B9A\u593A\uFF1B\u8981\u4FDD\u7559\u539F\u6392\u5E03\u5C31\u5F97\u628A\u5361\u7247\u52A0\u5BBD\u5230 236\u3002
+   \u9AD8\u5EA6\uFF1A\u89D2\u6807 21 + \u95F4\u8DDD 2 +\uFF08\u5934\u50CF 34 + \u95F4\u8DDD 3 + \u5F69\u70B9 12\uFF09= 72\uFF0C\u6B63\u597D\u662F 94 \u2212 2 \u8FB9 \u2212 20 \u5185\u8FB9\u8DDD */
+.pt-card .top{display:flex;align-items:center;gap:4px;min-width:0;flex:none}
+.pt-card .nm{flex:0 1 auto;min-width:0;font-size:14.5px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pt-card .pt-pill{position:static;flex:none;height:21px;padding:0 7px;font-size:11.5px;gap:3px}
+.pt-card .body{display:flex;gap:8px;align-items:center;min-width:0;flex:none}
+.pt-card .mcol{min-width:0;flex:1}
+.pt-card .jb{font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .pt-card .bd{display:flex;gap:3px;height:12px}
 .pt-card .bd i{width:12px;height:12px;border-radius:50%;background:var(--c);border:2px solid var(--dsw-alias-bg-layer-1);display:block}
 .pt-pill{position:absolute;top:8px;right:10px;display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;background:var(--dsw-alias-bg-multi-select);color:var(--dsw-alias-label-secondary)}
@@ -10760,6 +10947,9 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-elab{position:absolute;display:inline-flex;align-items:center;max-width:260px;height:24px;padding:0 9px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l3);font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:var(--dsw-shadow-1);transform:translate(-50%,-50%);pointer-events:none}
 .pt-cutchip{position:absolute;display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px 0 8px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--dsw-alias-label-secondary);color:var(--dsw-alias-label-primary);font-size:12.5px;font-weight:600;transform:translate(-50%,-50%);white-space:nowrap;box-shadow:var(--dsw-shadow-1);cursor:pointer;font-family:inherit}
 .pt-cutchip:hover{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}
+/* \u4EBA\u5DF2\u7ECF\u8D70\u4E86\u7684\u7EBF\uFF1A\u6807\u7B7E\u53EA\u662F\u8BF4\u660E\uFF0C\u4E0D\u662F\u5165\u53E3\uFF08\u201C\u6362\u4E2A\u4EBA\u63A5\u201D\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u63A5\u901A\uFF0C\u5C31\u4E0D\u505A\u6210\u80FD\u70B9\u7684\u6837\u5B50\uFF09 */
+.pt-cutchip.dead{cursor:default;border-style:dashed}
+.pt-cutchip.dead:hover{border-color:var(--dsw-alias-label-secondary);color:var(--dsw-alias-label-primary)}
 .pt-cutchip svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
 /* ===== \u5708\uFF1A\u6846\uFF08\u865A\u7EBF\u6DE1\u5F69\uFF09 / \u7EE7\u627F\u5708\uFF08\u5B9E\u7EBF\u5E26\u9501\uFF0C\u5E95\u8272\u6781\u6DE1\uFF09 / \u961F\u957F\u7684\u6846\uFF08\u5B9E\u7EBF\uFF09 ===== */
@@ -10767,17 +10957,24 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-zone.own{border:2px dashed var(--h);background:color-mix(in srgb,var(--h) 11%,transparent)}
 .pt-zone.inherited{border:1.5px solid color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent);background:color-mix(in srgb,var(--h) 4%,transparent)}
 .pt-zone.captain{border:2.5px solid var(--h);background:color-mix(in srgb,var(--h) 7%,transparent)}
-.pt-zone .pt-tag{pointer-events:auto;position:absolute;left:16px;top:0;transform:translateY(-50%);display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px 0 9px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--h);color:var(--dsw-alias-label-primary);font-size:12px;font-weight:600;white-space:nowrap;box-shadow:var(--dsw-shadow-1);cursor:pointer;font-family:inherit}
+/* \u540D\u724C\u7684\u5C42\uFF1A\u8D34\u7740\u6846\u7684\u9876\u8FB9\uFF08\u9AD8 0\u3001\u5185\u5BB9\u6EA2\u51FA\u53EF\u89C1\uFF09\uFF0C\u81EA\u5DF1\u4E0D\u6321\u9F20\u6807\uFF0C\u53EA\u6709\u540D\u724C\u672C\u8EAB\u53EF\u70B9 */
+.pt-ztag{position:absolute;height:0;overflow:visible;pointer-events:none}
+.pt-ztag .pt-tag{pointer-events:auto;position:absolute;left:16px;top:0;transform:translateY(-50%);display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px 0 9px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--h);color:var(--dsw-alias-label-primary);font-size:12px;font-weight:600;white-space:nowrap;box-shadow:var(--dsw-shadow-1);cursor:default;font-family:inherit}
+/* \u540D\u724C\u662F\u5165\u53E3\uFF08\u80FD\u8DDF\u5708\u4E3B\u8BF4\u8BDD\uFF09\u65F6\u624D\u50CF\u6309\u94AE\uFF1A\u624B\u578B\u3001\u60AC\u505C\u53D1\u4EAE\u3002\u4E0D\u662F\u5165\u53E3\u7684\u540D\u724C\u4E0D\u505A\u6210\u80FD\u70B9\u7684\u6837\u5B50 */
+.pt-ztag button.pt-tag{cursor:pointer;transition:border-color .12s,box-shadow .12s}
+.pt-ztag button.pt-tag:hover{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}
 /* \u7EE7\u627F\u5708\u7684\u540D\u724C\uFF1A\u8D34\u5728\u81EA\u5DF1\u6846\u7EBF\u7684\u91CC\u4FA7\u9876\u4E0A\uFF08\u8981\u5199\u5728\u901A\u7528\u89C4\u5219\u540E\u9762\u624D\u8D62\uFF09\u3002
    \u4E09\u5C42\u6846\u7EBF\u76F8\u9694 24px\uFF0C\u540D\u724C 24 \u9AD8\uFF0C\u5929\u7136\u4E00\u5C42\u4E00\u4E2A\uFF0C\u4E0D\u53E0\u3001\u4E0D\u538B\u5361\u7247 */
-.pt-zone.inherited .pt-tag{top:2px;transform:none;height:24px;border-radius:6px;background:var(--dsw-alias-tooltip-bg);color:var(--dsw-alias-tooltip-label);border-color:var(--dsw-alias-tooltip-bg);cursor:default}
+.pt-ztag.inherited .pt-tag{top:2px;transform:none;height:24px;border-radius:6px;background:var(--dsw-alias-tooltip-bg);color:var(--dsw-alias-tooltip-label);border-color:var(--dsw-alias-tooltip-bg);cursor:default}
 /* \u961F\u957F\u7684\u6846\uFF1A\u6700\u5927\u7684\u90A3\u4E2A\uFF0C\u540D\u724C\u9A91\u5728\u6846\u7EBF\u53F3\u4E0A\u89D2\uFF08\u5DE6\u4E0A\u89D2\u8BA9\u7ED9\u4E09\u5C42\u7EE7\u627F\u5708\u7684\u540D\u724C\uFF09 */
-.pt-zone.captain .pt-tag{left:auto;right:16px}
-.pt-zone .pt-tag i{width:8px;height:8px;border-radius:50%;background:var(--h)}
-.pt-zone.inherited .pt-tag i{display:none}
-.pt-zone .pt-tag small{font-weight:500;opacity:.7;font-size:11.5px}
-.pt-zone .pt-tag svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.pt-zone .pt-zc{padding-left:8px;border-left:1px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);font-weight:500}
+.pt-ztag.captain .pt-tag{left:auto;right:16px}
+.pt-ztag .pt-tag i{width:8px;height:8px;border-radius:50%;background:var(--h)}
+.pt-ztag.inherited .pt-tag i{display:none}
+.pt-ztag .pt-tag small{font-weight:500;opacity:.7;font-size:11.5px}
+.pt-ztag .pt-tag svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.pt-ztag .pt-zc{padding-left:8px;border-left:1px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);font-weight:500}
+/* \u7EE7\u627F\u540D\u724C\u662F\u6DF1\u5E95\u63D0\u793A\u6837\u5F0F\uFF08\u5BBF\u4E3B tooltip\uFF09\uFF1A\u4EBA\u6570\u8981\u8DDF\u7740\u540D\u724C\u7684\u5B57\u8272\u8D70\uFF0C\u4E0D\u7136\u6DF1\u5E95\u914D\u6DF1\u7070\u5B57\uFF0C\u770B\u4E0D\u6E05\uFF08Athena \u8D70\u67E5 W54\uFF09 */
+.pt-ztag.inherited .pt-zc{border-left-color:color-mix(in srgb,currentColor 30%,transparent);color:inherit}
 
 /* ===== \u6279\u6CE8\uFF1A\u9489\u5728\u56FE\u4E0A\u7684\u5C0F\u7EB8\u6761 ===== */
 .pt-note{position:absolute;width:216px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l3);border-left-width:3px;border-radius:10px;padding:8px 10px;box-shadow:var(--dsw-shadow-1);font-size:12.5px;line-height:1.45;color:var(--dsw-alias-label-primary);z-index:4}
@@ -10813,8 +11010,14 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-pop label{display:block;font-size:12.5px;color:var(--dsw-alias-label-secondary);margin:10px 0 5px}
 .pt-pop input{width:100%;height:34px;border:1px solid var(--dsw-alias-border-l4);border-radius:8px;padding:0 10px;font-size:13.5px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-family:inherit}
 .pt-pop input:focus{outline:none;border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent)}
+/* \u8BF7\u8D70\u4E4B\u524D\u8BF4\u540E\u679C\u7684\u5C0F\u7A97\uFF1A\u4E00\u6761\u4E00\u6761\u5217\u51FA\u6765 */
+.pt-pop .cons{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px;font-size:13px;line-height:1.5}
+.pt-pop .cons li{position:relative;padding-left:14px}
+.pt-pop .cons li::before{content:"";position:absolute;left:2px;top:8px;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-warn-primary)}
+.pt-chip.on,.pt-chip.on:hover{background:var(--dsw-alias-state-business-tertiary);border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}
 
-.pt-toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;height:38px;padding:0 6px 0 14px;background:var(--dsw-alias-toast-bg);color:var(--dsw-alias-toast-label);border-radius:10px;font-size:13px;box-shadow:var(--dsw-shadow-2);white-space:nowrap;z-index:40;animation:pt-born .2s ease-out}
+/* \u63D0\u793A\u6761\u4E00\u6761\u6761\u7AD6\u7740\u6392\uFF08\u5916\u9762\u90A3\u4E2A\u5BB9\u5668\u662F\u7AD6\u5411\u7684\u5F39\u6027\u76D2\uFF09\u3002\u4E4B\u524D\u5199\u6210\u4E86\u7EDD\u5BF9\u5B9A\u4F4D\uFF0C\u4E24\u6761\u540C\u65F6\u51FA\u73B0\u4F1A\u53E0\u5728\u4E00\u8D77 */
+.pt-toast{position:relative;display:flex;align-items:center;gap:12px;height:38px;padding:0 6px 0 14px;background:var(--dsw-alias-toast-bg);color:var(--dsw-alias-toast-label);border-radius:10px;font-size:13px;box-shadow:var(--dsw-shadow-2);white-space:nowrap;z-index:40;animation:pt-born .2s ease-out}
 .pt-toast b{color:var(--dsw-alias-toast-action);font-weight:600;padding:4px 8px;border-radius:6px;cursor:pointer}
 .pt-toast b.mut{color:inherit;opacity:.7}
 .pt-toasts{position:absolute;inset:0;pointer-events:none;z-index:40}

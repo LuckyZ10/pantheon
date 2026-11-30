@@ -19,6 +19,11 @@ export type CardData = {
   annotations: number
 }
 export type CardNode = Node<CardData, 'card'>
+/**
+ * 走了的队员：卡片没了，但连到它的线要留在原地断着（原型 g3：“线断在原地，标着 X 不在了”）。
+ * 线要有地方挂，所以给他留一个看不见的占位——只为了让线画得到，不显示、点不到。
+ */
+export type GhostNode = Node<Record<string, never>, 'ghost'>
 
 /**
  * 色相槽位 → 一个 CSS 变量名 --pt-hue-N（N = 0..4）。
@@ -30,9 +35,9 @@ export const accentVar = (a: number): string => `--pt-hue-${((a % 5) + 5) % 5}`
 export const CARD_W = 212
 export const CARD_H = 94
 
-export function projectNodes(view: SheetView, selectedId: string | null): CardNode[] {
+export function projectNodes(view: SheetView, selectedId: string | null): (CardNode | GhostNode)[] {
   const accentOf = new Map(view.inherited.concat(view.own, view.captain).map((d) => [d.id, d.accent] as const))
-  return view.nodes
+  const cards: CardNode[] = view.nodes
     .filter((n) => !n.departed)
     .map((n) => ({
       id: n.id,
@@ -49,6 +54,21 @@ export function projectNodes(view: SheetView, selectedId: string | null): CardNo
       width: n.layout.w ?? CARD_W,
       height: n.layout.h ?? CARD_H,
     }))
+  const ghosts: GhostNode[] = view.nodes
+    .filter((n) => n.departed)
+    .map((n) => ({
+      id: n.id,
+      type: 'ghost' as const,
+      position: { x: n.layout.x, y: n.layout.y },
+      data: {},
+      draggable: false,
+      selectable: false,
+      focusable: false,
+      width: n.layout.w ?? CARD_W,
+      height: n.layout.h ?? CARD_H,
+      style: { width: n.layout.w ?? CARD_W, height: n.layout.h ?? CARD_H, opacity: 0, pointerEvents: 'none' },
+    }))
+  return [...cards, ...ghosts]
 }
 
 export function projectEdges(view: SheetView): Edge[] {

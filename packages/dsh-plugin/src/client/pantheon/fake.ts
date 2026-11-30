@@ -37,22 +37,23 @@ const uid = (p: string) => `${p}-${Date.now().toString(36)}-${(seq++).toString(3
 const PAGE = 50
 
 // ---------- 七位神 ----------
-// 名字照 AGENTS.md；职责写成日常话、要短（卡片只有一行半的地方）。
+// 名字照 AGENTS.md；职责写成日常话、要短（卡片只有两行的地方；用词表：一句话不超过 20 个字）。
 // AGENTS.md 里“协商式运行时内核”“超图模型”是给神看的内部词，不给用户看（用词表第八节）。
 // 色相槽位后台分配：队长用 0（蓝），其余轮流。
 type Seed = { id: string; name: string; duty: string; x: number; y: number; accent: 0 | 1 | 2 | 3 | 4 }
 const GODS: Seed[] = [
   { id: 'prometheus', name: 'Prometheus', duty: '产品：让不懂代码的人也能造软件', x: 150, y: 268, accent: 2 },
   { id: 'daedalus', name: 'Daedalus', duty: '架构：设计队伍怎么搭、谁跟谁怎么说话', x: 420, y: 268, accent: 1 },
-  { id: 'iris', name: 'Iris', duty: '前端：画布和一切看得见的交互', x: 690, y: 268, accent: 3 },
+  { id: 'iris', name: 'Iris', duty: '前端：把东西画出来，让你看得懂', x: 690, y: 268, accent: 3 },
   { id: 'atlas', name: 'Atlas', duty: '后端：让队伍真的转起来、东西存得住', x: 150, y: 420, accent: 4 },
   { id: 'athena', name: 'Athena', duty: '设计：把计算机的复杂藏进人的直觉', x: 420, y: 420, accent: 1 },
   { id: 'hestia', name: 'Hestia', duty: '开源管家：守着万神殿的家', x: 690, y: 420, accent: 2 },
 ]
 
+// 母体的三个圈，名字是用户在 A10 亲自定的（“大模型管理”“画布”“工具箱”），照原样用，不做机械替换
 const INHERITED: { id: string; name: string; gives: string; accent: 0 | 1 | 2 | 3 | 4; frame: { x: number; y: number; w: number; h: number } }[] = [
   { id: 'pantheon-canvas', name: '画布', gives: '在图上看得见、点得开、改得回', accent: 1, frame: { x: 36, y: 170, w: 940, h: 400 } },
-  { id: 'pantheon-llm', name: '大模型管理', gives: '用哪档 AI、最多商量几轮、花了多少记着账', accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
+  { id: 'pantheon-llm', name: '大模型管理', gives: '管用哪个 AI、最多商量几轮、花了多少钱', accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
   { id: 'pantheon-toolbox', name: '工具箱', gives: '会用的工具：读文件、写文件、上网查', accent: 2, frame: { x: 84, y: 218, w: 844, h: 304 } },
 ]
 
@@ -86,9 +87,9 @@ type SheetState = {
 function badgeFor(id: string): NodeView['badge'] {
   const m: Record<string, [NodeView['badge']['state'], string, string]> = {
     prometheus: ['idle', '空闲', '等着接活'],
-    daedalus: ['working', '正在工作', '正在把契约里“商量怎么取话”那段再想清楚一点'],
+    daedalus: ['working', '正在工作', '正在想：两位队员怎么商量，话才说得清'],
     iris: ['idle', '空闲', '等着接活'],
-    atlas: ['working', '正在工作', '正在造内核的储物柜'],
+    atlas: ['working', '正在工作', '正在搭存东西的地方'],
     athena: ['idle', '空闲', '等着接活'],
     hestia: ['idle', '空闲', '等着接活'],
   }
@@ -141,7 +142,7 @@ function buildPantheon(): SheetState {
   const captain: DomainView = {
     id: 'pantheon-captain',
     name: '万神殿',
-    gives: '带队伍的规矩：分派、守上限、仲裁、带回决策',
+    gives: '派活、守上限、把该你定的事带回来',
     accent: 0,
     origin: 'derived',
     fromName: '领袖',
@@ -208,16 +209,19 @@ function buildPantheon(): SheetState {
 
 // ---------- 投影：存储 → SheetView ----------
 function statusLineOf(s: SheetState): string {
-  const working = s.nodes.filter((n) => n.badge.state === 'working').length
-  const negotiating = s.nodes.filter((n) => n.badge.state === 'negotiating').length
-  const needs = s.nodes.filter((n) => n.badge.state === 'needs-you').length
-  const idle = s.nodes.filter((n) => n.badge.state === 'idle').length
+  // 走了的人不计数。谁在干什么要如实概括：在改、断开着都写（设计语言“三层信任规矩”第 1 条）
+  const live = s.nodes.filter((n) => !n.departed)
+  const count = (state: NodeView['badge']['state']) => live.filter((n) => n.badge.state === state).length
+  const needs = count('needs-you'), negotiating = count('negotiating'), working = count('working'), fixing = count('fixing'), idle = count('idle')
+  const cut = s.edges.filter((e) => e.state === 'disconnected').length
   const inherited = s.domains.filter((d) => d.origin === 'inherited').length
   const parts: string[] = []
   if (needs) parts.push(`需要你定 ${needs} 件事`)
   if (negotiating) parts.push(`正在商量 ${negotiating} 件事，不用你管`)
   if (working) parts.push(`${working} 位队员正在工作`)
-  if (!working && !negotiating && !needs) parts.push('一切正常')
+  if (fixing) parts.push(`${fixing} 位队员正在照批注改`)
+  if (cut) parts.push(`${cut} 根连线断开着`)
+  if (!working && !negotiating && !needs && !fixing) parts.push('一切正常')
   if (idle) parts.push(`${idle} 位队员等着接活`)
   parts.push(`继承 ${inherited} 个圈`)
   return parts.join(' · ')
@@ -265,13 +269,13 @@ function summaryOf(s: SheetState): SheetSummary {
     status,
     statusLabel: label[status],
     counts: {
-      working: s.nodes.filter((n) => n.badge.state === 'working').length,
-      negotiating: s.nodes.filter((n) => n.badge.state === 'negotiating').length,
-      needsYou: s.nodes.filter((n) => n.badge.state === 'needs-you').length,
+      working: s.nodes.filter((n) => !n.departed && n.badge.state === 'working').length,
+      negotiating: s.nodes.filter((n) => !n.departed && n.badge.state === 'negotiating').length,
+      needsYou: s.nodes.filter((n) => !n.departed && n.badge.state === 'needs-you').length,
       freshLessons: 0,
       pendingPits: s.annotations.filter((a) => a.kind === 'pit' && (a.status === 'open' || a.status === 'pending')).length,
     },
-    members: s.nodes.map((n) => ({ name: n.name, duty: n.duty })),
+    members: s.nodes.filter((n) => !n.departed).map((n) => ({ name: n.name, duty: n.duty })),
     domains: s.domains.filter((d) => d.origin === 'own').length,
     inherited: s.domains.filter((d) => d.origin === 'inherited').length,
     openedAt: s.openedAt,
@@ -348,12 +352,12 @@ export function createFakePantheonClient(): PantheonClient {
   function tick() {
     const s = sheets.get('pantheon')
     if (!s) return
-    const idle = s.nodes.filter((n) => n.kind !== 'captain' && n.badge.state === 'idle')
-    const working = s.nodes.filter((n) => n.badge.state === 'working')
+    const idle = s.nodes.filter((n) => n.kind !== 'captain' && !n.departed && n.badge.state === 'idle')
+    const working = s.nodes.filter((n) => !n.departed && n.badge.state === 'working')
     if (idle.length && (working.length === 0 || Math.random() < 0.4)) {
       const n = idle[Math.floor(Math.random() * idle.length)]
       n.badge = { state: 'working', label: '正在工作', note: '正在做队长派的活' }
-      const e = s.edges.find((x) => x.to === n.id)
+      const e = s.edges.find((x) => x.to === n.id && x.state === 'connected')
       if (e) { e.flow = 'flowing'; e.flowingThing = '一张任务单' }
       s.log.push({ at: now(), text: `${n.name} 开始干活`, kind: 'busy' })
       commit(s, `${n.name} 开始干活`, () => {}, () => {}, false)
@@ -363,9 +367,9 @@ export function createFakePantheonClient(): PantheonClient {
     } else if (working.length) {
       const n = working[Math.floor(Math.random() * working.length)]
       n.badge = { state: 'idle', label: '空闲', note: '等着接活' }
-      const e = s.edges.find((x) => x.to === n.id)
+      const e = s.edges.find((x) => x.to === n.id && x.state === 'connected')
       if (e) { e.flow = 'none'; e.flowingThing = undefined }
-      s.log.push({ at: now(), text: `${n.name} 做好了手里的话，等着接活`, kind: 'ok' })
+      s.log.push({ at: now(), text: `${n.name} 做好了手里的活，等着接活`, kind: 'ok' })
       commit(s, `${n.name} 做好了`, () => {}, () => {}, false)
       pushSheet(s)
       pushStatus(s)
@@ -395,7 +399,7 @@ export function createFakePantheonClient(): PantheonClient {
       const start = Math.max(0, end - PAGE)
       return {
         title: n?.name ?? '圈',
-        subtitle: n ? (n.kind === 'captain' ? '这个项目的总管，帮你张罗全队' : n.duty) : '',
+        subtitle: n ? (n.kind === 'captain' ? '这个项目的队长，替你张罗全队' : n.duty) : '',
         status: n ? { state: n.badge.state, note: n.badge.note } : undefined,
         messages: c.messages.slice(start, end),
         more: start > 0,
@@ -426,9 +430,23 @@ export function createFakePantheonClient(): PantheonClient {
       }
       return mother
     },
-    async previewDepart(_sheetId, nodeId) {
-      const s = sheets.get('pantheon')!
-      return { pendingTasks: 0, edgesAffected: s.edges.filter((e) => e.from === nodeId || e.to === nodeId).length, keepDays: 30, handOverOptions: [] }
+    /**
+     * 请走之前先把后果说清楚（设计语言“底色”第 4 条；原型 g2）：手里几件活、几根线会断、保留几天、可以交给谁。
+     * 数字都是照这张图纸此刻的样子数的，不编。
+     */
+    async previewDepart(sheetId, nodeId) {
+      const s = sheets.get(sheetId) ?? sheets.get('pantheon')!
+      const n = s.nodes.find((x) => x.id === nodeId)
+      const busy = !!n && (n.badge.state === 'working' || n.badge.state === 'fixing' || n.badge.state === 'negotiating')
+      return {
+        pendingTasks: (busy ? 1 : 0) + (n?.hoarding ?? 0),
+        edgesAffected: s.edges.filter((e) => (e.from === nodeId || e.to === nodeId) && e.state === 'connected').length,
+        keepDays: 30,
+        handOverOptions: s.nodes
+          .filter((x) => x.id !== nodeId && !x.departed)
+          .sort((x, y) => (x.kind === 'captain' ? 0 : 1) - (y.kind === 'captain' ? 0 : 1))
+          .map((x) => ({ id: x.id, name: x.kind === 'captain' ? `${x.name}（队长）` : x.name })),
+      }
     },
     async previewChange(_sheetId, changeId) {
       const s = sheets.get('pantheon')!
@@ -504,7 +522,9 @@ export function createFakePantheonClient(): PantheonClient {
 
         case 'annotation.create': {
           const a = cmd.payload.anchor
-          const target = a.kind === 'node' ? { kind: 'node' as const, id: a.id! } : { kind: 'captain' as const }
+          // 贴在连线上的批注：两头的人都看得到，由收东西的那位动手改（原型 f5：“两头的人都会看到、一起改”）
+          const edge = a.kind === 'edge' ? s.edges.find((x) => x.id === a.id) : undefined
+          const target: ConversationTarget = a.kind === 'node' ? { kind: 'node', id: a.id! } : edge ? { kind: 'node', id: edge.to } : { kind: 'captain' }
           const n = targetNode(s, target)
           const ann: AnnotationView = {
             id: uid('a'),
@@ -649,6 +669,39 @@ export function createFakePantheonClient(): PantheonClient {
           pushSheet(s)
           pushStatus(s)
           return { ok: true, changeId: h.id, note }
+        }
+
+        case 'node.depart': {
+          // 请走一位：卡片没了，线断在原地、标着“X 不在了 · 换个人接”；没做完的活可以交给别人（原型 g2、g3）
+          const n = s.nodes.find((x) => x.id === cmd.payload.nodeId)
+          if (!n || n.departed) return fail('unknown', '找不到这位队员了', '回到总目录再点一次')
+          if (!n.can.depart) return fail('locked', `「${n.name}」不能请走`, '它是队长')
+          const taker = cmd.payload.handOverTo ? s.nodes.find((x) => x.id === cmd.payload.handOverTo && !x.departed) : undefined
+          if (cmd.payload.handOverTo && !taker) return fail('unknown', '找不到接活的那位', '换一个人')
+          const live = s.edges.filter((e) => (e.from === n.id || e.to === n.id) && e.state === 'connected')
+          const before = live.map((e) => ({ e, state: e.state, flow: e.flow, thing: e.flowingThing, hoarded: e.hoarded, can: { ...e.can } }))
+          const prevBadge = n.badge, takerPrev = taker?.badge, hadWork = prevBadge.state !== 'idle'
+          const depart = () => {
+            n.departed = true
+            n.badge = { state: 'idle', label: '不在了', note: '已经离开队伍' }
+            for (const b of before) {
+              b.e.state = 'cut'; b.e.flow = 'none'; b.e.flowingThing = undefined; b.e.hoarded = undefined; b.e.departedName = n.name
+              b.e.can = { ...b.e.can, disconnect: false, reconnect: false, annotate: false }
+            }
+            if (taker && hadWork) taker.badge = { state: 'working', label: '正在工作', note: `正在做「${n.name}」留下的活` }
+          }
+          const restore = () => {
+            n.departed = false; n.badge = prevBadge
+            for (const b of before) Object.assign(b.e, { state: b.state, flow: b.flow, flowingThing: b.thing, hoarded: b.hoarded, departedName: undefined, can: b.can })
+            if (taker && takerPrev) taker.badge = takerPrev
+          }
+          depart()
+          const changeId = commit(s, `请走了「${n.name}」`, restore, depart)
+          const note = taker && hadWork ? `请走了「${n.name}」· 活交给了「${taker.name}」` : `请走了「${n.name}」`
+          pushSheet(s, [{ id: changeId, note: `请走了「${n.name}」`, undoable: true }])
+          toast(s, note, changeId)
+          pushStatus(s)
+          return { ok: true, changeId, note }
         }
 
         case 'sheet.open': {

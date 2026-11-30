@@ -34,9 +34,13 @@ export type SheetStore = {
   toasts: Toast[]
   /** 正在跟谁说话；null = 面板关着 */
   talking: ConversationTarget | null
+  /** 打开面板时停在哪一页：说话 / 给它的要求 */
+  talkingTab: 'talk' | 'req'
+  /** 每打开一次面板就 +1。面板靠它知道“又被叫了一次”——对同一个人连点两次，也要响应 */
+  talkingSeq: number
   openToc: () => void
   openSheet: (id: SheetId) => void
-  talkTo: (t: ConversationTarget | null) => void
+  talkTo: (t: ConversationTarget | null, tab?: 'talk' | 'req') => void
   send: (cmd: Command) => Promise<CommandReceipt>
   undo: (changeId?: string) => Promise<void>
   dismissToast: (id: string) => void
@@ -47,8 +51,16 @@ export function useSheetStore(client: PantheonClient): SheetStore {
   const [current, setCurrent] = useState<SheetView | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [talking, setTalking] = useState<ConversationTarget | null>(null)
+  const [talkingTab, setTalkingTab] = useState<'talk' | 'req'>('talk')
+  const [talkingSeq, setTalkingSeq] = useState(0)
   const currentId = useRef<SheetId | null>(null)
   const seq = useRef(0)
+
+  const talkTo = useCallback((t: ConversationTarget | null, tab: 'talk' | 'req' = 'talk') => {
+    setTalking(t)
+    setTalkingTab(tab)
+    setTalkingSeq((n) => n + 1)
+  }, [])
 
   const addToast = useCallback((text: string, changeId?: string, undoable = !!changeId) => {
     const id = `t${seq.current++}`
@@ -129,8 +141,8 @@ export function useSheetStore(client: PantheonClient): SheetStore {
   const dismissToast = useCallback((id: string) => setToasts((t) => t.filter((x) => x.id !== id)), [])
 
   return useMemo(
-    () => ({ client, sheets, current, toasts, talking, openToc, openSheet, talkTo: setTalking, send, undo, dismissToast }),
-    [client, sheets, current, toasts, talking, openToc, openSheet, send, undo, dismissToast],
+    () => ({ client, sheets, current, toasts, talking, talkingTab, talkingSeq, openToc, openSheet, talkTo, send, undo, dismissToast }),
+    [client, sheets, current, toasts, talking, talkingTab, talkingSeq, openToc, openSheet, talkTo, send, undo, dismissToast],
   )
 }
 

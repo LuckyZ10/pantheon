@@ -40,7 +40,7 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
 
   const [conv, setConv] = useState<Conversation | null>(null)
   const [status, setStatus] = useState<Status | null>(null)
-  const [tab, setTab] = useState<'talk' | 'req'>('talk')
+  const [tab, setTab] = useState<'talk' | 'req'>(store.talkingTab)
   const [echoes, setEchoes] = useState<Message[]>([])
   const [text, setText] = useState('')
   const [error, setError] = useState('')
@@ -53,7 +53,7 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
 
   // 换了说话对象：重拉
   useEffect(() => {
-    setConv(null); setStatus(null); setTab('talk'); setEchoes([]); setText(''); setError('')
+    setConv(null); setStatus(null); setEchoes([]); setText(''); setError('')
     if (!sheetId) return
     let live = true
     store.client.getConversation(sheetId, target)
@@ -61,6 +61,9 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
       .catch(() => { if (live) setError('这段对话暂时读不出来，过一会儿再点一次') })
     return () => { live = false }
   }, [token])
+
+  // 打开在哪一页，听外面的（“⋯ → 给它的要求”直接开到那一页）。同一个人再点一次也要响应，所以看 talkingSeq
+  useEffect(() => { setTab(store.talkingTab) }, [token, store.talkingSeq])
 
   // 推送：只收给同一个人的；按编号合并；回显只在同编号进了快照时才去掉
   useEffect(() => {
@@ -139,7 +142,7 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
         setError(r.error.whatYouCanDo ? `${r.error.message} · ${r.error.whatYouCanDo}` : r.error.message)
       }
     } catch {
-      if (alive()) setError('这句话没发出去，输入还在，可以再发一次')
+      if (alive()) setError('这句话没发出去，你写的话还在，可以再发一次')
     } finally {
       if (tokenRef.current === myToken) setSending(false)
     }

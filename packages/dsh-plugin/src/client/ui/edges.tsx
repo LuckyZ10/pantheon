@@ -27,6 +27,12 @@ export function FlowEdge(props: EdgeProps) {
   const chip = pointAt(path, 0.75)
   const chipX = chip?.x ?? labelX
   const chipY = chip?.y ?? labelY
+  const chipBody = (
+    <>
+      {e.state !== 'cut' && <svg viewBox="0 0 16 16"><path d="M2 8h3M11 8h3" /><path d="M5 5l-3 3 3 3M11 5l3 3-3 3" /></svg>}
+      {e.state === 'cut' ? `${e.departedName ?? '它'} 不在了 · 换个人接` : '先断开了 · 点这里接回'}{e.hoarded ? ` · 攒着 ${e.hoarded} 件` : ''}
+    </>
+  )
   return (
     <g className={`pt-edge ${cls}${props.selected ? ' sel' : ''}`}>
       <defs>
@@ -54,17 +60,27 @@ export function FlowEdge(props: EdgeProps) {
       {(cut || e.hoarded) && (
         <EdgeLabelRenderer>
           {cut ? (
-            <button
-              type="button"
-              className="pt-cutchip"
-              style={{ position: 'absolute', transform: `translate(-50%,-50%) translate(${chipX}px,${chipY}px)`, zIndex: 10 }}
-              onPointerDown={(ev) => ev.stopPropagation()}
-              onClick={(ev) => { ev.stopPropagation(); if (store && e.can.reconnect) void store.send({ type: 'edge.reconnect', payload: { edgeId: e.id } }) }}
-              title={e.label}
-            >
-              <svg viewBox="0 0 16 16"><path d="M2 8h3M11 8h3" /><path d="M5 5l-3 3 3 3M11 5l3 3-3 3" /></svg>
-              {e.state === 'cut' ? `${e.departedName ?? '它'} 不在了 · 换个人接` : '先断开了 · 点这里接回'}{e.hoarded ? ` · 攒着 ${e.hoarded} 件` : ''}
-            </button>
+            // 能接回来才是按钮；人已经走了的线只是说明——“换个人接”这一步还没接通，不做成能点的样子
+            e.can.reconnect ? (
+              <button
+                type="button"
+                className="pt-cutchip"
+                style={{ position: 'absolute', transform: `translate(-50%,-50%) translate(${chipX}px,${chipY}px)`, zIndex: 10 }}
+                onPointerDown={(ev) => ev.stopPropagation()}
+                onClick={(ev) => { ev.stopPropagation(); if (store && e.can.reconnect) void store.send({ type: 'edge.reconnect', payload: { edgeId: e.id } }) }}
+                title={e.label}
+              >
+                {chipBody}
+              </button>
+            ) : (
+              <span
+                className="pt-cutchip dead"
+                style={{ position: 'absolute', transform: `translate(-50%,-50%) translate(${chipX}px,${chipY}px)`, zIndex: 10 }}
+                title={`${e.label}。${e.state === 'cut' ? '它已经离开了。给这根线换个人接，这一步还没做好' : '这根线现在接不回来'}`}
+              >
+                {chipBody}
+              </span>
+            )
           ) : (
             <div className="pt-hoard" style={{ position: 'absolute', transform: `translate(-50%,0) translate(${chipX}px,${chipY + 10}px)`, pointerEvents: 'none' }}>
               攒着 {e.hoarded} 件活

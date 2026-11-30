@@ -21,23 +21,34 @@ export const Card = memo(function Card({ data, selected }: NodeProps<CardNode>) 
       style={{ ['--h' as string]: `var(${accentVar(v.accent)})` }}
       title={`${v.name}：${v.duty}`}
     >
-      <div className="lcol">
-        <div className="av">{glyph(v.name)}</div>
-        {v.domains.length > 0 && (
-          <div className="bd">
-            {(data.dots ?? []).map((d) => (
-              <i key={d.id} style={{ ['--c' as string]: `var(${accentVar(d.accent)})` }} title={`在「${d.name}」里：${d.gives}${d.inFrame ? '（他所在的框）' : ''}`} />
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="mcol">
+      {/*
+        排布（Athena 走查 W54：“让队员名、状态和一句职责都能读懂”）：
+        第一行 名字 + 角标，横跨整个卡片宽度；下面 头像 + 两行职责。
+        为什么名字不放在头像右边（设计语言原来写的是“右边名字 + 一句话职责”）：
+        头像右边只有 132 像素，“Daedalus”（72）加“正在工作”角标（60）放不下一行，名字会被截成“Daed…”。
+        这是对设计语言的一处改动，已经报给 Athena 定夺；她要保留原排布就得把卡片加宽到 236。
+      */}
+      <div className="top">
         <div className="nm">{v.name}</div>
-        <div className="jb">{v.duty}</div>
+        <div className={`pt-pill ${st}`} title={v.badge.note}>
+          <i />
+          {v.badge.label}
+        </div>
       </div>
-      <div className={`pt-pill ${st}`} title={v.badge.note}>
-        <i />
-        {v.badge.label}
+      <div className="body">
+        <div className="lcol">
+          <div className="av">{glyph(v.name)}</div>
+          {v.domains.length > 0 && (
+            <div className="bd">
+              {(data.dots ?? []).map((d) => (
+                <i key={d.id} style={{ ['--c' as string]: `var(${accentVar(d.accent)})` }} title={`在「${d.name}」里：${d.gives}${d.inFrame ? '（它所在的框）' : ''}`} />
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="mcol">
+          <div className="jb">{v.duty}</div>
+        </div>
       </div>
       {v.hoarding ? <div className="hoard">攒着 {v.hoarding} 件活{v.hoardSummary ? `：${v.hoardSummary}` : ''}，接回再交</div> : null}
       {/* 连线的两头。第一版不让用户拖线（nodesConnectable=false），但边要挂在 handle 上才画得出来。
@@ -48,6 +59,19 @@ export const Card = memo(function Card({ data, selected }: NodeProps<CardNode>) 
   )
 })
 
+/**
+ * 走了的队员的占位（见 ui/project.ts 的 GhostNode）：只给断着的线挂两头，自己看不见、点不到。
+ * 两头的 handle 要和卡片一模一样，线才画在原来的位置上。
+ */
+export const Ghost = memo(function Ghost() {
+  return (
+    <>
+      <Handle type="source" position={Position.Bottom} className="pt-handle pt-handle-out" isConnectable={false} />
+      <Handle type="target" position={Position.Top} className="pt-handle pt-handle-in" isConnectable={false} />
+    </>
+  )
+})
+
 /** 选中卡片时上方浮出的小工具条（原型 f1：跟它说话 / 写批注 / ⋯） */
 export function CardTools({ v, onTalk, onAnnotate, onMore }: {
   v: Pick<NodeView, 'name' | 'can'>
@@ -55,35 +79,67 @@ export function CardTools({ v, onTalk, onAnnotate, onMore }: {
   onAnnotate: () => void
   onMore: (e: React.MouseEvent) => void
 }) {
+  // ⋯ 里只放“给它的要求 / 请它离开”。两样都不能做就不出 ⋯——不做点了没反应的按钮
+  const more = v.can.requirements || v.can.depart
   return (
     <div className="pt-ctools" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
       {v.can.talk && <button type="button" onClick={onTalk}>跟它说话</button>}
       {v.can.annotate && <button type="button" onClick={onAnnotate}>写批注</button>}
-      <button type="button" onClick={onMore} aria-label="更多">⋯</button>
+      {more && <button type="button" onClick={onMore} aria-label="更多">⋯</button>}
     </div>
   )
 }
 
-/** 圈：画在图纸上的矩形，带左上角名牌。三种样子：继承（实线带锁）/ 队长的框（实线）/ 自己的（虚线淡彩） */
-export function Zone({ d, r, memberCount, onClick }: {
+type Rect = { x: number; y: number; w: number; h: number }
+type Owner = { name: string; kind: NodeView['kind'] }
+
+/** 圈的三种样子：继承（实线带锁）/ 有圈主的框（实线）/ 自己画的（虚线淡彩） */
+const zoneClass = (d: DomainView, owner: Owner | null) => (d.origin === 'inherited' ? 'inherited' : owner ? 'captain' : 'own')
+
+/**
+ * 圈的框：画在图纸上的矩形。画在卡片和连线下面（SheetPage 里放在最底下那层）。
+ */
+export function Zone({ d, r, owner }: { d: DomainView; r: Rect; owner: Owner | null }) {
+  return <div className={`pt-zone ${zoneClass(d, owner)}`} style={{ left: r.x, top: r.y, width: r.w, height: r.h, ['--h' as string]: `var(${accentVar(d.accent)})` }} />
+}
+
+/**
+ * 圈的名牌。单独一层，画在连线上面：连线上有一条 18 像素宽的“感应带”（为了好点），
+ * 名牌要是画在它下面，压着的那一段就点不到——点名牌 = 点到了线（Athena 走查 W54 说“点了没动作”，根子在这）。
+ * 名牌都在框的顶边上，不压卡片，所以放在卡片上面也无妨。
+ *
+ * 名牌写谁（Athena 走查 W54：队长的框要认得出是谁的）：
+ *   - 有圈主的框：写“队长 · Hermes”或“圈主 · X”——人一眼知道这个框是谁的；圈名和它给的本事放在悬停提示里
+ *   - 没圈主的（继承来的、自己画的）：写圈名，继承的带“继承 ·”和锁
+ * 名牌能不能点：能跟圈主说话才是按钮，点了打开和圈主的对话（原型 c5）；不是按钮就不做成按钮的样子。
+ */
+export function ZoneTag({ d, r, memberCount, owner, sheetName, onTalk }: {
   d: DomainView
-  r: { x: number; y: number; w: number; h: number }
+  r: Rect
   memberCount: number
-  onClick: () => void
+  /** 圈主；没有就 null */
+  owner: Owner | null
+  sheetName: string
+  /** 传了 = 点名牌跟圈主说话；不传 = 名牌不是入口 */
+  onTalk?: () => void
 }) {
-  const cls = d.origin === 'inherited' ? 'inherited' : d.ownerId ? 'captain' : 'own'
-  const hue = `var(${accentVar(d.accent)})`
+  const tip = d.origin === 'inherited'
+    ? `继承 · ${d.name} · 来自「${d.fromName ?? '母体'}」：${d.gives}。只能调，不能拆`
+    : `${d.name}：${d.gives}${d.fromName ? `（从「${d.fromName}」长出来）` : ''}`
   return (
-    <div className={`pt-zone ${cls}`} style={{ left: r.x, top: r.y, width: r.w, height: r.h, ['--h' as string]: hue }}>
-      <button type="button" className="pt-tag" onClick={(e) => { e.stopPropagation(); onClick() }} title={d.gives}>
-        {d.origin === 'inherited' && (
-          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" /><path d="M5 7V5a3 3 0 0 1 6 0v2" /></svg>
-        )}
-        {d.origin !== 'inherited' && <i />}
-        {d.origin === 'inherited' ? '继承 · ' : ''}{d.name}
-        {d.origin === 'derived' && d.fromName ? <small>从「{d.fromName}」长出来</small> : null}
-        <span className="pt-zc">{memberCount} 位队员</span>
-      </button>
+    <div className={`pt-ztag ${zoneClass(d, owner)}`} style={{ left: r.x, top: r.y, width: r.w, height: 0, ['--h' as string]: `var(${accentVar(d.accent)})` }}>
+      {onTalk
+        ? <button type="button" className="pt-tag" title={tip} onClick={(e) => { e.stopPropagation(); onTalk() }}>
+          <i />{owner!.kind === 'captain' ? '队长' : '圈主'} · {owner!.name}{d.name !== sheetName ? <small>「{d.name}」</small> : null}
+          <span className="pt-zc">带着 {memberCount} 位队员</span>
+        </button>
+        : <div className="pt-tag" title={tip}>
+          {d.origin === 'inherited' && (
+            <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" /><path d="M5 7V5a3 3 0 0 1 6 0v2" /></svg>
+          )}
+          {d.origin === 'inherited' ? '继承 · ' : ''}{d.name}
+          <span className="pt-zc">{memberCount} 位队员</span>
+        </div>}
     </div>
   )
 }
