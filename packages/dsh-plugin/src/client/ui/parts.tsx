@@ -142,7 +142,7 @@ export function AnnotatePop({ store, node, onSubmit, onClose }: {
       <div className="sub">贴在「{node.name}」上，它马上会看到</div>
       <textarea autoFocus placeholder="比如：第 3 页字太多，留白多一点。" value={text} onChange={(e) => setText(e.target.value)} />
       <div className="pt-chips">{phrases.map((p) => <button type="button" className="pt-chip" key={p} onClick={() => setText(p)}>{p}</button>)}</div>
-      <div className="row"><span className="mut">贴上去它就开始改</span><button type="button" className="pt-btn" disabled={!text.trim()} onClick={() => onSubmit(text.trim())}>贴上去</button></div>
+      <div className="row"><span className="mut">贴上去，它会看到</span><button type="button" className="pt-btn" disabled={!text.trim()} onClick={() => onSubmit(text.trim())}>贴上去</button></div>
       <button type="button" className="pt-btn ghost" style={{ position: 'absolute', right: 10, top: 10, height: 24, padding: '0 6px' }} onClick={onClose}>✕</button>
     </div>
   )

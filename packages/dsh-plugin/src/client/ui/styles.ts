@@ -291,6 +291,14 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-picon svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
 @media (prefers-reduced-motion:reduce){.pt-page *,.pt-toc *,.pt-status *{animation:none!important;transition:none!important}}
+
+/* 对话面板：更早的话 / 出错提示 */
+.pt-older{align-self:center;height:26px;padding:0 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l4);background:transparent;color:var(--dsw-alias-link);font-size:12.5px;font-weight:600;cursor:pointer;font-family:inherit;flex:none}
+.pt-older:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.pt-older:disabled{opacity:.5;cursor:default}
+.pt-perr{display:flex;align-items:flex-start;gap:8px;margin:0 0 8px;padding:8px 10px;border-radius:10px;background:var(--dsw-alias-interactive-bg-hover-danger);color:var(--dsw-alias-state-error-primary);font-size:12.5px;line-height:1.45}
+.pt-perr button{margin-left:auto;border:0;background:transparent;padding:0;font:inherit;font-weight:600;color:inherit;cursor:pointer;flex:none}
+
 `
 
 let styleEl: HTMLStyleElement | null = null

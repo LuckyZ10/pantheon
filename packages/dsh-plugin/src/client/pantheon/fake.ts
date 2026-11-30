@@ -33,16 +33,20 @@ import type {
 const now = () => new Date().toISOString()
 let seq = 0
 const uid = (p: string) => `${p}-${Date.now().toString(36)}-${(seq++).toString(36)}`
+/** 对话每页最多 50 条（契约 §12.2） */
+const PAGE = 50
 
 // ---------- 七位神 ----------
-// 名字、一句话职责照 AGENTS.md。色相槽位后台分配：队长用 0（蓝），其余轮流。
+// 名字照 AGENTS.md；职责写成日常话、要短（卡片只有一行半的地方）。
+// AGENTS.md 里“协商式运行时内核”“超图模型”是给神看的内部词，不给用户看（用词表第八节）。
+// 色相槽位后台分配：队长用 0（蓝），其余轮流。
 type Seed = { id: string; name: string; duty: string; x: number; y: number; accent: 0 | 1 | 2 | 3 | 4 }
 const GODS: Seed[] = [
-  { id: 'prometheus', name: 'Prometheus', duty: '产品经理：让不懂代码的人也能造软件', x: 150, y: 268, accent: 2 },
-  { id: 'daedalus', name: 'Daedalus', duty: '架构师：设计协商式运行时内核与所有契约', x: 420, y: 268, accent: 1 },
-  { id: 'iris', name: 'Iris', duty: '前端开发：画布与一切看得见的交互', x: 690, y: 268, accent: 3 },
-  { id: 'atlas', name: 'Atlas', duty: '后端开发：超图模型、协商运行时、托管基座', x: 150, y: 420, accent: 4 },
-  { id: 'athena', name: 'Athena', duty: 'UI 设计：把计算机的复杂藏进人的直觉', x: 420, y: 420, accent: 1 },
+  { id: 'prometheus', name: 'Prometheus', duty: '产品：让不懂代码的人也能造软件', x: 150, y: 268, accent: 2 },
+  { id: 'daedalus', name: 'Daedalus', duty: '架构：设计队伍怎么搭、谁跟谁怎么说话', x: 420, y: 268, accent: 1 },
+  { id: 'iris', name: 'Iris', duty: '前端：画布和一切看得见的交互', x: 690, y: 268, accent: 3 },
+  { id: 'atlas', name: 'Atlas', duty: '后端：让队伍真的转起来、东西存得住', x: 150, y: 420, accent: 4 },
+  { id: 'athena', name: 'Athena', duty: '设计：把计算机的复杂藏进人的直觉', x: 420, y: 420, accent: 1 },
   { id: 'hestia', name: 'Hestia', duty: '开源管家：守着万神殿的家', x: 690, y: 420, accent: 2 },
 ]
 
@@ -58,7 +62,7 @@ const SETTING_LLM = [
 ]
 
 // ---------- 一张图纸的真相（存储模型的极简版，只为了能投影） ----------
-type UndoEntry = { id: string; note: string; undoable: boolean; restore: () => void }
+type UndoEntry = { id: string; note: string; undoable: boolean; undo: () => void; redo: () => void }
 type SheetState = {
   id: string
   name: string
@@ -109,7 +113,7 @@ function buildPantheon(): SheetState {
     id: 'hermes',
     kind: 'captain',
     name: 'Hermes',
-    duty: '领袖：翻译意图、分派任务、仲裁磨合、把决策带回给用户',
+    duty: '队长：替你张罗全队，把该你定的事带回来',
     accent: 0,
     badge: { state: 'idle', label: '空闲', note: '等着接活' },
     domains: [],
@@ -184,11 +188,20 @@ function buildPantheon(): SheetState {
     negotiations: [],
     undoStack: [],
     redoStack: [],
-    conversations: new Map(),
+    // Daedalus 的对话预放 60 条：两页多一点，让“看更早的话”和分页合并能被验证到（契约 §12.2）
+    conversations: new Map([['daedalus', {
+      messages: Array.from({ length: 60 }, (_, i) => ({
+        id: `seed-m${i}`,
+        by: i % 2 ? 'node' : 'user',
+        text: i % 2 ? `第 ${i + 1} 句：好的，我想一下再回你。` : `第 ${i + 1} 句：帮我看看这一段。`,
+        at: new Date(Date.now() - (60 - i) * 60_000).toISOString(),
+      })) as Message[],
+      requirements: [],
+    }]]),
     log: [
       { at: now(), text: '七位神都搬进来了', kind: 'ok' },
-      { at: now(), text: 'Daedalus 开始想“商量怎么取话”', kind: 'busy' },
-      { at: now(), text: 'Atlas 开始造储物柜', kind: 'busy' },
+      { at: now(), text: 'Daedalus 开始想“两位队员怎么商量才说得清”', kind: 'busy' },
+      { at: now(), text: 'Atlas 开始搭存东西的地方', kind: 'busy' },
     ],
   }
 }
@@ -283,21 +296,29 @@ export function createFakePantheonClient(): PantheonClient {
   const toast = (s: SheetState, text: string, changeId?: string, undoable = !!changeId) =>
     emit({ kind: 'toast', sheetId: s.id, changeId, text, undoable })
 
-  const convKey = (t: ConversationTarget) => (t.kind === 'captain' ? 'captain' : `${t.kind}:${t.id}`)
   const convOf = (s: SheetState, t: ConversationTarget) => {
-    const k = convKey(t)
+    const k = convKey(s, t)
     if (!s.conversations.has(k)) s.conversations.set(k, { messages: [], requirements: [] })
     return s.conversations.get(k)!
   }
-  const targetNode = (s: SheetState, t: ConversationTarget) =>
-    t.kind === 'captain' ? s.nodes.find((n) => n.id === 'hermes') : t.kind === 'node' ? s.nodes.find((n) => n.id === t.id) : undefined
+  // 目标 → 真实队员。队长有 node / captain 两种入口，是同一个人（契约 §12.2）；
+  // 圈指圈主，没圈主指本图纸队长。按图纸里的真实编号找，不写死名字（§12.3）
+  const captainOf = (s: SheetState) => s.nodes.find((n) => n.kind === 'captain')
+  const ownerOf = (s: SheetState, domainId: string) => s.domains.find((d) => d.id === domainId)?.ownerId
+  const speakerOf = (s: SheetState, t: ConversationTarget) =>
+    t.kind === 'node' ? s.nodes.find((n) => n.id === t.id)
+    : t.kind === 'captain' ? captainOf(s)
+    : s.nodes.find((n) => n.id === ownerOf(s, t.id)) ?? captainOf(s)
+  const targetNode = speakerOf
+  // 会话按“人”存，不按入口存：队长的 node 入口和 captain 入口打开是同一段对话
+  const convKey = (s: SheetState, t: ConversationTarget) => speakerOf(s, t)?.id ?? (t.kind === 'captain' ? 'captain' : `${t.kind}:${t.id}`)
 
-  // 改一处 + 记一笔可撤销的
-  function commit(s: SheetState, note: string, restore: () => void, undoable = true): string {
+  // 改一处 + 记一笔可撤销的。undo 和 redo 是一对真动作：撤销要退回原样，重做要再做一遍
+  function commit(s: SheetState, note: string, undo: () => void, redo: () => void = () => {}, undoable = true): string {
     const id = uid('chg')
     s.version += 1
     s.redoStack = []
-    if (undoable) s.undoStack.push({ id, note, undoable, restore })
+    if (undoable) s.undoStack.push({ id, note, undoable, undo, redo })
     return id
   }
 
@@ -306,35 +327,49 @@ export function createFakePantheonClient(): PantheonClient {
     const m: Message = { id: uid('m'), by: 'node', text, at: now(), change }
     c.messages.push(m)
     s.log.push({ at: now(), text: `${targetNode(s, t)?.name ?? '它'}：${text}`, kind: change ? 'ok' : 'busy' })
-    emit({ kind: 'conversation', sheetId: s.id, target: t, messages: [...c.messages], requirements: c.requirements, status: targetNode(s, t)?.badge.state })
+    pushConversation(s, { kind: 'node', id: speakerOf(s, t)!.id })
+  }
+
+  /**
+   * 推一段对话：messages 是“最近最多 50 条的快照”，不是完整历史（契约 §12.2）。
+   * 规范目标是实际接话人的 { kind: 'node', id }；兼容期如果是队长，再同时推一条旧的 captain 目标——
+   * 界面要认出这是同一个人、按消息编号去重。status 是字符串，说明放 statusNote。
+   */
+  function pushConversation(s: SheetState, t: ConversationTarget) {
+    const n = speakerOf(s, t)
+    const c = convOf(s, t)
+    const snapshot = c.messages.slice(-PAGE)
+    const base = { sheetId: s.id, messages: snapshot, requirements: c.requirements, status: n?.badge.state, statusNote: n?.badge.note }
+    emit({ kind: 'conversation', target: { kind: 'node', id: n!.id }, ...base } as Push)
+    if (n?.kind === 'captain') emit({ kind: 'conversation', target: { kind: 'captain' }, ...base } as Push)
   }
 
   // 定时发事件：让图“活”起来。每 4 秒挑一位空闲的神去干活，过一会儿干完。
   function tick() {
     const s = sheets.get('pantheon')
     if (!s) return
-    const idle = s.nodes.filter((n) => n.id !== 'hermes' && n.badge.state === 'idle')
+    const idle = s.nodes.filter((n) => n.kind !== 'captain' && n.badge.state === 'idle')
     const working = s.nodes.filter((n) => n.badge.state === 'working')
     if (idle.length && (working.length === 0 || Math.random() < 0.4)) {
       const n = idle[Math.floor(Math.random() * idle.length)]
-      n.badge = { state: 'working', label: '正在工作', note: `正在做 Hermes 派的活` }
+      n.badge = { state: 'working', label: '正在工作', note: '正在做队长派的活' }
       const e = s.edges.find((x) => x.to === n.id)
       if (e) { e.flow = 'flowing'; e.flowingThing = '一张任务单' }
       s.log.push({ at: now(), text: `${n.name} 开始干活`, kind: 'busy' })
-      commit(s, `${n.name} 开始干活`, () => {}, false)
+      commit(s, `${n.name} 开始干活`, () => {}, () => {}, false)
       pushSheet(s)
       pushStatus(s)
-      emit({ kind: 'conversation', sheetId: s.id, target: { kind: 'node', id: n.id }, messages: [...convOf(s, { kind: 'node', id: n.id }).messages], status: 'working' })
+      pushConversation(s, { kind: 'node', id: n.id })
     } else if (working.length) {
       const n = working[Math.floor(Math.random() * working.length)]
       n.badge = { state: 'idle', label: '空闲', note: '等着接活' }
       const e = s.edges.find((x) => x.to === n.id)
       if (e) { e.flow = 'none'; e.flowingThing = undefined }
       s.log.push({ at: now(), text: `${n.name} 做好了手里的话，等着接活`, kind: 'ok' })
-      commit(s, `${n.name} 做好了`, () => {}, false)
+      commit(s, `${n.name} 做好了`, () => {}, () => {}, false)
       pushSheet(s)
       pushStatus(s)
-      emit({ kind: 'conversation', sheetId: s.id, target: { kind: 'node', id: n.id }, messages: [...convOf(s, { kind: 'node', id: n.id }).messages], status: 'idle' })
+      pushConversation(s, { kind: 'node', id: n.id })
     }
   }
 
@@ -346,16 +381,24 @@ export function createFakePantheonClient(): PantheonClient {
       return project(s, order.length, idx(id))
     },
     async listDeliveries() { return [] },
-    async getConversation(sheetId, target) {
-      const s = sheets.get(sheetId)!
+    async getConversation(sheetId, target, beforeMessageId) {
+      const s = sheets.get(sheetId)
+      if (!s) throw new Error('no such sheet')
       const c = convOf(s, target)
       const n = targetNode(s, target)
+      // 分页照契约 §12.2：不带游标给最新一页；带游标给严格早于它的上一页；每页最多 50；
+      // more 只在前面确实还有时为真（恰好 50 条且再没有更早的 → false）；
+      // 游标不属于这段对话 → 明确报错，不把最新一页冒充成功
+      // 带游标：只给严格早于游标的那一段；不带游标：只给最新的一页
+      const end = beforeMessageId === undefined ? c.messages.length : c.messages.findIndex((m) => m.id === beforeMessageId)
+      if (end < 0) throw new Error('unknown cursor')
+      const start = Math.max(0, end - PAGE)
       return {
         title: n?.name ?? '圈',
         subtitle: n ? (n.kind === 'captain' ? '这个项目的总管，帮你张罗全队' : n.duty) : '',
         status: n ? { state: n.badge.state, note: n.badge.note } : undefined,
-        messages: [...c.messages],
-        more: false,
+        messages: c.messages.slice(start, end),
+        more: start > 0,
         requirements: [...c.requirements],
         quickReplies: ['你现在在做什么？', '提一个新要求', '让它改回来'],
         canSend: !!n?.can.talk,
@@ -419,19 +462,24 @@ export function createFakePantheonClient(): PantheonClient {
           const t: ConversationTarget = { kind: 'node', id: n.id }
           const echo: Message = { id: uid('m'), by: 'user', text: cmd.payload.text, at: now() }
           convOf(s, t).messages.push(echo)
-          const changeId = commit(s, `跟「${n.name}」说了一句话`, () => { convOf(s, t).messages.pop() })
+          // 说出去的话不进撤销栈：用户已经说出口的话，不能用“撤销图纸”假装没说过（对账单 §3）
+          const changeId = commit(s, `跟「${n.name}」说了一句话`, () => {}, () => {}, false)
           n.badge = { state: 'working', label: '正在工作', note: '正在想你刚才说的话' }
           const e = s.edges.find((x) => x.to === n.id)
           if (e) { e.flow = 'flowing'; e.flowingThing = '你刚说的那句话' }
           s.log.push({ at: now(), text: `你跟 ${n.name} 说了一句话`, kind: 'busy' })
-          pushSheet(s, [{ id: changeId, note: `跟「${n.name}」说了一句话`, undoable: true }])
+          // 说出去的话不可撤销：推送里如实写 undoable: false
+          pushSheet(s, [{ id: changeId, note: `跟「${n.name}」说了一句话`, undoable: false }])
           pushStatus(s)
           // 稍等一下它回一句固定话（模拟“跟手出现 → 它回”）
           setTimeout(() => {
             n.badge = { state: 'idle', label: '空闲', note: '等着接活' }
             if (e) { e.flow = 'none'; e.flowingThing = undefined }
-            const cid = commit(s, `「${n.name}」改了它的要求`, () => {})
-            convOf(s, t).requirements.push({ text: '每页图顶部都留一行放标题', at: now(), fresh: true })
+            const c = convOf(s, t)
+            const addedReq = '每页图顶部都留一行放标题'
+            const reqBefore = c.requirements.length
+            const cid = commit(s, `「${n.name}」改了它的要求`, () => { c.requirements.length = reqBefore }, () => { if (c.requirements.length === reqBefore) c.requirements.push({ text: addedReq, at: now(), fresh: true }) })
+            c.requirements.push({ text: addedReq, at: now(), fresh: true })
             reply(s, t, `好，收到。以后我照这句话做：${cmd.payload.text.slice(0, 24)}${cmd.payload.text.length > 24 ? '…' : ''}`, { id: cid, note: '已改：给它的要求里加了一条' })
             pushSheet(s, [{ id: cid, note: `「${n.name}」改了它的要求`, undoable: true }])
             pushStatus(s)
@@ -447,8 +495,9 @@ export function createFakePantheonClient(): PantheonClient {
           if (cmd.payload.mode === 'append') cmd.payload.texts.forEach((text) => c.requirements.push({ text, at: now(), fresh: true }))
           else if (cmd.payload.mode === 'replace') c.requirements = cmd.payload.texts.map((text) => ({ text, at: now(), fresh: true }))
           else c.requirements = c.requirements.filter((r) => !cmd.payload.texts.includes(r.text))
-          const changeId = commit(s, `改了「${n.name}」的要求`, () => { c.requirements = before })
-          emit({ kind: 'conversation', sheetId: s.id, target: t, messages: [...c.messages], requirements: [...c.requirements], status: n.badge.state })
+          const after = c.requirements
+          const changeId = commit(s, `改了「${n.name}」的要求`, () => { c.requirements = before }, () => { c.requirements = after })
+          pushConversation(s, t)
           toast(s, `已改：「${n.name}」的要求`, changeId)
           return { ok: true, changeId, note: `已改：「${n.name}」的要求` }
         }
@@ -468,27 +517,44 @@ export function createFakePantheonClient(): PantheonClient {
             changes: [],
           }
           s.annotations.push(ann)
-          const changeId = commit(s, `贴了一条批注在「${a.label}」上`, () => { s.annotations = s.annotations.filter((x) => x.id !== ann.id) })
+          // 只建一笔改动：回执、推送、toast 都指它。之前建了两笔、toast 指空的那笔，点撤销什么也不撤（对账单 §3）
+          const changeId = commit(s, `贴了一条批注：贴在「${a.label}」上`,
+            () => { s.annotations = s.annotations.filter((x) => x.id !== ann.id) },
+            () => { if (!s.annotations.includes(ann)) s.annotations.push(ann) })
           ann.changes.push({ id: changeId, note: '已贴上批注' })
-          const cid = commit(s, `贴了一条批注：贴在「${a.label}」上`, () => {})
-          pushSheet(s, [{ id: cid, note: `贴了一条批注：贴在「${a.label}」上`, undoable: true }])
-          toast(s, '已贴上批注', cid)
+          pushSheet(s, [{ id: changeId, note: `贴了一条批注：贴在「${a.label}」上`, undoable: true }])
+          toast(s, '已贴上批注', changeId)
           // 它收到 → 在改 → 回一句 → 改好
           setTimeout(() => {
+            if (!s.annotations.includes(ann)) return   // 已经被撤销了
             ann.status = 'fixing'; ann.statusLabel = '在改'
             if (n) n.badge = { state: 'fixing', label: '正在改', note: `正在照批注改：${cmd.payload.text.slice(0, 18)}…` }
             ann.replies.push({ byName: n?.name ?? '它', at: now(), text: '收到，我改一下，两分钟。' })
-            if (n && target.kind === 'node') reply(s, target, '收到，我改一下，两分钟。')
+            if (n) reply(s, target, '收到，我改一下，两分钟。')
             pushSheet(s)
+            pushStatus(s)
           }, 700)
           setTimeout(() => {
+            if (!s.annotations.includes(ann) || ann.status !== 'fixing') return
+            const prevStatus = ann.status, prevLabel = ann.statusLabel
             ann.status = 'done'; ann.statusLabel = '已改'
             ann.fix = `照批注改了：${cmd.payload.text.slice(0, 18)}`
-            const fid = commit(s, `改好了「${a.label}」上的批注`, () => {})
+            // 这一笔也能真撤：退回“在改”，卡片退回“正在改”
+            const doneFix = ann.fix, doneNote = n?.badge.note ?? ''
+            const fid = commit(s, `改好了「${a.label}」上的批注`,
+              () => {
+                ann.status = prevStatus; ann.statusLabel = prevLabel; ann.fix = undefined
+                if (n) n.badge = { state: 'fixing', label: '正在改', note: `正在照批注改：${cmd.payload.text.slice(0, 18)}…` }
+              },
+              () => {
+                ann.status = 'done'; ann.statusLabel = '已改'; ann.fix = doneFix
+                if (n) n.badge = { state: 'idle', label: '空闲', note: doneNote }
+              })
             ann.changes.push({ id: fid, note: '已改 1 处' })
             if (n) n.badge = { state: 'idle', label: '空闲', note: '等着接活' }
-            if (n && target.kind === 'node') reply(s, target, `改好了：${ann.fix}`, { id: fid, note: '已改 1 处' })
+            if (n) reply(s, target, `改好了：${ann.fix}`, { id: fid, note: '已改 1 处' })
             pushSheet(s, [{ id: fid, note: `改好了「${a.label}」上的批注`, undoable: true }])
+            pushStatus(s)
           }, 2800)
           return { ok: true, changeId, note: `已贴上批注：贴在「${a.label}」上` }
         }
@@ -496,8 +562,9 @@ export function createFakePantheonClient(): PantheonClient {
         case 'annotation.reply': {
           const ann = s.annotations.find((x) => x.id === cmd.payload.annotationId)!
           const before = ann.replies.length
-          ann.replies.push({ byName: '你', at: now(), text: cmd.payload.text })
-          const changeId = commit(s, '回了一句批注', () => { ann.replies.length = before })
+          const said = { byName: '你', at: now(), text: cmd.payload.text }
+          ann.replies.push(said)
+          const changeId = commit(s, '回了一句批注', () => { ann.replies.length = before }, () => { if (ann.replies.length === before) ann.replies.push(said) })
           pushSheet(s, [{ id: changeId, note: '回了一句批注', undoable: true }])
           return { ok: true, changeId, note: '回了一句批注' }
         }
@@ -506,7 +573,7 @@ export function createFakePantheonClient(): PantheonClient {
           const ann = s.annotations.find((x) => x.id === cmd.payload.annotationId)!
           const prev = ann.status, prevLabel = ann.statusLabel
           ann.status = 'cancelled'; ann.statusLabel = '算了'
-          const changeId = commit(s, '算了一条批注', () => { ann.status = prev; ann.statusLabel = prevLabel })
+          const changeId = commit(s, '算了一条批注', () => { ann.status = prev; ann.statusLabel = prevLabel }, () => { ann.status = 'cancelled'; ann.statusLabel = '算了' })
           pushSheet(s, [{ id: changeId, note: '算了一条批注', undoable: true }])
           toast(s, '算了一条批注', changeId)
           return { ok: true, changeId, note: '算了一条批注' }
@@ -518,7 +585,9 @@ export function createFakePantheonClient(): PantheonClient {
           const prev = e.state, prevFlow = e.flow, prevThing = e.flowingThing
           e.state = 'disconnected'; e.flow = 'none'; e.flowingThing = undefined; e.hoarded = 0
           e.can = { ...e.can, reconnect: true }
-          const changeId = commit(s, `先断开了：${e.label}`, () => { e.state = prev; e.flow = prevFlow; e.flowingThing = prevThing; e.can.reconnect = false })
+          const changeId = commit(s, `先断开了：${e.label}`,
+            () => { e.state = prev; e.flow = prevFlow; e.flowingThing = prevThing; e.can.reconnect = false; e.hoarded = undefined },
+            () => { e.state = 'disconnected'; e.flow = 'none'; e.flowingThing = undefined; e.can.reconnect = true })
           const down = s.nodes.find((n) => n.id === e.to)
           if (down && down.badge.state === 'idle') down.badge = { state: 'idle', label: '等着接活', note: '上游断开了' }
           pushSheet(s, [{ id: changeId, note: `先断开了：${e.label}`, undoable: true }])
@@ -545,7 +614,9 @@ export function createFakePantheonClient(): PantheonClient {
           if (up && up.id !== 'hermes') up.hoarding = undefined
           const down = s.nodes.find((n) => n.id === e.to)
           if (down && down.badge.note === '上游断开了') down.badge = { state: 'idle', label: '空闲', note: '等着接活' }
-          const changeId = commit(s, `接回了：${e.label}`, () => { e.state = 'disconnected'; e.hoarded = hoarded; e.can.reconnect = true })
+          const changeId = commit(s, `接回了：${e.label}`,
+            () => { e.state = 'disconnected'; e.hoarded = hoarded; e.can.reconnect = true; if (up && up.kind !== 'captain') up.hoarding = hoarded || undefined },
+            () => { e.state = 'connected'; e.can.reconnect = false; e.hoarded = undefined; if (up && up.kind !== 'captain') up.hoarding = undefined })
           const note = hoarded ? `已接回 · 攒着的 ${hoarded} 件活交过去了` : '已接回'
           pushSheet(s, [{ id: changeId, note, undoable: true }])
           toast(s, note, changeId)
@@ -556,7 +627,7 @@ export function createFakePantheonClient(): PantheonClient {
           const h = cmd.payload.changeId ? s.undoStack.find((x) => x.id === cmd.payload.changeId) : s.undoStack[s.undoStack.length - 1]
           if (!h) return fail('unknown', '前面没有可以撤销的了', '')
           s.undoStack = s.undoStack.filter((x) => x !== h)
-          h.restore()
+          h.undo()
           s.redoStack.push(h)
           s.version += 1
           const note = `撤销了：${h.note}`
@@ -570,6 +641,7 @@ export function createFakePantheonClient(): PantheonClient {
           const h = s.redoStack[s.redoStack.length - 1]
           if (!h) return fail('unknown', '没有刚撤销的那一步', '')
           s.redoStack.pop()
+          h.redo()
           s.undoStack.push(h)
           s.version += 1
           const note = `恢复了：${h.note}`

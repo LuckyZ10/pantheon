@@ -139,6 +139,36 @@ async function runTheme(theme) {
     const talk = await center('.pt-ctools button')
     await click(talk.x, talk.y)
     check('右边对话面板打开', await wait(`return !!document.querySelector('.pt-panel .pt-ph .nm') && document.querySelector('.pt-panel .pt-ph .nm').textContent==='Daedalus'`))
+
+    // —— 契约 §12.2：历史分页 ——
+    check('第一页最多 50 条，且有“看更早的话”', await wait(`return document.querySelectorAll('.pt-pbody .pt-msg').length===50 && !!document.querySelector('.pt-older')`, 4000), 'msgs=' + await ev(`return document.querySelectorAll('.pt-pbody .pt-msg').length`))
+    // 面板一打开停在最新那句，“看更早的话”在列表最顶上、不在眼前——真人也得先往上翻才点得到。先滚到它再点
+    await ev(`document.querySelector('.pt-older').scrollIntoView({block:'start'});return true`)
+    await sleep(150)
+    const older = await center('.pt-older')
+    await click(older.x, older.y)
+    check('往前翻一页：更早的合并进来，不重复', await wait(`const ids=[...document.querySelectorAll('.pt-pbody .pt-msg')].map(m=>m.textContent);return ids.length>=60 && new Set(ids).size===ids.length && !document.querySelector('.pt-older')`, 4000), 'msgs=' + await ev(`return document.querySelectorAll('.pt-pbody .pt-msg').length`))
+    check('顺序从旧到新', await ev(`const t=[...document.querySelectorAll('.pt-pbody .pt-msg')].map(m=>m.textContent);return t[0].includes('第 1 句')&&t[t.length-1].includes('第 60 句')`))
+    check('点完停在最早那句上，没有被拽回最底下', await ev(`const b=document.querySelector('.pt-pbody');const f=document.querySelector('.pt-pbody .pt-msg');const r=f.getBoundingClientRect();return b.scrollTop<=1 && f.textContent.includes('第 1 句') && r.top>=b.getBoundingClientRect().top-1 && r.top<b.getBoundingClientRect().bottom && b.scrollHeight-b.scrollTop-b.clientHeight>300`), await ev(`const b=document.querySelector('.pt-pbody');const f=document.querySelector('.pt-pbody .pt-msg');return 'scrollTop='+b.scrollTop+' 离底='+(b.scrollHeight-b.scrollTop-b.clientHeight)+' 第一句top='+Math.round(f.getBoundingClientRect().top)+' 列表top='+Math.round(b.getBoundingClientRect().top)`))
+    await shot('04a-history')
+
+    // —— 契约 §12.2：队长的两种入口是同一个人 ——
+    let xx = await center('.pt-ph .x'); await click(xx.x, xx.y)
+    const h = await center('.pt-card[title^="Hermes"]')
+    await click(h.x, h.y)
+    const talkH = await center('.pt-ctools button')
+    await click(talkH.x, talkH.y)
+    check('从队长卡片打开：面板是 Hermes', await wait(`return document.querySelector('.pt-panel .pt-ph .nm')&&document.querySelector('.pt-panel .pt-ph .nm').textContent==='Hermes'`, 4000))
+    const taH = await center('.pt-pin textarea'); await click(taH.x, taH.y)
+    await type('帮我看看队伍现在怎么样。')
+    const sendH = await center('.pt-pin .pt-btn'); await click(sendH.x, sendH.y)
+    check('队长回话只出现一次（captain 和 node 两种推送按编号去重）', await wait(`return document.querySelectorAll('.pt-pbody .pt-msg.a').length===1`, 6000), 'a=' + await ev(`return document.querySelectorAll('.pt-pbody .pt-msg.a').length`))
+    xx = await center('.pt-ph .x'); await click(xx.x, xx.y)
+    // 回到 Daedalus 继续原来的流程
+    await click(d.x, d.y)
+    const talk2 = await center('.pt-ctools button')
+    await click(talk2.x, talk2.y)
+    check('重新打开 Daedalus：历史还在、不多不少', await wait(`return document.querySelectorAll('.pt-pbody .pt-msg').length>=50`, 4000))
     const ta = await center('.pt-pin textarea')
     await click(ta.x, ta.y)
     await type('契约里商量怎么取话那段，再想清楚一点。')
@@ -165,6 +195,9 @@ async function runTheme(theme) {
     await click(submit.x, submit.y)
     check('批注纸条钉在图上', await wait(`return !!document.querySelector('.pt-note')`, 4000))
     check('状态先是“待改”', (await ev(`return document.querySelector('.pt-note .st')&&document.querySelector('.pt-note .st').textContent`)) === '待改')
+    check('toast“已贴上批注”只一条', await ev(`return [...document.querySelectorAll('.pt-toast')].filter(t=>t.textContent.includes(\x27已贴上批注\x27)).length===1`))
+    // —— 契约/对账单 §3：批注的 toast 撤销要真撤掉批注（之前指向一笔空改动）——
+    // 先记下它，流程最后单独验（这里马上撤会把后面的“在改→已改”断掉）
     await sleep(1400)
     check('一会儿变“在改”，卡片边框发亮', await ev(`return document.querySelector('.pt-note .st').textContent==='在改' && !!document.querySelector('.pt-card.fixing')`), await ev(`return document.querySelector('.pt-note .st').textContent`))
     await shot('06-annot-fixing')
@@ -204,6 +237,22 @@ async function runTheme(theme) {
     check('定时推送让“正在工作”的数量变了', before !== after, `before=${before} after=${after}`)
     check('状态栏跟着变', await ev(`return /正在工作|等着接活|一切正常/.test(document.querySelector('.pt-status').textContent)`), await ev(`return document.querySelector('.pt-status').textContent`))
     await shot('09-live')
+
+    // —— 对账单 §3：批注的撤销指向真实那一笔 ——
+    await click(600, 600); await sleep(200)
+    const a2 = await center('.pt-card[title^="Athena"]'); await click(a2.x, a2.y)
+    const ann2 = await ev(`const b=[...document.querySelectorAll('.pt-ctools button')].find(b=>b.textContent==='写批注');const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    await click(ann2.x, ann2.y)
+    const p2 = await center('.pt-pop textarea'); await click(p2.x, p2.y); await type('这条马上撤掉。')
+    const sub2 = await ev(`const b=[...document.querySelectorAll('.pt-pop .pt-btn')].find(b=>b.textContent==='贴上去');const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    await click(sub2.x, sub2.y)
+    check('第二条批注钉上', await wait(`return document.querySelectorAll('.pt-note').length===2`, 4000))
+    const undoBtn = await ev(`const t=[...document.querySelectorAll('.pt-toast')].find(t=>t.textContent.includes(\x27已贴上批注\x27));if(!t)return null;const b=t.querySelector(\x27b\x27);const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    check('toast 上有“撤销”', !!undoBtn)
+    if (undoBtn) { await click(undoBtn.x, undoBtn.y); check('点 toast 的撤销：这条批注真的没了', await wait(`return document.querySelectorAll('.pt-note').length===1`, 4000), 'notes=' + await ev(`return document.querySelectorAll('.pt-note').length`)) }
+
+    // （假后台的重做是否真重做，由假后台自己的单元测试验；界面第一版没有“恢复”按钮：
+    //   契约 SheetView.undo 只给 available/label，没说能不能重做——要问 Daedalus）
 
     // 回总目录
     const toc = await center('.pt-head .pt-tocbtn'); await click(toc.x, toc.y)

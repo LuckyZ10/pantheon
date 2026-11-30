@@ -374,9 +374,12 @@ export type Push =
       kind: 'conversation'
       sheetId: SheetId
       target: ConversationTarget
+      /** 最近最多 50 条的快照，不是完整历史；界面按 Message.id 合并（契约 §12.2） */
       messages: Message[]
       requirements?: RequirementView[]
       status?: NodeState
+      /** 状态说明，只在带 status 时用；空字符串 = 清空说明（契约 §12.2） */
+      statusNote?: string
     }
   | { kind: 'negotiation.turn'; id: NegotiationId; view: NegotiationView; speaking?: 'A' | 'B' | null }
   | { kind: 'question'; sheetId: SheetId; question: QuestionView }

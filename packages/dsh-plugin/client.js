@@ -420,12 +420,13 @@ var style_default = "@layer xyflow {\n\n/* these are the necessary styles for Re
 var now = () => (/* @__PURE__ */ new Date()).toISOString();
 var seq = 0;
 var uid = (p) => `${p}-${Date.now().toString(36)}-${(seq++).toString(36)}`;
+var PAGE = 50;
 var GODS = [
-  { id: "prometheus", name: "Prometheus", duty: "\u4EA7\u54C1\u7ECF\u7406\uFF1A\u8BA9\u4E0D\u61C2\u4EE3\u7801\u7684\u4EBA\u4E5F\u80FD\u9020\u8F6F\u4EF6", x: 150, y: 268, accent: 2 },
-  { id: "daedalus", name: "Daedalus", duty: "\u67B6\u6784\u5E08\uFF1A\u8BBE\u8BA1\u534F\u5546\u5F0F\u8FD0\u884C\u65F6\u5185\u6838\u4E0E\u6240\u6709\u5951\u7EA6", x: 420, y: 268, accent: 1 },
-  { id: "iris", name: "Iris", duty: "\u524D\u7AEF\u5F00\u53D1\uFF1A\u753B\u5E03\u4E0E\u4E00\u5207\u770B\u5F97\u89C1\u7684\u4EA4\u4E92", x: 690, y: 268, accent: 3 },
-  { id: "atlas", name: "Atlas", duty: "\u540E\u7AEF\u5F00\u53D1\uFF1A\u8D85\u56FE\u6A21\u578B\u3001\u534F\u5546\u8FD0\u884C\u65F6\u3001\u6258\u7BA1\u57FA\u5EA7", x: 150, y: 420, accent: 4 },
-  { id: "athena", name: "Athena", duty: "UI \u8BBE\u8BA1\uFF1A\u628A\u8BA1\u7B97\u673A\u7684\u590D\u6742\u85CF\u8FDB\u4EBA\u7684\u76F4\u89C9", x: 420, y: 420, accent: 1 },
+  { id: "prometheus", name: "Prometheus", duty: "\u4EA7\u54C1\uFF1A\u8BA9\u4E0D\u61C2\u4EE3\u7801\u7684\u4EBA\u4E5F\u80FD\u9020\u8F6F\u4EF6", x: 150, y: 268, accent: 2 },
+  { id: "daedalus", name: "Daedalus", duty: "\u67B6\u6784\uFF1A\u8BBE\u8BA1\u961F\u4F0D\u600E\u4E48\u642D\u3001\u8C01\u8DDF\u8C01\u600E\u4E48\u8BF4\u8BDD", x: 420, y: 268, accent: 1 },
+  { id: "iris", name: "Iris", duty: "\u524D\u7AEF\uFF1A\u753B\u5E03\u548C\u4E00\u5207\u770B\u5F97\u89C1\u7684\u4EA4\u4E92", x: 690, y: 268, accent: 3 },
+  { id: "atlas", name: "Atlas", duty: "\u540E\u7AEF\uFF1A\u8BA9\u961F\u4F0D\u771F\u7684\u8F6C\u8D77\u6765\u3001\u4E1C\u897F\u5B58\u5F97\u4F4F", x: 150, y: 420, accent: 4 },
+  { id: "athena", name: "Athena", duty: "\u8BBE\u8BA1\uFF1A\u628A\u8BA1\u7B97\u673A\u7684\u590D\u6742\u85CF\u8FDB\u4EBA\u7684\u76F4\u89C9", x: 420, y: 420, accent: 1 },
   { id: "hestia", name: "Hestia", duty: "\u5F00\u6E90\u7BA1\u5BB6\uFF1A\u5B88\u7740\u4E07\u795E\u6BBF\u7684\u5BB6", x: 690, y: 420, accent: 2 }
 ];
 var INHERITED = [
@@ -466,7 +467,7 @@ function buildPantheon() {
     id: "hermes",
     kind: "captain",
     name: "Hermes",
-    duty: "\u9886\u8896\uFF1A\u7FFB\u8BD1\u610F\u56FE\u3001\u5206\u6D3E\u4EFB\u52A1\u3001\u4EF2\u88C1\u78E8\u5408\u3001\u628A\u51B3\u7B56\u5E26\u56DE\u7ED9\u7528\u6237",
+    duty: "\u961F\u957F\uFF1A\u66FF\u4F60\u5F20\u7F57\u5168\u961F\uFF0C\u628A\u8BE5\u4F60\u5B9A\u7684\u4E8B\u5E26\u56DE\u6765",
     accent: 0,
     badge: { state: "idle", label: "\u7A7A\u95F2", note: "\u7B49\u7740\u63A5\u6D3B" },
     domains: [],
@@ -533,11 +534,20 @@ function buildPantheon() {
     negotiations: [],
     undoStack: [],
     redoStack: [],
-    conversations: /* @__PURE__ */ new Map(),
+    // Daedalus 的对话预放 60 条：两页多一点，让“看更早的话”和分页合并能被验证到（契约 §12.2）
+    conversations: /* @__PURE__ */ new Map([["daedalus", {
+      messages: Array.from({ length: 60 }, (_, i) => ({
+        id: `seed-m${i}`,
+        by: i % 2 ? "node" : "user",
+        text: i % 2 ? `\u7B2C ${i + 1} \u53E5\uFF1A\u597D\u7684\uFF0C\u6211\u60F3\u4E00\u4E0B\u518D\u56DE\u4F60\u3002` : `\u7B2C ${i + 1} \u53E5\uFF1A\u5E2E\u6211\u770B\u770B\u8FD9\u4E00\u6BB5\u3002`,
+        at: new Date(Date.now() - (60 - i) * 6e4).toISOString()
+      })),
+      requirements: []
+    }]]),
     log: [
       { at: now(), text: "\u4E03\u4F4D\u795E\u90FD\u642C\u8FDB\u6765\u4E86", kind: "ok" },
-      { at: now(), text: "Daedalus \u5F00\u59CB\u60F3\u201C\u5546\u91CF\u600E\u4E48\u53D6\u8BDD\u201D", kind: "busy" },
-      { at: now(), text: "Atlas \u5F00\u59CB\u9020\u50A8\u7269\u67DC", kind: "busy" }
+      { at: now(), text: "Daedalus \u5F00\u59CB\u60F3\u201C\u4E24\u4F4D\u961F\u5458\u600E\u4E48\u5546\u91CF\u624D\u8BF4\u5F97\u6E05\u201D", kind: "busy" },
+      { at: now(), text: "Atlas \u5F00\u59CB\u642D\u5B58\u4E1C\u897F\u7684\u5730\u65B9", kind: "busy" }
     ]
   };
 }
@@ -627,18 +637,22 @@ function createFakePantheonClient() {
   const pushList = () => emit({ kind: "sheet.list", sheets: order.map((id2) => summaryOf(sheets.get(id2))) });
   const pushStatus = (s) => emit({ kind: "sheet.status", sheetId: s.id, status: sheetStatusOf(s), statusLine: statusLineOf(s) });
   const toast = (s, text, changeId, undoable = !!changeId) => emit({ kind: "toast", sheetId: s.id, changeId, text, undoable });
-  const convKey = (t) => t.kind === "captain" ? "captain" : `${t.kind}:${t.id}`;
   const convOf = (s, t) => {
-    const k = convKey(t);
+    const k = convKey(s, t);
     if (!s.conversations.has(k)) s.conversations.set(k, { messages: [], requirements: [] });
     return s.conversations.get(k);
   };
-  const targetNode = (s, t) => t.kind === "captain" ? s.nodes.find((n) => n.id === "hermes") : t.kind === "node" ? s.nodes.find((n) => n.id === t.id) : void 0;
-  function commit(s, note, restore, undoable = true) {
+  const captainOf = (s) => s.nodes.find((n) => n.kind === "captain");
+  const ownerOf = (s, domainId) => s.domains.find((d) => d.id === domainId)?.ownerId;
+  const speakerOf = (s, t) => t.kind === "node" ? s.nodes.find((n) => n.id === t.id) : t.kind === "captain" ? captainOf(s) : s.nodes.find((n) => n.id === ownerOf(s, t.id)) ?? captainOf(s);
+  const targetNode = speakerOf;
+  const convKey = (s, t) => speakerOf(s, t)?.id ?? (t.kind === "captain" ? "captain" : `${t.kind}:${t.id}`);
+  function commit(s, note, undo, redo = () => {
+  }, undoable = true) {
     const id2 = uid("chg");
     s.version += 1;
     s.redoStack = [];
-    if (undoable) s.undoStack.push({ id: id2, note, undoable, restore });
+    if (undoable) s.undoStack.push({ id: id2, note, undoable, undo, redo });
     return id2;
   }
   function reply(s, t, text, change) {
@@ -646,16 +660,24 @@ function createFakePantheonClient() {
     const m = { id: uid("m"), by: "node", text, at: now(), change };
     c.messages.push(m);
     s.log.push({ at: now(), text: `${targetNode(s, t)?.name ?? "\u5B83"}\uFF1A${text}`, kind: change ? "ok" : "busy" });
-    emit({ kind: "conversation", sheetId: s.id, target: t, messages: [...c.messages], requirements: c.requirements, status: targetNode(s, t)?.badge.state });
+    pushConversation(s, { kind: "node", id: speakerOf(s, t).id });
+  }
+  function pushConversation(s, t) {
+    const n = speakerOf(s, t);
+    const c = convOf(s, t);
+    const snapshot = c.messages.slice(-PAGE);
+    const base = { sheetId: s.id, messages: snapshot, requirements: c.requirements, status: n?.badge.state, statusNote: n?.badge.note };
+    emit({ kind: "conversation", target: { kind: "node", id: n.id }, ...base });
+    if (n?.kind === "captain") emit({ kind: "conversation", target: { kind: "captain" }, ...base });
   }
   function tick() {
     const s = sheets.get("pantheon");
     if (!s) return;
-    const idle = s.nodes.filter((n) => n.id !== "hermes" && n.badge.state === "idle");
+    const idle = s.nodes.filter((n) => n.kind !== "captain" && n.badge.state === "idle");
     const working = s.nodes.filter((n) => n.badge.state === "working");
     if (idle.length && (working.length === 0 || Math.random() < 0.4)) {
       const n = idle[Math.floor(Math.random() * idle.length)];
-      n.badge = { state: "working", label: "\u6B63\u5728\u5DE5\u4F5C", note: `\u6B63\u5728\u505A Hermes \u6D3E\u7684\u6D3B` };
+      n.badge = { state: "working", label: "\u6B63\u5728\u5DE5\u4F5C", note: "\u6B63\u5728\u505A\u961F\u957F\u6D3E\u7684\u6D3B" };
       const e2 = s.edges.find((x) => x.to === n.id);
       if (e2) {
         e2.flow = "flowing";
@@ -663,10 +685,11 @@ function createFakePantheonClient() {
       }
       s.log.push({ at: now(), text: `${n.name} \u5F00\u59CB\u5E72\u6D3B`, kind: "busy" });
       commit(s, `${n.name} \u5F00\u59CB\u5E72\u6D3B`, () => {
+      }, () => {
       }, false);
       pushSheet(s);
       pushStatus(s);
-      emit({ kind: "conversation", sheetId: s.id, target: { kind: "node", id: n.id }, messages: [...convOf(s, { kind: "node", id: n.id }).messages], status: "working" });
+      pushConversation(s, { kind: "node", id: n.id });
     } else if (working.length) {
       const n = working[Math.floor(Math.random() * working.length)];
       n.badge = { state: "idle", label: "\u7A7A\u95F2", note: "\u7B49\u7740\u63A5\u6D3B" };
@@ -677,10 +700,11 @@ function createFakePantheonClient() {
       }
       s.log.push({ at: now(), text: `${n.name} \u505A\u597D\u4E86\u624B\u91CC\u7684\u8BDD\uFF0C\u7B49\u7740\u63A5\u6D3B`, kind: "ok" });
       commit(s, `${n.name} \u505A\u597D\u4E86`, () => {
+      }, () => {
       }, false);
       pushSheet(s);
       pushStatus(s);
-      emit({ kind: "conversation", sheetId: s.id, target: { kind: "node", id: n.id }, messages: [...convOf(s, { kind: "node", id: n.id }).messages], status: "idle" });
+      pushConversation(s, { kind: "node", id: n.id });
     }
   }
   const client = {
@@ -695,16 +719,20 @@ function createFakePantheonClient() {
     async listDeliveries() {
       return [];
     },
-    async getConversation(sheetId2, target) {
+    async getConversation(sheetId2, target, beforeMessageId) {
       const s = sheets.get(sheetId2);
+      if (!s) throw new Error("no such sheet");
       const c = convOf(s, target);
       const n = targetNode(s, target);
+      const end = beforeMessageId === void 0 ? c.messages.length : c.messages.findIndex((m) => m.id === beforeMessageId);
+      if (end < 0) throw new Error("unknown cursor");
+      const start2 = Math.max(0, end - PAGE);
       return {
         title: n?.name ?? "\u5708",
         subtitle: n ? n.kind === "captain" ? "\u8FD9\u4E2A\u9879\u76EE\u7684\u603B\u7BA1\uFF0C\u5E2E\u4F60\u5F20\u7F57\u5168\u961F" : n.duty : "",
         status: n ? { state: n.badge.state, note: n.badge.note } : void 0,
-        messages: [...c.messages],
-        more: false,
+        messages: c.messages.slice(start2, end),
+        more: start2 > 0,
         requirements: [...c.requirements],
         quickReplies: ["\u4F60\u73B0\u5728\u5728\u505A\u4EC0\u4E48\uFF1F", "\u63D0\u4E00\u4E2A\u65B0\u8981\u6C42", "\u8BA9\u5B83\u6539\u56DE\u6765"],
         canSend: !!n?.can.talk
@@ -772,8 +800,8 @@ function createFakePantheonClient() {
           const echo = { id: uid("m"), by: "user", text: cmd.payload.text, at: now() };
           convOf(s, t).messages.push(echo);
           const changeId = commit(s, `\u8DDF\u300C${n.name}\u300D\u8BF4\u4E86\u4E00\u53E5\u8BDD`, () => {
-            convOf(s, t).messages.pop();
-          });
+          }, () => {
+          }, false);
           n.badge = { state: "working", label: "\u6B63\u5728\u5DE5\u4F5C", note: "\u6B63\u5728\u60F3\u4F60\u521A\u624D\u8BF4\u7684\u8BDD" };
           const e2 = s.edges.find((x) => x.to === n.id);
           if (e2) {
@@ -781,7 +809,7 @@ function createFakePantheonClient() {
             e2.flowingThing = "\u4F60\u521A\u8BF4\u7684\u90A3\u53E5\u8BDD";
           }
           s.log.push({ at: now(), text: `\u4F60\u8DDF ${n.name} \u8BF4\u4E86\u4E00\u53E5\u8BDD`, kind: "busy" });
-          pushSheet(s, [{ id: changeId, note: `\u8DDF\u300C${n.name}\u300D\u8BF4\u4E86\u4E00\u53E5\u8BDD`, undoable: true }]);
+          pushSheet(s, [{ id: changeId, note: `\u8DDF\u300C${n.name}\u300D\u8BF4\u4E86\u4E00\u53E5\u8BDD`, undoable: false }]);
           pushStatus(s);
           setTimeout(() => {
             n.badge = { state: "idle", label: "\u7A7A\u95F2", note: "\u7B49\u7740\u63A5\u6D3B" };
@@ -789,9 +817,15 @@ function createFakePantheonClient() {
               e2.flow = "none";
               e2.flowingThing = void 0;
             }
+            const c = convOf(s, t);
+            const addedReq = "\u6BCF\u9875\u56FE\u9876\u90E8\u90FD\u7559\u4E00\u884C\u653E\u6807\u9898";
+            const reqBefore = c.requirements.length;
             const cid = commit(s, `\u300C${n.name}\u300D\u6539\u4E86\u5B83\u7684\u8981\u6C42`, () => {
+              c.requirements.length = reqBefore;
+            }, () => {
+              if (c.requirements.length === reqBefore) c.requirements.push({ text: addedReq, at: now(), fresh: true });
             });
-            convOf(s, t).requirements.push({ text: "\u6BCF\u9875\u56FE\u9876\u90E8\u90FD\u7559\u4E00\u884C\u653E\u6807\u9898", at: now(), fresh: true });
+            c.requirements.push({ text: addedReq, at: now(), fresh: true });
             reply(s, t, `\u597D\uFF0C\u6536\u5230\u3002\u4EE5\u540E\u6211\u7167\u8FD9\u53E5\u8BDD\u505A\uFF1A${cmd.payload.text.slice(0, 24)}${cmd.payload.text.length > 24 ? "\u2026" : ""}`, { id: cid, note: "\u5DF2\u6539\uFF1A\u7ED9\u5B83\u7684\u8981\u6C42\u91CC\u52A0\u4E86\u4E00\u6761" });
             pushSheet(s, [{ id: cid, note: `\u300C${n.name}\u300D\u6539\u4E86\u5B83\u7684\u8981\u6C42`, undoable: true }]);
             pushStatus(s);
@@ -806,10 +840,13 @@ function createFakePantheonClient() {
           if (cmd.payload.mode === "append") cmd.payload.texts.forEach((text) => c.requirements.push({ text, at: now(), fresh: true }));
           else if (cmd.payload.mode === "replace") c.requirements = cmd.payload.texts.map((text) => ({ text, at: now(), fresh: true }));
           else c.requirements = c.requirements.filter((r) => !cmd.payload.texts.includes(r.text));
+          const after = c.requirements;
           const changeId = commit(s, `\u6539\u4E86\u300C${n.name}\u300D\u7684\u8981\u6C42`, () => {
             c.requirements = before;
+          }, () => {
+            c.requirements = after;
           });
-          emit({ kind: "conversation", sheetId: s.id, target: t, messages: [...c.messages], requirements: [...c.requirements], status: n.badge.state });
+          pushConversation(s, t);
           toast(s, `\u5DF2\u6539\uFF1A\u300C${n.name}\u300D\u7684\u8981\u6C42`, changeId);
           return { ok: true, changeId, note: `\u5DF2\u6539\uFF1A\u300C${n.name}\u300D\u7684\u8981\u6C42` };
         }
@@ -828,41 +865,69 @@ function createFakePantheonClient() {
             changes: []
           };
           s.annotations.push(ann);
-          const changeId = commit(s, `\u8D34\u4E86\u4E00\u6761\u6279\u6CE8\u5728\u300C${a.label}\u300D\u4E0A`, () => {
-            s.annotations = s.annotations.filter((x) => x.id !== ann.id);
-          });
+          const changeId = commit(
+            s,
+            `\u8D34\u4E86\u4E00\u6761\u6279\u6CE8\uFF1A\u8D34\u5728\u300C${a.label}\u300D\u4E0A`,
+            () => {
+              s.annotations = s.annotations.filter((x) => x.id !== ann.id);
+            },
+            () => {
+              if (!s.annotations.includes(ann)) s.annotations.push(ann);
+            }
+          );
           ann.changes.push({ id: changeId, note: "\u5DF2\u8D34\u4E0A\u6279\u6CE8" });
-          const cid = commit(s, `\u8D34\u4E86\u4E00\u6761\u6279\u6CE8\uFF1A\u8D34\u5728\u300C${a.label}\u300D\u4E0A`, () => {
-          });
-          pushSheet(s, [{ id: cid, note: `\u8D34\u4E86\u4E00\u6761\u6279\u6CE8\uFF1A\u8D34\u5728\u300C${a.label}\u300D\u4E0A`, undoable: true }]);
-          toast(s, "\u5DF2\u8D34\u4E0A\u6279\u6CE8", cid);
+          pushSheet(s, [{ id: changeId, note: `\u8D34\u4E86\u4E00\u6761\u6279\u6CE8\uFF1A\u8D34\u5728\u300C${a.label}\u300D\u4E0A`, undoable: true }]);
+          toast(s, "\u5DF2\u8D34\u4E0A\u6279\u6CE8", changeId);
           setTimeout(() => {
+            if (!s.annotations.includes(ann)) return;
             ann.status = "fixing";
             ann.statusLabel = "\u5728\u6539";
             if (n) n.badge = { state: "fixing", label: "\u6B63\u5728\u6539", note: `\u6B63\u5728\u7167\u6279\u6CE8\u6539\uFF1A${cmd.payload.text.slice(0, 18)}\u2026` };
             ann.replies.push({ byName: n?.name ?? "\u5B83", at: now(), text: "\u6536\u5230\uFF0C\u6211\u6539\u4E00\u4E0B\uFF0C\u4E24\u5206\u949F\u3002" });
-            if (n && target.kind === "node") reply(s, target, "\u6536\u5230\uFF0C\u6211\u6539\u4E00\u4E0B\uFF0C\u4E24\u5206\u949F\u3002");
+            if (n) reply(s, target, "\u6536\u5230\uFF0C\u6211\u6539\u4E00\u4E0B\uFF0C\u4E24\u5206\u949F\u3002");
             pushSheet(s);
+            pushStatus(s);
           }, 700);
           setTimeout(() => {
+            if (!s.annotations.includes(ann) || ann.status !== "fixing") return;
+            const prevStatus = ann.status, prevLabel = ann.statusLabel;
             ann.status = "done";
             ann.statusLabel = "\u5DF2\u6539";
             ann.fix = `\u7167\u6279\u6CE8\u6539\u4E86\uFF1A${cmd.payload.text.slice(0, 18)}`;
-            const fid = commit(s, `\u6539\u597D\u4E86\u300C${a.label}\u300D\u4E0A\u7684\u6279\u6CE8`, () => {
-            });
+            const doneFix = ann.fix, doneNote = n?.badge.note ?? "";
+            const fid = commit(
+              s,
+              `\u6539\u597D\u4E86\u300C${a.label}\u300D\u4E0A\u7684\u6279\u6CE8`,
+              () => {
+                ann.status = prevStatus;
+                ann.statusLabel = prevLabel;
+                ann.fix = void 0;
+                if (n) n.badge = { state: "fixing", label: "\u6B63\u5728\u6539", note: `\u6B63\u5728\u7167\u6279\u6CE8\u6539\uFF1A${cmd.payload.text.slice(0, 18)}\u2026` };
+              },
+              () => {
+                ann.status = "done";
+                ann.statusLabel = "\u5DF2\u6539";
+                ann.fix = doneFix;
+                if (n) n.badge = { state: "idle", label: "\u7A7A\u95F2", note: doneNote };
+              }
+            );
             ann.changes.push({ id: fid, note: "\u5DF2\u6539 1 \u5904" });
             if (n) n.badge = { state: "idle", label: "\u7A7A\u95F2", note: "\u7B49\u7740\u63A5\u6D3B" };
-            if (n && target.kind === "node") reply(s, target, `\u6539\u597D\u4E86\uFF1A${ann.fix}`, { id: fid, note: "\u5DF2\u6539 1 \u5904" });
+            if (n) reply(s, target, `\u6539\u597D\u4E86\uFF1A${ann.fix}`, { id: fid, note: "\u5DF2\u6539 1 \u5904" });
             pushSheet(s, [{ id: fid, note: `\u6539\u597D\u4E86\u300C${a.label}\u300D\u4E0A\u7684\u6279\u6CE8`, undoable: true }]);
+            pushStatus(s);
           }, 2800);
           return { ok: true, changeId, note: `\u5DF2\u8D34\u4E0A\u6279\u6CE8\uFF1A\u8D34\u5728\u300C${a.label}\u300D\u4E0A` };
         }
         case "annotation.reply": {
           const ann = s.annotations.find((x) => x.id === cmd.payload.annotationId);
           const before = ann.replies.length;
-          ann.replies.push({ byName: "\u4F60", at: now(), text: cmd.payload.text });
+          const said = { byName: "\u4F60", at: now(), text: cmd.payload.text };
+          ann.replies.push(said);
           const changeId = commit(s, "\u56DE\u4E86\u4E00\u53E5\u6279\u6CE8", () => {
             ann.replies.length = before;
+          }, () => {
+            if (ann.replies.length === before) ann.replies.push(said);
           });
           pushSheet(s, [{ id: changeId, note: "\u56DE\u4E86\u4E00\u53E5\u6279\u6CE8", undoable: true }]);
           return { ok: true, changeId, note: "\u56DE\u4E86\u4E00\u53E5\u6279\u6CE8" };
@@ -875,6 +940,9 @@ function createFakePantheonClient() {
           const changeId = commit(s, "\u7B97\u4E86\u4E00\u6761\u6279\u6CE8", () => {
             ann.status = prev;
             ann.statusLabel = prevLabel;
+          }, () => {
+            ann.status = "cancelled";
+            ann.statusLabel = "\u7B97\u4E86";
           });
           pushSheet(s, [{ id: changeId, note: "\u7B97\u4E86\u4E00\u6761\u6279\u6CE8", undoable: true }]);
           toast(s, "\u7B97\u4E86\u4E00\u6761\u6279\u6CE8", changeId);
@@ -889,12 +957,23 @@ function createFakePantheonClient() {
           e2.flowingThing = void 0;
           e2.hoarded = 0;
           e2.can = { ...e2.can, reconnect: true };
-          const changeId = commit(s, `\u5148\u65AD\u5F00\u4E86\uFF1A${e2.label}`, () => {
-            e2.state = prev;
-            e2.flow = prevFlow;
-            e2.flowingThing = prevThing;
-            e2.can.reconnect = false;
-          });
+          const changeId = commit(
+            s,
+            `\u5148\u65AD\u5F00\u4E86\uFF1A${e2.label}`,
+            () => {
+              e2.state = prev;
+              e2.flow = prevFlow;
+              e2.flowingThing = prevThing;
+              e2.can.reconnect = false;
+              e2.hoarded = void 0;
+            },
+            () => {
+              e2.state = "disconnected";
+              e2.flow = "none";
+              e2.flowingThing = void 0;
+              e2.can.reconnect = true;
+            }
+          );
           const down = s.nodes.find((n) => n.id === e2.to);
           if (down && down.badge.state === "idle") down.badge = { state: "idle", label: "\u7B49\u7740\u63A5\u6D3B", note: "\u4E0A\u6E38\u65AD\u5F00\u4E86" };
           pushSheet(s, [{ id: changeId, note: `\u5148\u65AD\u5F00\u4E86\uFF1A${e2.label}`, undoable: true }]);
@@ -920,11 +999,22 @@ function createFakePantheonClient() {
           if (up && up.id !== "hermes") up.hoarding = void 0;
           const down = s.nodes.find((n) => n.id === e2.to);
           if (down && down.badge.note === "\u4E0A\u6E38\u65AD\u5F00\u4E86") down.badge = { state: "idle", label: "\u7A7A\u95F2", note: "\u7B49\u7740\u63A5\u6D3B" };
-          const changeId = commit(s, `\u63A5\u56DE\u4E86\uFF1A${e2.label}`, () => {
-            e2.state = "disconnected";
-            e2.hoarded = hoarded;
-            e2.can.reconnect = true;
-          });
+          const changeId = commit(
+            s,
+            `\u63A5\u56DE\u4E86\uFF1A${e2.label}`,
+            () => {
+              e2.state = "disconnected";
+              e2.hoarded = hoarded;
+              e2.can.reconnect = true;
+              if (up && up.kind !== "captain") up.hoarding = hoarded || void 0;
+            },
+            () => {
+              e2.state = "connected";
+              e2.can.reconnect = false;
+              e2.hoarded = void 0;
+              if (up && up.kind !== "captain") up.hoarding = void 0;
+            }
+          );
           const note = hoarded ? `\u5DF2\u63A5\u56DE \xB7 \u6512\u7740\u7684 ${hoarded} \u4EF6\u6D3B\u4EA4\u8FC7\u53BB\u4E86` : "\u5DF2\u63A5\u56DE";
           pushSheet(s, [{ id: changeId, note, undoable: true }]);
           toast(s, note, changeId);
@@ -934,7 +1024,7 @@ function createFakePantheonClient() {
           const h = cmd.payload.changeId ? s.undoStack.find((x) => x.id === cmd.payload.changeId) : s.undoStack[s.undoStack.length - 1];
           if (!h) return fail("unknown", "\u524D\u9762\u6CA1\u6709\u53EF\u4EE5\u64A4\u9500\u7684\u4E86", "");
           s.undoStack = s.undoStack.filter((x) => x !== h);
-          h.restore();
+          h.undo();
           s.redoStack.push(h);
           s.version += 1;
           const note = `\u64A4\u9500\u4E86\uFF1A${h.note}`;
@@ -947,6 +1037,7 @@ function createFakePantheonClient() {
           const h = s.redoStack[s.redoStack.length - 1];
           if (!h) return fail("unknown", "\u6CA1\u6709\u521A\u64A4\u9500\u7684\u90A3\u4E00\u6B65", "");
           s.redoStack.pop();
+          h.redo();
           s.undoStack.push(h);
           s.version += 1;
           const note = `\u6062\u590D\u4E86\uFF1A${h.note}`;
@@ -9825,7 +9916,7 @@ function AnnotatePop({ store: store2, node, onSubmit, onClose }) {
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("textarea", { autoFocus: true, placeholder: "\u6BD4\u5982\uFF1A\u7B2C 3 \u9875\u5B57\u592A\u591A\uFF0C\u7559\u767D\u591A\u4E00\u70B9\u3002", value: text, onChange: (e2) => setText(e2.target.value) }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "pt-chips", children: phrases.map((p) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "pt-chip", onClick: () => setText(p), children: p }, p)) }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "row", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "mut", children: "\u8D34\u4E0A\u53BB\u5B83\u5C31\u5F00\u59CB\u6539" }),
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "mut", children: "\u8D34\u4E0A\u53BB\uFF0C\u5B83\u4F1A\u770B\u5230" }),
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "pt-btn", disabled: !text.trim(), onClick: () => onSubmit(text.trim()), children: "\u8D34\u4E0A\u53BB" })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "pt-btn ghost", style: { position: "absolute", right: 10, top: 10, height: 24, padding: "0 6px" }, onClick: onClose, children: "\u2715" })
@@ -9834,72 +9925,165 @@ function AnnotatePop({ store: store2, node, onSubmit, onClose }) {
 
 // src/client/ui/Panel.tsx
 var import_react6 = require("react");
+
+// src/client/ui/speaker.ts
+function resolveSpeaker(view, t) {
+  if (t.kind === "node") return view.nodes.some((n) => n.id === t.id) ? t.id : null;
+  if (t.kind === "captain") return captainId(view);
+  const d = [...view.own, view.captain, ...view.inherited].find((x) => x.id === t.id);
+  if (!d) return null;
+  return d.ownerId ?? captainId(view);
+}
+function captainId(view) {
+  const byKind = view.nodes.find((n) => n.kind === "captain");
+  if (byKind) return byKind.id;
+  return view.captain?.ownerId ?? null;
+}
+function displayText(text) {
+  return text.replace(/^\s*\[对话\]\s*/, "");
+}
+
+// src/client/ui/Panel.tsx
 var import_jsx_runtime3 = require("react/jsx-runtime");
+function mergeMessages(before, after) {
+  const out = /* @__PURE__ */ new Map();
+  for (const m of before) out.set(m.id, m);
+  for (const m of after) out.set(m.id, m);
+  return [...out.values()];
+}
+var STATE_LABEL = { idle: "\u7A7A\u95F2", working: "\u6B63\u5728\u5DE5\u4F5C", negotiating: "\u6B63\u5728\u5546\u91CF", "needs-you": "\u9700\u8981\u4F60", fixing: "\u6B63\u5728\u6539", done: "\u505A\u597D\u4E86", paused: "\u5148\u505C\u7740", queued: "\u6392\u961F\u4E2D" };
 function Panel({ store: store2, target }) {
   const sheetId2 = store2.current?.sheet.id;
+  const speakerId = store2.current ? resolveSpeaker(store2.current, target) : null;
+  const token = `${sheetId2 ?? ""}|${target.kind}|${"id" in target ? target.id : ""}`;
   const [conv, setConv] = (0, import_react6.useState)(null);
+  const [status, setStatus] = (0, import_react6.useState)(null);
   const [tab, setTab] = (0, import_react6.useState)("talk");
   const [echoes, setEchoes] = (0, import_react6.useState)([]);
   const [text, setText] = (0, import_react6.useState)("");
+  const [error, setError] = (0, import_react6.useState)("");
+  const [loadingMore, setLoadingMore] = (0, import_react6.useState)(false);
+  const [sending, setSending] = (0, import_react6.useState)(false);
   const bodyRef = (0, import_react6.useRef)(null);
-  const key = target.kind === "captain" ? "captain" : `${target.kind}:${target.id}`;
+  const tokenRef = (0, import_react6.useRef)(token);
+  tokenRef.current = token;
+  const alive = () => tokenRef.current === token;
   (0, import_react6.useEffect)(() => {
     setConv(null);
+    setStatus(null);
     setTab("talk");
     setEchoes([]);
     setText("");
+    setError("");
     if (!sheetId2) return;
-    let alive = true;
+    let live = true;
     store2.client.getConversation(sheetId2, target).then((c) => {
-      if (alive) setConv(c);
-    }, () => {
+      if (live) {
+        setConv(c);
+        setStatus(c.status ?? null);
+      }
+    }).catch(() => {
+      if (live) setError("\u8FD9\u6BB5\u5BF9\u8BDD\u6682\u65F6\u8BFB\u4E0D\u51FA\u6765\uFF0C\u8FC7\u4E00\u4F1A\u513F\u518D\u70B9\u4E00\u6B21");
     });
     return () => {
-      alive = false;
+      live = false;
     };
-  }, [sheetId2, key]);
+  }, [token]);
   (0, import_react6.useEffect)(() => {
     if (!sheetId2) return;
     return store2.client.subscribe((p) => {
       if (p.kind !== "conversation" || p.sheetId !== sheetId2) return;
-      if (p.target.kind !== target.kind || p.target.kind === "node" && target.kind === "node" && p.target.id !== target.id) return;
-      setConv((c) => c ? { ...c, messages: p.messages, requirements: p.requirements ?? c.requirements, status: p.status ? { state: p.status, note: c.status?.note ?? "" } : c.status } : c);
-      setEchoes([]);
+      const view = store2.current;
+      if (!view || !samePerson(view, target, p.target)) return;
+      setConv((c) => c ? { ...c, messages: mergeMessages(c.messages, p.messages), requirements: p.requirements ?? c.requirements } : c);
+      setStatus((s) => {
+        if (p.status === void 0) return s;
+        return { state: p.status, note: p.statusNote !== void 0 ? p.statusNote : s?.state === p.status ? s.note : "" };
+      });
+      setEchoes((e2) => e2.filter((m) => !p.messages.some((x) => x.id === m.id)));
     });
-  }, [sheetId2, key]);
+  }, [token]);
+  const node = store2.current?.nodes.find((n) => n.id === speakerId);
+  const shownStatus = status ?? (node ? { state: node.badge.state, note: node.badge.note } : null);
+  const followRef = (0, import_react6.useRef)(true);
+  const toTopRef = (0, import_react6.useRef)(false);
+  const onBodyScroll = () => {
+    const b = bodyRef.current;
+    if (b) followRef.current = b.scrollHeight - b.scrollTop - b.clientHeight < 48;
+  };
+  const newestId = conv?.messages.length ? conv.messages[conv.messages.length - 1].id : void 0;
   (0, import_react6.useEffect)(() => {
-    bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight });
-  }, [conv?.messages.length, echoes.length]);
-  const node = store2.current?.nodes.find((n) => n.id === (target.kind === "node" ? target.id : target.kind === "captain" ? "hermes" : ""));
-  const hue = node ? `var(${accentVar(node.accent)})` : "var(--dsw-alias-state-business-primary)";
-  const status = conv?.status ?? (node ? { state: node.badge.state, note: node.badge.note } : void 0);
-  const stCls = status?.state === "idle" ? "idle" : status?.state === "needs-you" ? "needs-you" : status?.state === "fixing" || status?.state === "negotiating" ? "fixing" : "";
-  const stateLabel = { idle: "\u7A7A\u95F2", working: "\u6B63\u5728\u5DE5\u4F5C", negotiating: "\u6B63\u5728\u5546\u91CF", "needs-you": "\u9700\u8981\u4F60", fixing: "\u6B63\u5728\u6539", done: "\u505A\u597D\u4E86", paused: "\u5148\u505C\u7740", queued: "\u6392\u961F\u4E2D" };
-  const fresh = conv?.requirements?.filter((r) => r.fresh).length ?? 0;
+    const b = bodyRef.current;
+    if (b && followRef.current) b.scrollTo({ top: b.scrollHeight });
+  }, [newestId, echoes.length]);
+  (0, import_react6.useLayoutEffect)(() => {
+    const b = bodyRef.current;
+    if (b && toTopRef.current) {
+      b.scrollTop = 0;
+      toTopRef.current = false;
+    }
+  }, [conv?.messages.length]);
+  async function loadMore() {
+    if (!sheetId2 || !conv?.more || loadingMore) return;
+    const oldest = conv.messages[0];
+    if (!oldest) return;
+    setLoadingMore(true);
+    try {
+      const page = await store2.client.getConversation(sheetId2, target, oldest.id);
+      if (!alive()) return;
+      if (page.messages.length) toTopRef.current = true;
+      followRef.current = false;
+      setConv((c) => c ? { ...c, messages: mergeMessages(page.messages, c.messages), more: page.more } : c);
+    } catch {
+      if (alive()) setError("\u66F4\u65E9\u7684\u8BDD\u6682\u65F6\u8BFB\u4E0D\u51FA\u6765\uFF0C\u8FC7\u4E00\u4F1A\u513F\u518D\u70B9\u4E00\u6B21");
+    } finally {
+      if (alive()) setLoadingMore(false);
+    }
+  }
   async function send() {
     const t = text.trim();
-    if (!t || !conv?.canSend) return;
-    setText("");
-    const targetNode = node?.id;
-    if (!targetNode) return;
-    const r = await store2.send({ type: "node.talk", payload: { nodeId: targetNode, text: t } });
-    if (r.ok && r.echo) setEchoes((e2) => [...e2, r.echo]);
+    if (!t || !conv?.canSend || sending) return;
+    if (!speakerId) {
+      setError("\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86\uFF0C\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
+      return;
+    }
+    setSending(true);
+    setError("");
+    followRef.current = true;
+    const myToken = token;
+    try {
+      const r = await store2.send({ type: "node.talk", payload: { nodeId: speakerId, text: t } });
+      if (!alive()) return;
+      if (r.ok) {
+        setText("");
+        if (r.echo) setEchoes((e2) => [...e2, r.echo]);
+      } else {
+        setError(r.error.whatYouCanDo ? `${r.error.message} \xB7 ${r.error.whatYouCanDo}` : r.error.message);
+      }
+    } catch {
+      if (alive()) setError("\u8FD9\u53E5\u8BDD\u6CA1\u53D1\u51FA\u53BB\uFF0C\u8F93\u5165\u8FD8\u5728\uFF0C\u53EF\u4EE5\u518D\u53D1\u4E00\u6B21");
+    } finally {
+      if (tokenRef.current === myToken) setSending(false);
+    }
   }
+  const hue = node ? `var(${accentVar(node.accent)})` : "var(--dsw-alias-state-business-primary)";
+  const stCls = !shownStatus ? "" : shownStatus.state === "idle" ? "idle" : shownStatus.state === "needs-you" ? "needs-you" : shownStatus.state === "fixing" || shownStatus.state === "negotiating" ? "fixing" : "";
+  const fresh = conv?.requirements?.filter((r) => r.fresh).length ?? 0;
   const messages = [...conv?.messages ?? [], ...echoes.filter((e2) => !conv?.messages.some((m) => m.id === e2.id))];
   return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("aside", { className: "pt-panel", onClick: (e2) => e2.stopPropagation(), children: [
     /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-ph", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "av", style: { ["--h"]: hue }, children: conv?.title?.charAt(0) ?? "\u961F" }),
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "av", style: { ["--h"]: hue }, children: conv?.title?.charAt(0) ?? node?.name?.charAt(0) ?? "\u961F" }),
       /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { style: { minWidth: 0 }, children: [
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "nm", children: conv?.title ?? node?.name ?? "\u2026" }),
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "jb", children: conv?.subtitle ?? node?.duty ?? "" })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "x", onClick: () => store2.talkTo(null), "aria-label": "\u5173\u6389", children: "\u2715" })
     ] }),
-    status && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: `pt-pstatus ${stCls}`, children: [
+    shownStatus && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: `pt-pstatus ${stCls}`, children: [
       /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("i", {}),
       /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("span", { children: [
-        stateLabel[status.state] ?? "",
-        status.note ? `\uFF1A${status.note}` : ""
+        STATE_LABEL[shownStatus.state] ?? "",
+        shownStatus.note ? `\uFF1A${shownStatus.note}` : ""
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-ptabs", children: [
@@ -9913,19 +10097,24 @@ function Panel({ store: store2, target }) {
       ] })
     ] }),
     tab === "talk" ? /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)(import_jsx_runtime3.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-pbody", ref: bodyRef, children: [
-        messages.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-empty", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-pbody", ref: bodyRef, onScroll: onBodyScroll, children: [
+        conv?.more && /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "pt-older", onClick: () => void loadMore(), disabled: loadingMore, children: loadingMore ? "\u6B63\u5728\u8BFB\u2026" : "\u770B\u66F4\u65E9\u7684\u8BDD" }),
+        messages.length === 0 && !error && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-empty", children: [
           "\u70B9\u4E00\u4E0B\u5C31\u80FD\u8DDF\u5B83\u8BF4\u8BDD\u3002",
           /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("br", {}),
           "\u4E0D\u77E5\u9053\u8BF4\u4EC0\u4E48\uFF1F\u4E0B\u9762\u6709\u4E09\u53E5\u73B0\u6210\u7684\u3002"
         ] }),
-        messages.map((m) => m.by === "system" ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "pt-msg sys", children: m.text }, m.id) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: `pt-msg ${m.by === "user" ? "u" : "a"}`, title: hm(m.at), children: m.text }, m.id)),
+        messages.map((m) => m.by === "system" ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "pt-msg sys", children: displayText(m.text) }, m.id) : /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: `pt-msg ${m.by === "user" ? "u" : "a"}`, title: hm(m.at), children: displayText(m.text) }, m.id)),
         messages.filter((m) => m.change).slice(-1).map((m) => /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-rec", children: [
           /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { children: m.change.note }),
           /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("b", { onClick: () => store2.undo(m.change.id), children: "\u64A4\u9500" })
         ] }, `r${m.id}`))
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-pin", children: [
+        error && /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-perr", role: "alert", children: [
+          error,
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", onClick: () => setError(""), children: "\u77E5\u9053\u4E86" })
+        ] }),
         /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "pt-chips", children: (conv?.quickReplies ?? []).map((q) => /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "pt-chip", onClick: () => setText(q), children: q }, q)) }),
         /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: `box${text ? " focus" : ""}`, children: [
           /* @__PURE__ */ (0, import_jsx_runtime3.jsx)(
@@ -9943,7 +10132,7 @@ function Panel({ store: store2, target }) {
               }
             }
           ),
-          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "pt-btn", disabled: !conv?.canSend || !text.trim(), onClick: () => void send(), children: "\u53D1\u9001" })
+          /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "pt-btn", disabled: !conv?.canSend || !text.trim() || sending, onClick: () => void send(), children: sending ? "\u53D1\u9001\u4E2D" : "\u53D1\u9001" })
         ] })
       ] })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("div", { className: "pt-pbody", children: [
@@ -9954,11 +10143,16 @@ function Panel({ store: store2, target }) {
           r.text,
           r.fresh ? /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("span", { className: "fresh", style: { marginLeft: 6, fontSize: 11, color: "var(--dsw-alias-state-business-primary)" }, children: "\u521A\u521A\u52A0\u7684" }) : null
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "rm", onClick: () => void store2.send({ type: "node.setRequirements", payload: { nodeId: node.id, texts: [r.text], mode: "remove" } }), children: "\u5220\u6389" })
+        /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("button", { type: "button", className: "rm", onClick: () => void store2.send({ type: "node.setRequirements", payload: { nodeId: speakerId, texts: [r.text], mode: "remove" } }), children: "\u5220\u6389" })
       ] }, i)),
       /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("div", { className: "pt-note-hint", children: "\u8FD9\u4E9B\u90FD\u662F\u5B83\u8BB0\u4F4F\u7684\u8981\u6C42\uFF0C\u5168\u662F\u4EBA\u8BDD\u53E5\u5B50\uFF0C\u968F\u624B\u80FD\u6539\u3002" })
     ] })
   ] });
+}
+function samePerson(view, panel, push) {
+  const a = resolveSpeaker(view, panel);
+  const b = resolveSpeaker(view, push);
+  return a !== null && a === b;
 }
 
 // src/client/ui/Toc.tsx
@@ -10706,6 +10900,14 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-picon svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
 @media (prefers-reduced-motion:reduce){.pt-page *,.pt-toc *,.pt-status *{animation:none!important;transition:none!important}}
+
+/* \u5BF9\u8BDD\u9762\u677F\uFF1A\u66F4\u65E9\u7684\u8BDD / \u51FA\u9519\u63D0\u793A */
+.pt-older{align-self:center;height:26px;padding:0 12px;border-radius:999px;border:1px solid var(--dsw-alias-border-l4);background:transparent;color:var(--dsw-alias-link);font-size:12.5px;font-weight:600;cursor:pointer;font-family:inherit;flex:none}
+.pt-older:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.pt-older:disabled{opacity:.5;cursor:default}
+.pt-perr{display:flex;align-items:flex-start;gap:8px;margin:0 0 8px;padding:8px 10px;border-radius:10px;background:var(--dsw-alias-interactive-bg-hover-danger);color:var(--dsw-alias-state-error-primary);font-size:12.5px;line-height:1.45}
+.pt-perr button{margin-left:auto;border:0;background:transparent;padding:0;font:inherit;font-weight:600;color:inherit;cursor:pointer;flex:none}
+
 `;
 var styleEl = null;
 function mountStyles(flowCss) {
