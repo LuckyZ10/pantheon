@@ -35,6 +35,7 @@ export const UNDOABLE: ReadonlySet<ChangeKind> = new Set<ChangeKind>([
   'edge.connected', 'edge.disconnected', 'edge.reconnected', 'edge.cut', 'edge.removed', 'edge.retargeted', 'edge.contract-changed',
   'domain.created', 'domain.member-joined', 'domain.member-left', 'domain.settings-changed',
   'annotation.created', 'annotation.cancelled', 'cognition.updated',
+  'negotiation.agreed', 'negotiation.decided',
   'layout.node-moved', 'node.renamed', 'domain.renamed', 'domain.shape-changed', 'sheet.renamed',
 ])
 

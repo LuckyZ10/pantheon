@@ -484,6 +484,67 @@ test('商量命令：加轮会继续、叫停会停、插话会送达双方', as
   assert.equal(decide.ok, false)
 })
 
+test('仲裁和用户决定：都把结果写回连线，并且能撤销', async () => {
+  const { kernel, agents, members, store } = await startedTeam()
+  const jia = members[0]!
+  const edge = kernel.ctx.edgesOf('demo').find((item) => item.to === jia.id)!
+  const initialContract = edge.contract.what
+  const opened = await kernel.raiseIssue(`s-${jia.id}`, edge.id, '缺一份数据', '请补数据', 'call-raise-decide')
+  agents.reply('s-captain', `商量 ${opened.negotiationId}：这版先补一份`)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  for (let round = 2; round <= 5; round += 1) {
+    agents.reply(`s-${jia.id}`, `商量 ${opened.negotiationId}：提议 A 第${round}轮`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    agents.reply('s-captain', `商量 ${opened.negotiationId}：提议 B 第${round}轮`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  const record = () => store.negotiations.get(opened.negotiationId)!
+  assert.equal(record().status, 'escalated')
+
+  const captainDecision = await kernel.decideNegotiation('s-captain', opened.negotiationId, '队长定稿：先交资料清单', '下游必须先知道缺什么')
+  assert.equal(store.edges.get(edge.id)?.contract.what, '队长定稿：先交资料清单')
+  assert.equal(record().status, 'decided')
+  assert.equal(store.changes.get(captainDecision.changeId)?.by.kind, 'node')
+  assert.equal((await kernel.read('getSheet', { id: 'demo' }) as SheetView).undo.available, true)
+
+  const undoCaptain = await kernel.command({ commandId: 'undo-captain-decision', sheetId: 'demo', type: 'undo', payload: { changeId: captainDecision.changeId } })
+  assert.equal(undoCaptain.ok, true)
+  assert.equal(store.edges.get(edge.id)?.contract.what, initialContract)
+  assert.equal(record().status, 'escalated')
+
+  const userDecision = await kernel.command({ commandId: 'user-decision', sheetId: 'demo', type: 'negotiation.decide', payload: { id: opened.negotiationId, choice: 'b' } })
+  assert.equal(userDecision.ok, true)
+  assert.equal(store.edges.get(edge.id)?.contract.what, '提议 A 第5轮')
+  assert.equal(record().status, 'decided')
+  const undoUser = await kernel.command({ commandId: 'undo-user-decision', sheetId: 'demo', type: 'undo', payload: { changeId: userDecision.changeId } })
+  assert.equal(undoUser.ok, true)
+  assert.equal(store.edges.get(edge.id)?.contract.what, initialContract)
+  assert.equal(record().status, 'escalated')
+})
+
+
+
+
+
+test('队员 agree：默认把最后提议写回连线，且结果可撤销', async () => {
+  const { kernel, agents, members, store } = await startedTeam()
+  const jia = members[0]!
+  const edge = kernel.ctx.edgesOf('demo').find((item) => item.to === jia.id)!
+  const original = edge.contract.what
+  const opened = await kernel.raiseIssue(`s-${jia.id}`, edge.id, '缺一份数据', '请补数据', 'call-raise-agree')
+  agents.reply('s-captain', `商量 ${opened.negotiationId}：改成按清单交`)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const agree = await kernel.agree(`s-${jia.id}`, opened.negotiationId, {})
+  assert.equal(store.negotiations.get(opened.negotiationId)?.status, 'agreed')
+  assert.equal(store.edges.get(edge.id)?.contract.what, '改成按清单交')
+  assert.equal(store.edges.get(edge.id)?.contract.changeId, agree.changeId)
+  assert.equal(store.negotiations.get(opened.negotiationId)?.outcome?.changeId, agree.changeId)
+  const undo = await kernel.command({ commandId: 'undo-agreement', sheetId: 'demo', type: 'undo', payload: { changeId: agree.changeId } })
+  assert.equal(undo.ok, true)
+  assert.equal(store.negotiations.get(opened.negotiationId)?.status, 'open')
+  assert.equal(store.edges.get(edge.id)?.contract.what, original)
+})
+
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {
   assert.equal(say('你', '改了', 'x', '把节点挪了一下').text, '把队员挪了一下')
   assert.equal(say('你', '改了', 'x', '连线数据报错了').text, '连线东西遇到一个问题了')

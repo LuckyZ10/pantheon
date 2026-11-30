@@ -111,6 +111,25 @@ export function memberTools(kernel: Kernel, log: LoggerPort): DshToolDefinition[
       },
     }),
     defineTool({
+      name: 'decide_negotiation',
+      description: '你是这张图纸的队长，商量满预算升级给你后，用这个工具给出你能决定的交付约定和简短理由。只有取决于用户本人意愿的事才向上报告，请用宿主的 ask_user_question 工具让树根问用户。',
+      parameters: {
+        negotiation_id: { type: 'string', required: true, description: '商量编号' },
+        decision: { type: 'string', required: true, description: '最终采用的交付约定' },
+        reason: { type: 'string', required: true, description: '为什么这样定' },
+      },
+      output,
+      async execute(args, exec) {
+        try {
+          await kernel.decideNegotiation(sessionOf(exec), String(args.negotiation_id), String(args.decision), String(args.reason))
+          return '你的决定已写回连线，双方会收到通知；它记在改动里，可以撤销。'
+        } catch (error) {
+          log.warn(`pantheon: decide_negotiation failed: ${String(error)}`)
+          return refusal(error)
+        }
+      },
+    }),
+    defineTool({
       name: 'ack_annotation',
       description: '你收到了一条以「[批注 #编号]」开头的话：先回一句你打算怎么改，然后去改。',
       parameters: {

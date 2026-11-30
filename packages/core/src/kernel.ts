@@ -915,16 +915,25 @@ export class Kernel implements PantheonBackend {
       case 'negotiation.decide': {
         const negotiation = this.requireNegotiation(sheetId, envelope.payload.id)
         if (negotiation.status !== 'escalated') throw new KernelError('conflict', '这场商量还没轮到用户定', '等队长把它带来')
-        const answer = envelope.payload.choice === 'a' || envelope.payload.choice === 'b' ? undefined : envelope.payload.choice.text
+        const chosenText = envelope.payload.choice === 'a' || envelope.payload.choice === 'b'
+          ? negotiation.rounds.flatMap((round) => round.turns).filter((turn) => turn.by === negotiation.parties[envelope.payload.choice === 'a' ? 0 : 1]).at(-1)?.text
+          : envelope.payload.choice.text
+        const answer = chosenText ?? negotiation.topic
+        const edge = negotiation.about.kind === 'edge' ? this.store.edges.get(negotiation.about.id) : undefined
         return (changeId) => {
-          const said = say('你', '定了这场商量', negotiation.topic, `你定了这场商量${answer === undefined ? '' : `：${excerpt(answer)}`}`)
+          const said = say('你', '定了这场商量', negotiation.topic, `你定了这场商量：${excerpt(answer)}`)
+          const writes: Write[] = [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, status: 'decided', outcome: { kind: edge === undefined ? 'external-question' as const : 'contract-change' as const, changeId } } }]
+          if (edge !== undefined) writes.push({ table: 'edges', key: edge.id, value: { ...edge, contract: { ...edge.contract, what: answer, version: edge.contract.version + 1, changedBy: 'negotiation', changeId } } })
           return {
             kind: 'negotiation.decided',
             by,
             said,
-            writes: [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, status: 'decided', outcome: { kind: 'external-question', changeId } } }],
+            writes,
             toast: said.text,
-            after: () => this.notifyParties(negotiation, `[商量 #${negotiation.id}] 你定了：${answer ?? '按队长的建议来'}。接着干。`),
+            after: async () => {
+              await this.notifyParties(negotiation, `[商量 #${negotiation.id}] 你定了：${answer}。接着干。`)
+              this.pushNegotiation(negotiation.id)
+            },
           }
         }
       }
@@ -1194,14 +1203,15 @@ export class Kernel implements PantheonBackend {
   }
 
   /** 队员那一侧触发的改动：和用户的是同一条流水、同一套撤销。必须在图纸的队里跑。 */
-  private commitAs(sheet: SheetRecord, by: ChangeActor, kind: ChangeKind, said: Said, writes: Write[], withPush = true): Promise<ChangeRecord> {
+  private commitAs(sheet: SheetRecord, by: ChangeActor, kind: ChangeKind, said: Said, writes: Write[] | ((changeId: string) => Write[]), withPush = true): Promise<ChangeRecord> {
     return this.enqueue(sheet.id, async () => {
       const seq = await this.nextSeq()
       const id = `${sheet.id}_${seq}`
       const at = this.clock.now()
       const current = this.store.sheets.get(sheet.id) as SheetRecord
-      const suppliedSheet = writes.find((w) => w.table === 'sheets')?.value as Partial<SheetRecord> | undefined
-      const otherWrites = writes.filter((w) => w.table !== 'sheets')
+      const resolved = typeof writes === 'function' ? writes(id) : writes
+      const suppliedSheet = resolved.find((w) => w.table === 'sheets')?.value as Partial<SheetRecord> | undefined
+      const otherWrites = resolved.filter((w) => w.table !== 'sheets')
       const all = [...otherWrites, { table: 'sheets' as const, key: sheet.id, value: { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at } }]
       const change: ChangeRecord = { id, sheetId: sheet.id, seq, at, by, kind, before: await this.beforeOf(all), after: all, note: said.text, applied: false }
       await this.store.changes.put(id, change)
@@ -1423,26 +1433,49 @@ export class Kernel implements PantheonBackend {
     if (negotiation.status !== 'open') return Promise.reject(new KernelError('conflict', '这场商量已经收尾了', ''))
     const sheet = this.store.sheets.get(negotiation.sheetId) as SheetRecord
     const edge = negotiation.about.kind === 'edge' ? this.store.edges.get(negotiation.about.id) : undefined
-    const said = say(named(node.name), '和对方商量好了', negotiation.topic, `${named(node.name)}和${named(this.store.nodes.get(negotiation.parties.find((p) => p !== node.id) ?? '')?.name ?? '对方')}商量好了：${excerpt(proposal.what ?? negotiation.topic)}`)
-    const writes: Write[] = [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, status: 'agreed' as const, awaitingNodeId: undefined, outcome: { kind: 'contract-change' as const } } }]
-    if (edge !== undefined && proposal.what !== undefined) {
-      writes.push({ table: 'edges', key: edge.id, value: { ...edge, contract: { ...edge.contract, what: proposal.what, terms: proposal.terms ?? edge.contract.terms, version: edge.contract.version + 1, changedBy: 'negotiation' as const } } })
-    }
-    if (proposal.pit !== undefined && proposal.fix !== undefined) {
-      const pitId = newId('a')
-      writes.push({ table: 'annotations', key: pitId, value: { id: pitId, sheetId: sheet.id, kind: 'pit', anchor: { kind: 'edge', id: negotiation.about.id }, text: proposal.pit, fix: proposal.fix, author: 'user', createdAt: this.clock.now(), status: 'filled', replies: [], changes: [] } satisfies AnnotationRecord })
-    }
-    return this.commitAs(sheet, { kind: 'negotiation', id: negotiation.id }, 'negotiation.agreed', said, writes)
+    const agreedWhat = proposal.what ?? negotiation.rounds.flatMap((round) => round.turns).at(-1)?.text ?? negotiation.topic
+    const said = say(named(node.name), '和对方商量好了', negotiation.topic, `${named(node.name)}和${named(this.store.nodes.get(negotiation.parties.find((p) => p !== node.id) ?? '')?.name ?? '对方')}商量好了：${excerpt(agreedWhat)}`)
+    const pitId = proposal.pit !== undefined && proposal.fix !== undefined ? newId('a') : undefined
+    return this.commitAs(sheet, { kind: 'negotiation', id: negotiation.id }, 'negotiation.agreed', said, (changeId) => {
+      const writes: Write[] = [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, status: 'agreed' as const, awaitingNodeId: undefined, outcome: { kind: 'contract-change' as const, changeId } } }]
+      if (edge !== undefined) {
+        writes.push({ table: 'edges', key: edge.id, value: { ...edge, contract: { ...edge.contract, what: agreedWhat, terms: proposal.terms ?? edge.contract.terms, version: edge.contract.version + 1, changedBy: 'negotiation' as const, changeId } } })
+      }
+      if (pitId !== undefined && proposal.pit !== undefined && proposal.fix !== undefined) {
+        writes.push({ table: 'annotations', key: pitId, value: { id: pitId, sheetId: sheet.id, kind: 'pit', anchor: { kind: 'edge', id: negotiation.about.id }, text: proposal.pit, fix: proposal.fix, author: 'user', createdAt: this.clock.now(), status: 'filled', replies: [], changes: [changeId] } satisfies AnnotationRecord })
+      }
+      return writes
+    })
       .then(async (change) => {
-        const newContract = proposal.what !== undefined && edge !== undefined ? `以后这根线上交的是：${proposal.what}${(proposal.terms ?? edge.contract.terms).length > 0 ? `。约定：${(proposal.terms ?? edge.contract.terms).join('；')}` : ''}` : ''
+        const newContract = edge !== undefined ? `以后这根线上交的是：${agreedWhat}${(proposal.terms ?? edge.contract.terms).length > 0 ? `。约定：${(proposal.terms ?? edge.contract.terms).join('；')}` : ''}` : ''
         await this.notifyParties(negotiation, `[商量 #${negotiation.id}] 商量好了。${newContract}接着干。`)
         await this.pushNegotiation(negotiation.id)
         return { changeId: change.id }
       })
   }
 
-  /**
-   * 队员回话落在会话里时，内核从这边接手记轮（negotiation-runtime §3.3）：
+  /** 队长（树根）能处理的仲裁直接写回连线；只有用户知道的事由队长调用 DSH 的 ask_user_question。 */
+  decideNegotiation(sessionId: string, negotiationId: string, decision: string, reason: string): Promise<{ changeId: string }> {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined || node.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能定这场商量', '把两边的主意交给队长'))
+    const negotiation = this.store.negotiations.get(negotiationId)
+    if (negotiation === undefined || negotiation.sheetId !== node.sheetId) return Promise.reject(new KernelError('unknown', '这场商量不在了', '回到图纸再点一次'))
+    if (negotiation.status !== 'escalated') return Promise.reject(new KernelError('conflict', '这场商量还没升给队长', '等它们谈满次数'))
+    const edge = negotiation.about.kind === 'edge' ? this.store.edges.get(negotiation.about.id) : undefined
+    const sheet = this.store.sheets.get(node.sheetId) as SheetRecord
+    const said = say(named(node.name), '定了这场商量', negotiation.topic, `${named(node.name)}定了这场商量：${excerpt(decision)}`)
+    return this.commitAs(sheet, { kind: 'node', id: node.id }, 'negotiation.decided', said, (changeId) => {
+      const writes: Write[] = [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, status: 'decided', outcome: { kind: edge === undefined ? 'external-question' : 'contract-change', changeId } } }]
+      if (edge !== undefined) writes.push({ table: 'edges', key: edge.id, value: { ...edge, contract: { ...edge.contract, what: decision, version: edge.contract.version + 1, changedBy: 'negotiation', changeId } } })
+      return writes
+    }).then(async (change) => {
+      await this.notifyParties(negotiation, `[商量 #${negotiation.id}] 队长定了：${decision}。理由：${reason}。接着干。`)
+      this.pushNegotiation(negotiation.id)
+      return { changeId: change.id }
+    })
+  }
+
+  /** 队员回话落在会话里时，内核从这边接手记轮（negotiation-runtime §3.3）：
    * 只认 awaitingNodeId 那位、以「商量 #id」开头的话——确定信号，不靠猜。
    * 一轮 = 双方各一句；记满 budget 轮没人 agree → escalated，不再转发，报队长。
    */
