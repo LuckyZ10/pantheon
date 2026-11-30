@@ -12,6 +12,7 @@ function fakeAgents(): AgentPort & {
   sent: Array<{ node: NodeRef; text: string; marker: Marker }>
   reply(sessionId: string, text: string): void
   setStatus(sessionId: string, running: boolean): void
+  seedHistory(sessionId: string, count: number): void
   failNextSend?: Error
   running: Set<string>
 } {
@@ -33,6 +34,9 @@ function fakeAgents(): AgentPort & {
     setStatus(sessionId, value) {
       if (value) running.add(sessionId); else running.delete(sessionId)
       for (const l of statusListeners) l(sessionId, { live: true, running: value })
+    },
+    seedHistory(sessionId, count) {
+      spoken.set(sessionId, Array.from({ length: count }, (_, i) => ({ id: `h${i}`, by: 'node' as const, text: `历史 ${i}`, at: new Date(1_700_000_000_000 + i * 1000).toISOString(), seq: i })))
     },
     async send(node, text, marker) {
       if (self.failNextSend !== undefined) { const error = self.failNextSend; self.failNextSend = undefined; throw error }
@@ -344,6 +348,140 @@ test('写到一半崩了：重启后补齐，或者标出来，不许悄悄丢',
   const third = new Kernel({ store, agents: first.agents })
   await third.start()
   assert.equal(store.changes.get(recorded.id)?.applied, true)
+})
+
+test('对话分页：0、49、50、51、121 条与第三页、无效游标都如实', async () => {
+  for (const count of [0, 49, 50, 51, 121]) {
+    const agents = fakeAgents()
+    const store = createMemoryStore()
+    const kernel = new Kernel({ store, agents })
+    await kernel.start()
+    await kernel.importTeam(SPEC)
+    const team = kernel.teamOf('demo')!
+    const jia = team.members[0]!
+    await kernel.attachSession(jia.id, 's-history')
+    agents.seedHistory('s-history', count)
+    const read = (beforeMessageId?: string) => kernel.read('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'node', id: jia.id }), ...(beforeMessageId === undefined ? {} : { beforeMessageId }) }) as Promise<{ messages: Array<{ id: string }>; more: boolean }>
+    const first = await read()
+    assert.equal(first.messages.length, Math.min(count, 50), `${count} first page`)
+    assert.equal(first.more, count > 50, `${count} more`)
+    if (count > 50) {
+      const cursor = first.messages[0]!.id
+      const second = await read(cursor)
+      assert.equal(second.messages.length, Math.min(count - 50, 50), `${count} second page`)
+      if (count > 100) {
+        const third = await read(second.messages[0]!.id)
+        assert.equal(third.messages.length, count - 100, `${count} third page`)
+        assert.equal(third.more, false)
+      }
+    }
+    await assert.rejects(read('not-a-real-message'), /翻不到那一页了/)
+  }
+})
+
+test('队长回话推送：以真实 node 目标发出，同时保留 captain 兼容别名', async () => {
+  const { kernel, agents, got, captain } = await startedTeam()
+  agents.reply('s-captain', '队长回话')
+  await new Promise((r) => setTimeout(r, 20))
+  const pushes = got.of('conversation').slice(-2)
+  assert.deepEqual(pushes.map((p) => p.target), [{ kind: 'node', id: captain.id }, { kind: 'captain' }])
+  assert.equal(pushes[0]?.status, 'idle')
+  assert.equal(typeof pushes[0]?.statusNote, 'string')
+})
+
+test('商量中继：开场算上半轮，回复计入完整一轮，到预算就升级并停下转发', async () => {
+  const { kernel, agents, got, members } = await startedTeam()
+  const jia = members[0]!
+  const edge = kernel.teamOf('demo')!.members.map((member) => member.id).find((id) => id !== jia.id)
+  const fromCaptain = kernel.ctx.edgesOf('demo').find((item) => item.to === jia.id)!
+
+  const opened = await kernel.raiseIssue(`s-${jia.id}`, fromCaptain.id, '缺一份数据', '请补数据', 'call-raise')
+  const record = () => kernel.ctx.negotiationsOf('demo')[0]!
+  assert.equal(opened.negotiationId, record().id)
+  assert.equal(record().rounds.length, 1)
+  assert.deepEqual(record().rounds[0]!.turns.map((turn) => turn.by), [jia.id])
+  assert.equal(record().rounds[0]!.turns[0]!.messageId, 'call-raise')
+  assert.equal(record().awaitingNodeId, fromCaptain.from)
+  assert.equal(record().budget, 5)
+  assert.equal(agents.sent.filter((sent) => sent.marker.kind === 'negotiation').length, 1)
+
+  agents.reply('s-captain', `商量 ${record().id}：这版不够，补两份`)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(record().rounds.length, 1)
+  assert.equal(record().rounds[0]!.turns.length, 2)
+  assert.equal(record().awaitingNodeId, jia.id)
+  assert.equal(record().status, 'open')
+  const forwarded = agents.sent.filter((sent) => sent.node.sessionId === `s-${jia.id}` && sent.text.includes('补两份'))
+  assert.equal(forwarded.length, 1)
+  assert.equal(got.of('negotiation.turn').at(-1)?.view.round, 1)
+
+  for (let round = 2; round <= 5; round += 1) {
+    agents.reply(`s-${jia.id}`, `商量 ${record().id}：第 ${round} 轮我仍要数据`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(record().rounds.length, round)
+    agents.reply('s-captain', `商量 ${record().id}：第 ${round} 轮仍不能补`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(record().status, round < 5 ? 'open' : 'escalated')
+  }
+  assert.equal(record().rounds.every((round) => round.turns.length === 2), true)
+  assert.equal(record().awaitingNodeId, undefined)
+  assert.equal(agents.sent.filter((sent) => sent.marker.kind === 'negotiation' && sent.node.sessionId === `s-${jia.id}`).length, 4)
+  const escalatedNotice = agents.sent.findLast((sent) => sent.node.sessionId === 's-captain' && sent.marker.kind === 'task')
+  assert.match(escalatedNotice?.text ?? '', /商量了5轮没谈拢/)
+  const turnCount = got.of('negotiation.turn').length
+  agents.reply(`s-${jia.id}`, `商量 ${record().id}：再补一句也不该继续转发`)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(record().status, 'escalated')
+  assert.equal(record().rounds.length, 5)
+  assert.equal(got.of('negotiation.turn').length, turnCount)
+
+  const status = await kernel.negotiationStatus('s-captain', record().id)
+  assert.deepEqual(status.map((row) => [row['round'], row['budget'], row['status']]), [[5, 5, 'escalated']])
+  assert.equal(edge !== undefined, true)
+})
+
+test('商量命令：加轮会继续、叫停会停、插话会送达双方', async () => {
+  const { kernel, agents, members } = await startedTeam()
+  const jia = members[0]!
+  const edge = kernel.ctx.edgesOf('demo').find((item) => item.to === jia.id)!
+  const opened = await kernel.raiseIssue(`s-${jia.id}`, edge.id, '缺一份数据', '请补数据', 'call-raise-commands')
+  const record = () => kernel.ctx.negotiationsOf('demo')[0]!
+  agents.reply('s-captain', `商量 ${opened.negotiationId}：不行`)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  for (let round = 2; round <= 5; round += 1) {
+    agents.reply(`s-${jia.id}`, `商量 ${opened.negotiationId}：第 ${round} 轮`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    agents.reply('s-captain', `商量 ${opened.negotiationId}：第 ${round} 轮回复`)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  assert.equal(record().status, 'escalated')
+
+  const grant = await kernel.command({ commandId: 'grant-1', sheetId: 'demo', type: 'negotiation.grant', payload: { id: opened.negotiationId, rounds: 2 } })
+  assert.equal(grant.ok, true)
+  assert.equal(record().status, 'open')
+  assert.equal(record().budget, 7)
+  assert.equal(record().awaitingNodeId, record().openedBy)
+  assert.equal(agents.sent.some((sent) => sent.marker.kind === 'negotiation' && sent.text.includes('用户多给了2次商量')), true)
+
+  agents.reply(`s-${jia.id}`, `商量 ${opened.negotiationId}：第 6 轮我仍要数据`)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(record().rounds.length, 6)
+
+  const talk = await kernel.command({ commandId: 'talk-1', sheetId: 'demo', type: 'negotiation.talk', payload: { id: opened.negotiationId, text: '先按两份走' } })
+  assert.equal(talk.ok, true)
+  const notice = agents.sent.filter((sent) => sent.text.includes('先按两份走'))
+  assert.equal(notice.length, 2)
+
+  const pause = await kernel.command({ commandId: 'pause-1', sheetId: 'demo', type: 'negotiation.pause', payload: { id: opened.negotiationId } })
+  assert.equal(pause.ok, true)
+  assert.equal(record().status, 'cancelled')
+  assert.equal(record().awaitingNodeId, undefined)
+  agents.reply('s-captain', `商量 ${opened.negotiationId}：停后的迟到话`)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(record().rounds.length, 6)
+
+  const decide = await kernel.command({ commandId: 'decide-1', sheetId: 'demo', type: 'negotiation.decide', payload: { id: opened.negotiationId, choice: { text: '按两份走' } } })
+  assert.equal(decide.ok, false)
 })
 
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {

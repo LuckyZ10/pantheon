@@ -92,9 +92,17 @@ export interface DshSubagentActivation {
   readonly messageId?: string
   dispose(): Promise<void>
 }
+export interface DshSubagentPromptRequest {
+  readonly requestId: string
+  readonly childSessionId: string
+  readonly delivery: 'queue' | 'steer'
+  readonly content: readonly { readonly type: 'text'; readonly text: string }[]
+}
 export interface DshSubagents {
   startActivation(spec: DshSubagentActivationSpec): Promise<DshSubagentActivation>
   sendMessage(sender: DshAgent, targetId: string, content: readonly DshContentBlock[], options: { readonly signal: AbortSignal }): Promise<string>
+  /** DSH 的用户来源投递路径；即使目标冷着，也会恢复后写入 user/message，再队列唤醒。 */
+  prompt(request: DshSubagentPromptRequest, signal: AbortSignal): Promise<{ readonly messageId: string }>
 }
 
 /** dsh-tools/src/index.ts ToolDefinition 要的 output（ds-bot 同样的写法）。 */
@@ -104,6 +112,7 @@ export interface DshToolOutput {
 }
 export interface DshToolExec {
   readonly agent?: DshAgent
+  readonly callId: string
   readonly signal?: AbortSignal
 }
 export interface DshToolDefinition {
