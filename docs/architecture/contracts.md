@@ -15,6 +15,8 @@
 - **每条推送都带“改了什么、改之前是什么”。** 所以“撤销”“看看前后”不用再问后台。
 - **图纸页右边的对话面板是我们自己画的**（Athena 定的）。读消息、发消息、常用的几句话、“给它的要求”页签，都走后台接口。样子照工作台右侧栏做。
 - **Iris 这边看不到任何工作台（DSH）的东西。** 后台把 DSH 的接口全包在一层里面。以后换成不用装的版本，Iris 一行不用改。
+- **“派了”和“动了”分得清。** 每件活有四种样子：在等锁、已投递、在干、已完成。在等锁的，卡片上写明在等谁、排第几，有三个动作：叫停、换人、让它先干别的。“空闲”只在真的没活时才出现。（2026-12-01 加）
+- **队长压垮了，总目录上看得到。** 每张图纸卡带着队长的负荷：几条回报没读、几件活没收回、静默多久。过线标“需要母体”。（2026-12-01 加）
 
 ---
 
@@ -55,6 +57,7 @@ type SheetView = {
   canRun: boolean                     // 「试一次」亮不亮
   run?: { id: RunId; startedAt: string; costSoFar: string }   // 进行中的这一轮（Athena 清单一.14：实时花费）
   deliveries: DeliveryView[]          // 做好了的结果（Athena 清单 §1）
+  locks: LockView[]                   // 这张图纸此刻的锁：谁占着什么、后面排着几件（2026-12-01 加，W87）
 }
 type DeliveryView = { name: string; kind: 'file' | 'preview'; note: string; howToOpen: string }
 //   「做好的 PPT · 一份文件 · 点开下载」。全人话。
@@ -74,9 +77,27 @@ type NodeView = {
   hoardSummary?: string               // 「2 件：3 张图、一段进度说明」（Athena 清单一.8：数量与内容摘要）
   fixingEta?: number                  // 秒。它自己报的“两分钟”（Athena 清单一.6）
   missingTools?: string[]             // 「缺：会画图」——宿主没有这项本事
+  tasks: TaskView[]                   // 这位队员身上的活（2026-12-01 加，W87）。没有活、也不在等锁才是“空闲”
   can: { talk: boolean; annotate: boolean; depart: boolean; requirements: boolean }
 }
-type NodeState = 'idle' | 'working' | 'negotiating' | 'needs-you' | 'fixing' | 'done' | 'paused' | 'queued'
+type NodeState = 'idle' | 'working' | 'negotiating' | 'needs-you' | 'fixing' | 'done' | 'paused' | 'queued' | 'waiting-lock'
+//   waiting-lock（2026-12-01 加）：在等锁。永远不能画成“空闲”。要紧程度和角标怎么取见 negotiation-runtime §1.1
+
+type TaskId = string
+type TaskView = {
+  id: TaskId
+  title: string                       // 人话：「重排第 3 页」
+  delivery: 'waiting-lock' | 'delivered' | 'running' | 'done' | 'shelved'
+  //   在等锁 / 已投递 / 在干 / 已完成 / 先放着。四种真实样子，图上一眼分清（W87）
+  outcome?: 'handed-over' | 'stopped' | 'failed'   // 只有 done 时有：已交出去 / 叫停了 / 没做成
+  waitingFor?: { kind: 'teammate' | 'fact' | 'workspace' | 'capacity'; holderName: string; position: number; since: string; label: string }
+  //   「在等「会调研」改完那根线 · 排第 2」。label 是整句人话，界面照抄
+  locks: { kind: 'fact' | 'workspace'; label: string }[]   // 这件活此刻占着什么
+  since: string; updatedAt: string
+  can: { stop: boolean; reassign: boolean; shelve: boolean }   // 后台算，界面不自己判断
+}
+type LockView = { kind: 'teammate' | 'fact' | 'workspace' | 'capacity'; label: string; holderTaskId: TaskId; holderName: string; since: string; waiting: number }
+//   现在每把锁在谁手里、后面排着几件。放在 SheetView.locks
 
 type EdgeView = {
   id: EdgeId; from: NodeId; to: NodeId
@@ -149,7 +170,11 @@ interface PantheonClient {
   //   SheetSummary = { id; name: string; purpose: string; status; statusLabel
   //                  ; counts: { working; negotiating; needsYou; freshLessons; pendingPits }
   //                  ; members: { name: string; duty: string }[]   // 名单（不大）。搜索“它做的事”要靠它（Athena 清单 §9）
-  //                  ; domains: number; inherited: number; openedAt: string; isMother: boolean }
+  //                  ; domains: number; inherited: number; openedAt: string; isMother: boolean
+  //                  ; captain: CaptainLoad }   // 2026-12-01 加，W87：这位队长的负荷
+  //   CaptainLoad = { unreadReports: number; openDelegations: number; silenceSeconds: number
+  //                 ; level: 'ok' | 'watch' | 'over' }
+  //   三个数由内核从已提交的事件算（negotiation-runtime §3.9）。level 'over' 时总目录卡片标“需要母体”；'watch' 标“队长有点忙”
   //   pendingPits = 这支队伍自己还没填完的坑（场景 k 的“有新坑 3”）。和 freshLessons（母体新经验）是两回事（Athena 清单 §8）。
   //   总目录卡片 + 左右“耳朵”的预览都从这来（场景 j/k）。耳朵预览只给文字摘要，不给缩略图（Athena 定案）。
 
@@ -196,7 +221,8 @@ interface PantheonClient {
   // —— 母体 ——
   getMother(): Promise<MotherView>
   //   MotherView = { domains: { id; name; gives; settings: SettingView[] }[]
-  //               ; lessons: LessonView[]; newLessonCount: number; skills: { id; name; description; source }[] }
+  //               ; lessons: LessonView[]; newLessonCount: number; skills: { id; name; description; source }[]
+  //               ; captains: (CaptainLoad & { sheetId: SheetId; name: string })[] }   // 2026-12-01 加，W87：母体督察各队长的全貌
   //   LessonView = { id; pit; fix; fromSheetName; usedBy: { sheetName; how }[]; version; deprecated?: boolean }
 
   // —— 先问后果 ——
@@ -310,6 +336,21 @@ type ErrorCode = 'not-connected' | 'edge-missing' | 'node-busy' | 'budget-exhaus
 | `restoreTo` | `{ version }` | persistence 4.2：快照 + 重放 |
 
 **撤销粒度 = 界面上一个 toast。** 所有可撤销动作共用一个撤销栈（跨加人 / 连线 / 商量改动）。`Push.toast` 带 `changeId`，每条提示上的“撤销”撤它自己那条（Athena 清单 §7）。
+
+### 3.9 任务与锁：在等锁时能做什么（2026-12-01 加，W87）
+
+活怎么走、锁怎么拿见 negotiation-runtime §2.5 和 hypergraph-model §2.10。这里只定用户按的那三下。**活的四种样子（在等锁 / 已投递 / 在干 / 已完成）走 `SheetView.nodes[].tasks`，随 `sheet.changed` 整份推过来**——图纸小，不另开一种推送；每一步都是改动流里的一条 `task.*`，所以过程记录里也有。界面不自己算“在等锁”，只画后台给的 `delivery` 和 `waitingFor.label`。
+
+| 命令 | payload | 后台做什么 | 回执 |
+|---|---|---|---|
+| `task.stop` | `{ taskId }` | 叫停。任何未完成的活都能叫停：`delivery → done`、`outcome: 'stopped'`；已送出的给队员发“这件不用做了”；放锁，队首接上；告诉队长 | `note`：“已叫停：重排第 3 页” |
+| `task.reassign` | `{ taskId, to }` | 换人。任务留着，换到 `to` 名下重新排队；原队员若已在干，收到“这件交给别人了”，它的锁放掉；告诉队长 | `note`：“「重排第 3 页」改交给「排版的」了” |
+| `task.shelve` | `{ taskId }` | 让它先干别的。**只对 `waiting-lock` 的活有效**；离开队列，`delivery → shelved`，这位队员空出来；告诉队长，队长可 `task.resume` 重新排队 | `note`：“「重排第 3 页」先放着，「出图的」去干别的了” |
+| `task.resume` | `{ taskId }` | 把一件先放着的活重新排队（用户也能点） | `note`：“「重排第 3 页」重新排队了” |
+
+- 对一件 `shelved` 的活点叫停、对一件已送出的活点“先放着”、换到一位不在了或没出生的队员：回 `conflict` 或 `assembling`，人话照第 7 节。不悄悄改成别的动作。
+- 这四条都是流改动（不可撤销——“叫停”不能靠“撤销”变成“没叫停过”），但都进过程记录，也都能用 `task.resume` / 重派再来一次。
+- 换人后，新队员身上若已有活，这件排在它后面（`teammate` 锁）；界面照常显示 `waitingFor`，不假装已经在干。
 
 ---
 
@@ -629,3 +670,16 @@ type VersionedPush = Push & { apiVersion: ApiVersion }
 - 第一阶段后台先给原地址补响应头和扁平推送字段，保持原 JSON 形状、方法返回类型和原字段；未带请求版本的旧客户端仍按 v1 处理，至少保留一个发布版本。新客户端再开始请求并验证版本；旧后台没有版本时不能宣称兼容通过。校验放在 `PantheonClient` 的通道层，界面组件仍只看原方法结果。
 - 不兼容变更升接口**主版本**，使用独立的版本化地址或等效隔离路由；旧 v1 地址和载荷至少保留一个发布版本并标注退役，不把 v2 的不同结构悄悄塞给旧客户端。可兼容新增字段不改主版本。`SheetView.sheet.version` 是图纸的大改版本，`Change.seq` 是改动顺序，SSE 的 `id` 是补发游标；三者均不得当接口版本使用。
 - 验收：对象和数组的成功响应、命令回执、上传与错误都有响应头；hello 和每条 push 均有且版本一致；缺失、未知和不一致均不能静默通过；旧客户端接新版后台的 v1 读、写、订阅仍可用；至少保留一个版本的旧路径；重启或补发窗口不足仍按 §12.3 重读快照。上述都需在真实通道分别测试，文档定案不等于通过。
+
+### 12.7 W87 新增一览：任务、锁和队长负荷（2026-12-01）
+
+本节只是索引，定义在上面各节。均为新增字段和命令，旧界面可先忽略；**不表示代码已经实现**。
+
+| 加了什么 | 在哪 | 谁要做 |
+|---|---|---|
+| `NodeState` 多一个 `'waiting-lock'`；`NodeView.tasks: TaskView[]`；`SheetView.locks: LockView[]` | §1 | Atlas 投影；Iris 画第四种状态（Athena 出样子） |
+| 四条命令 `task.stop / reassign / shelve / resume` | §3.9 | Atlas 内核；Iris 在“在等锁”的活上出三个动作 |
+| `SheetSummary.captain: CaptainLoad`；`MotherView.captains` | §2 | Atlas 记账；Iris 在总目录卡片画“队长有点忙 / 需要母体” |
+| 锁的规则（七条）、四种样子怎么走、母体督察队长 | hypergraph-model §2.10 · negotiation-runtime §2.5、§3.9 · ADR-015、ADR-016 | Atlas 实现；Theseus 按三处验收项验 |
+
+验收（三处，都是真实跑才算）：① 两位队员同时被派会改同一根线的活，后派的显示“在等锁 · 在等「甲」· 排第 1”，甲完工后它自动变成“已投递”再“在干”；② 用户对它点“换人”“先放着”“叫停”，图上、队里、队员收到的话三处一致，锁不丢不重；③ 一位队长攒到 5 条没读的回报，总目录卡片标“需要母体”，母体队长收到一条带三个数的消息，持续过线 30 分钟内不重复。

@@ -15,6 +15,8 @@
 - **Every push includes what changed and what it was before.** So “Undo” and “See before and after” do not need another request to the backend.
 - **We draw our own conversation panel on the right of the blueprint page** (as Athena decided). Reading and sending messages, common phrases, and the “Requirements for this teammate” tab all use the backend interface. Its appearance follows the workbench's right sidebar.
 - **Iris does not see anything from the workbench (DSH).** The backend wraps all DSH interfaces in a layer. If we later switch to a version that does not need installing, Iris will not have to change a line.
+- **"Assigned" and "working" are distinguishable.** Every task has four states: waiting for a lock, delivered, running, done. A waiting task says on the card whose lock it waits for and its queue position, and offers three actions: stop, reassign, let it do something else first. "Idle" appears only when there really is no task. (Added 2026-12-01)
+- **An overwhelmed captain shows on the collection index.** Each blueprint card carries the captain's load: reports not yet read, tasks not yet returned, how long silent. Over the line, it is marked "needs the Mother". (Added 2026-12-01)
 
 ---
 
@@ -55,6 +57,7 @@ type SheetView = {
   canRun: boolean                     // Whether “Try it” is enabled
   run?: { id: RunId; startedAt: string; costSoFar: string }   // The current run (Athena's list I.14: live cost)
   deliveries: DeliveryView[]          // Finished results (Athena's list §1)
+  locks: LockView[]                   // This blueprint's locks right now: who holds what and how many are queued behind it (added 2026-12-01, W87)
 }
 type DeliveryView = { name: string; kind: 'file' | 'preview'; note: string; howToOpen: string }
 //   “Finished PPT · A file · Click to download.” All in plain language.
@@ -74,9 +77,27 @@ type NodeView = {
   hoardSummary?: string               // “2 pieces: 3 images and a progress note” (Athena's list I.8: count and content summary)
   fixingEta?: number                  // Seconds. Its own estimate, such as “two minutes” (Athena's list I.6)
   missingTools?: string[]             // “Missing: can draw” — the host lacks this ability
+  tasks: TaskView[]                   // This teammate's tasks (added 2026-12-01, W87). "Idle" only when there is no task and nothing is waiting for a lock
   can: { talk: boolean; annotate: boolean; depart: boolean; requirements: boolean }
 }
-type NodeState = 'idle' | 'working' | 'negotiating' | 'needs-you' | 'fixing' | 'done' | 'paused' | 'queued'
+type NodeState = 'idle' | 'working' | 'negotiating' | 'needs-you' | 'fixing' | 'done' | 'paused' | 'queued' | 'waiting-lock'
+//   waiting-lock (added 2026-12-01): waiting for a lock. It must never be drawn as "idle". Priority and badge selection: negotiation-runtime §1.1
+
+type TaskId = string
+type TaskView = {
+  id: TaskId
+  title: string                       // Plain language: “Redo page 3”
+  delivery: 'waiting-lock' | 'delivered' | 'running' | 'done' | 'shelved'
+  //   waiting for a lock / delivered / running / done / set aside. Four real states, distinguishable at a glance (W87)
+  outcome?: 'handed-over' | 'stopped' | 'failed'   // Only when done: handed over / stopped / failed
+  waitingFor?: { kind: 'teammate' | 'fact' | 'workspace' | 'capacity'; holderName: string; position: number; since: string; label: string }
+  //   “Waiting for ‘Can research’ to finish that line · position 2”. label is the whole plain-language sentence; the interface copies it
+  locks: { kind: 'fact' | 'workspace'; label: string }[]   // What this task holds right now
+  since: string; updatedAt: string
+  can: { stop: boolean; reassign: boolean; shelve: boolean }   // Calculated by the backend; the interface does not decide
+}
+type LockView = { kind: 'teammate' | 'fact' | 'workspace' | 'capacity'; label: string; holderTaskId: TaskId; holderName: string; since: string; waiting: number }
+//   Who holds each lock right now and how many tasks are queued behind it. Lives in SheetView.locks
 
 type EdgeView = {
   id: EdgeId; from: NodeId; to: NodeId
@@ -149,7 +170,11 @@ interface PantheonClient {
   //   SheetSummary = { id; name: string; purpose: string; status; statusLabel
   //                  ; counts: { working; negotiating; needsYou; freshLessons; pendingPits }
   //                  ; members: { name: string; duty: string }[]   // The roster (small). Needed to search by “what it does” (Athena's list §9)
-  //                  ; domains: number; inherited: number; openedAt: string; isMother: boolean }
+  //                  ; domains: number; inherited: number; openedAt: string; isMother: boolean
+  //                  ; captain: CaptainLoad }   // Added 2026-12-01, W87: this captain's load
+  //   CaptainLoad = { unreadReports: number; openDelegations: number; silenceSeconds: number
+  //                 ; level: 'ok' | 'watch' | 'over' }
+  //   The three numbers are computed by the kernel from committed events (negotiation-runtime §3.9). level 'over' marks the collection card “needs the Mother”; 'watch' marks “captain is getting busy”
   //   pendingPits = pitfalls this team has not finished filling in (the “3 new pitfalls” in scenario k). This differs from freshLessons (new lessons from the Mother) (Athena's list §8).
   //   Both collection-index cards and the previews on the left and right “tabs” come from here (scenarios j/k). Tab previews provide only text summaries, not thumbnails (Athena's decision).
 
@@ -196,7 +221,8 @@ interface PantheonClient {
   // —— The Mother ——
   getMother(): Promise<MotherView>
   //   MotherView = { domains: { id; name; gives; settings: SettingView[] }[]
-  //               ; lessons: LessonView[]; newLessonCount: number; skills: { id; name; description; source }[] }
+  //               ; lessons: LessonView[]; newLessonCount: number; skills: { id; name; description; source }[]
+  //               ; captains: (CaptainLoad & { sheetId: SheetId; name: string })[] }   // Added 2026-12-01, W87: the Mother's view of every captain
   //   LessonView = { id; pit; fix; fromSheetName; usedBy: { sheetName; how }[]; version; deprecated?: boolean }
 
   // —— Ask about consequences first ——
@@ -310,6 +336,21 @@ type ErrorCode = 'not-connected' | 'edge-missing' | 'node-busy' | 'budget-exhaus
 | `restoreTo` | `{ version }` | persistence 4.2: snapshot + replay |
 
 **Undo granularity = one toast in the interface.** All undoable actions share one undo stack (across adding teammates / connecting lines / changes from talking things out). `Push.toast` includes `changeId`; “Undo” on each notification undoes that notification's own change (Athena's list §7).
+
+### 3.9 Tasks and locks: what to do while waiting for a lock (added 2026-12-01, W87)
+
+How a task flows and how locks are acquired: negotiation-runtime §2.5 and hypergraph-model §2.10. This section fixes only the three things the user presses. **A task's four states (waiting for a lock / delivered / running / done) travel in `SheetView.nodes[].tasks` and arrive with the whole `sheet.changed` push** — blueprints are small, so there is no separate push kind; every step is a `task.*` change in the stream, so the activity log has it too. The interface never computes "waiting for a lock" itself; it only draws the `delivery` and `waitingFor.label` the backend supplies.
+
+| Command | payload | What the backend does | Receipt |
+|---|---|---|---|
+| `task.stop` | `{ taskId }` | Stop. Any unfinished task can be stopped: `delivery → done`, `outcome: 'stopped'`; a delivered task tells the teammate “this one is not needed”; releases the lock, the queue head moves up; tells the captain | `note`: “Stopped: Redo page 3” |
+| `task.reassign` | `{ taskId, to }` | Reassign. The task stays, moves to `to` and re-queues; if the original teammate was already working, it receives “this was handed to someone else” and its lock is released; tells the captain | `note`: “‘Redo page 3’ now goes to ‘The layout teammate’” |
+| `task.shelve` | `{ taskId }` | Let it do something else first. **Only valid for a `waiting-lock` task**; it leaves the queue, `delivery → shelved`, and the teammate is free; tells the captain, who may re-queue with `task.resume` | `note`: “‘Redo page 3’ set aside; ‘The illustration teammate’ is doing something else” |
+| `task.resume` | `{ taskId }` | Re-queue a shelved task (the user can press it too) | `note`: “‘Redo page 3’ is queued again” |
+
+- Stopping a `shelved` task, "set aside" on a delivered task, or reassigning to a teammate that is gone or not yet born: return `conflict` or `assembling` with plain language as in section 7. Never silently turn it into a different action.
+- All four are flow changes (not undoable — "stop" cannot become "never stopped" through "undo"), but all enter the activity log, and `task.resume` or reassigning can do them again.
+- After a reassignment, if the new teammate already has a task, this one queues behind it (the `teammate` lock); the interface shows `waitingFor` as usual and does not pretend it is already running.
 
 ---
 
@@ -629,3 +670,16 @@ type VersionedPush = Push & { apiVersion: ApiVersion }
 - In the first phase, the backend first adds response headers and flat push fields to the original endpoints, preserving the original JSON shape, method return types, and original fields. Old clients that send no request version are still treated as v1 for at least one release. New clients then begin requesting and validating versions; an old backend without versions cannot be claimed to have passed compatibility. Validation belongs in `PantheonClient`'s channel layer; interface components continue to see only the original method results.
 - An incompatible change increments the API **major version** and uses a separate versioned endpoint or an equivalently isolated route. Retain the old v1 endpoints and payloads for at least one release and mark them deprecated; do not silently put a different v2 structure into old clients' responses. Compatible field additions do not change the major version. `SheetView.sheet.version` is the blueprint's major-change version, `Change.seq` is the order of changes, and the SSE `id` is the replay cursor; none of the three may be used as the API version.
 - Acceptance: successful object and array responses, command receipts, uploads, and errors all have response headers; hello and every push carry matching versions; missing, unknown, and inconsistent versions never pass silently; an old client can still perform v1 reads, writes, and subscriptions against a new backend; old paths are retained for at least one version; after a restart or an insufficient replay window, re-read the snapshot as in §12.3. Each of the above requires testing through the real channel; a decision in the document is not a passing test.
+
+### 12.7 W87 additions at a glance: tasks, locks and captain load (2026-12-01)
+
+This section is only an index; the definitions are in the sections above. All are new fields and commands that an old interface may ignore for now; **none of this means the code exists**.
+
+| What was added | Where | Who does it |
+|---|---|---|
+| One more `NodeState` value `'waiting-lock'`; `NodeView.tasks: TaskView[]`; `SheetView.locks: LockView[]` | §1 | Atlas projects it; Iris draws the fourth state (Athena supplies the look) |
+| Four commands `task.stop / reassign / shelve / resume` | §3.9 | Atlas in the kernel; Iris shows the three actions on a waiting task |
+| `SheetSummary.captain: CaptainLoad`; `MotherView.captains` | §2 | Atlas keeps the accounts; Iris draws “captain is getting busy / needs the Mother” on collection cards |
+| The lock rules (seven), how the four states flow, the Mother supervising captains | hypergraph-model §2.10 · negotiation-runtime §2.5, §3.9 · ADR-015, ADR-016 | Atlas implements; Theseus verifies against the three acceptance checks below |
+
+Acceptance (three checks; only a real run counts): ① two teammates are assigned tasks that change the same line; the later one shows “waiting for a lock · waiting for ‘A’ · position 1”, and after A finishes it becomes “delivered” and then “running” on its own; ② the user presses “reassign”, “set aside” and “stop” on it, and the blueprint, the queue and the message the teammate receives agree in all three places, with no lock lost or duplicated; ③ a captain accumulates 5 unread reports, the collection card is marked “needs the Mother”, the Mother's captain receives one message with the three numbers, and it is not repeated within 30 minutes while the line stays crossed.
