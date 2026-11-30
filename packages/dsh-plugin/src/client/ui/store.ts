@@ -1,0 +1,160 @@
+/**
+ * 图纸状态：界面唯一的数据来源。
+ *
+ * 三条规矩（contracts.md 总则 2、3、4）：
+ *   - 所有读都是“快照 + 订阅”，没有“拉一下刷新”
+ *   - 所有写都是命令；画面收到推送才改，命令的返回只用来报错
+ *   - 界面不自己算队伍的状态，谁在干活、要不要你出手，全是后台给的
+ *
+ * 所以这里只有三样东西：当前的 SheetView、总目录的清单、一条条一次性提示。
+ * 真后台到的那天，换的只是传进来的 PantheonClient。
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type {
+  AnnotationView,
+  Command,
+  CommandReceipt,
+  ConversationTarget,
+  NodeState,
+  PantheonClient,
+  Push,
+  SheetId,
+  SheetSummary,
+  SheetView,
+} from '../pantheon/types.ts'
+
+export type Toast = { id: string; text: string; changeId?: string; undoable: boolean; at: number }
+
+export type SheetStore = {
+  client: PantheonClient
+  /** 总目录 */
+  sheets: SheetSummary[]
+  /** 现在打开的图纸；null = 在总目录 */
+  current: SheetView | null
+  toasts: Toast[]
+  /** 正在跟谁说话；null = 面板关着 */
+  talking: ConversationTarget | null
+  openToc: () => void
+  openSheet: (id: SheetId) => void
+  talkTo: (t: ConversationTarget | null) => void
+  send: (cmd: Command) => Promise<CommandReceipt>
+  undo: (changeId?: string) => Promise<void>
+  dismissToast: (id: string) => void
+}
+
+export function useSheetStore(client: PantheonClient): SheetStore {
+  const [sheets, setSheets] = useState<SheetSummary[]>([])
+  const [current, setCurrent] = useState<SheetView | null>(null)
+  const [toasts, setToasts] = useState<Toast[]>([])
+  const [talking, setTalking] = useState<ConversationTarget | null>(null)
+  const currentId = useRef<SheetId | null>(null)
+  const seq = useRef(0)
+
+  const addToast = useCallback((text: string, changeId?: string, undoable = !!changeId) => {
+    const id = `t${seq.current++}`
+    setToasts((t) => [...t.slice(-3), { id, text, changeId, undoable, at: Date.now() }])
+    // 每条提示自己 4.5 秒后走
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4500)
+  }, [])
+
+  // 总目录：打开就要
+  useEffect(() => {
+    let alive = true
+    client.listSheets().then((l) => { if (alive) setSheets(l) }, () => {})
+    return () => { alive = false }
+  }, [client])
+
+  // 订阅：整个页面活着就一直订着（总目录页只用到 sheet.list / mother.changed，其余丢弃）
+  useEffect(() => {
+    return client.subscribe((p: Push) => {
+      switch (p.kind) {
+        case 'sheet.list':
+          setSheets(p.sheets)
+          break
+        case 'sheet.changed':
+          // 面板关着或看的是别的图纸：这份不是给我的
+          if (currentId.current !== p.sheetId) break
+          setCurrent(p.view)
+          if (p.say) addToast(p.say, undefined, false)
+          if (p.lost) addToast(p.lost, undefined, false)
+          break
+        case 'sheet.status':
+          if (currentId.current !== p.sheetId) break
+          setCurrent((v) => (v ? { ...v, statusLine: p.statusLine, sheet: { ...v.sheet, status: p.status } } : v))
+          break
+        case 'toast':
+          if (currentId.current !== p.sheetId) break
+          addToast(p.text, p.changeId, p.undoable)
+          break
+        case 'error':
+          // 永远先说它们在怎么办，再说要不要你出手；界面上不出现英文和编号
+          addToast(`${p.error.message}${p.error.whatYouCanDo ? ` · ${p.error.whatYouCanDo}` : ''}`, undefined, false)
+          break
+        default:
+          // conversation / negotiation.turn / question / log / mother.changed：各自的部件自己订
+          break
+      }
+    })
+  }, [client, addToast])
+
+  const openSheet = useCallback((id: SheetId) => {
+    currentId.current = id
+    setTalking(null)
+    client.getSheet(id).then(setCurrent, () => addToast('这张图纸打不开了，回到总目录再点一次', undefined, false))
+    client.command(id, { type: 'sheet.open', payload: { id } }).catch(() => {})
+  }, [client, addToast])
+
+  const openToc = useCallback(() => {
+    currentId.current = null
+    setCurrent(null)
+    setTalking(null)
+  }, [])
+
+  const send = useCallback(async (cmd: Command): Promise<CommandReceipt> => {
+    const id = currentId.current
+    if (!id) return { ok: false, error: { code: 'unknown', message: '先打开一张图纸', whatYouCanDo: '回到总目录点一张' } }
+    const r = await client.command(id, cmd)
+    // 契约总则 3：画面和提示都以推送为准，回执只用来报错。
+    // 做成功时这里不弹——后台会推 toast；两边都弹就重了
+    if (!r.ok) {
+      addToast(`${r.error.message}${r.error.whatYouCanDo ? ` · ${r.error.whatYouCanDo}` : ''}`, undefined, false)
+    }
+    return r
+  }, [client, addToast])
+
+  const undo = useCallback(async (changeId?: string) => {
+    await send({ type: 'undo', payload: changeId ? { changeId } : {} })
+  }, [send])
+
+  const dismissToast = useCallback((id: string) => setToasts((t) => t.filter((x) => x.id !== id)), [])
+
+  return useMemo(
+    () => ({ client, sheets, current, toasts, talking, openToc, openSheet, talkTo: setTalking, send, undo, dismissToast }),
+    [client, sheets, current, toasts, talking, openToc, openSheet, send, undo, dismissToast],
+  )
+}
+
+/** 状态角标 → 样式名。状态是后台给的，这里只决定长什么样。 */
+export const badgeClass = (s: NodeState): string =>
+  s === 'working' ? 'working'
+  : s === 'negotiating' ? 'negotiating'
+  : s === 'needs-you' ? 'needs-you'
+  : s === 'fixing' ? 'fixing'
+  : s === 'done' ? 'done'
+  : s === 'paused' ? 'paused'
+  : s === 'queued' ? 'queued'
+  : 'idle'
+
+/** 批注状态 → 纸条的样子 */
+export const noteClass = (a: AnnotationView): string =>
+  a.status === 'fixing' ? 'doing'
+  : a.status === 'done' ? 'done'
+  : a.status === 'cancelled' ? 'cancel'
+  : 'wait'
+
+/** 把日期写成“10:32” */
+export const hm = (iso: string): string => {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
