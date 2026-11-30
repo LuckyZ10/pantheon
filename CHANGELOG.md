@@ -17,5 +17,6 @@
 - `packages/dsh-plugin/` 界面壳：总目录翻到“万神殿”图纸，七位神的卡片、三个继承圈、队长的框和连线；点卡片跟它说话、写批注、断开/接回连线、看状态随推送变。用内存假后台跑通；真后台到了只换 `PantheonClient` 的实现。React Flow 私有打进界面包，样式只用宿主主题变量。
 - 商量中继、仲裁与可撤销写回（`feat/kernel-and-channel`，PR #3）：内核数轮、到预算停止转发并升级队长；用户加轮、插话、叫停；队长仲裁与用户决定写回连线，决定可撤销。工具：`raise_issue` / `agree` / `negotiation_status` / `decide_negotiation`。见 `docs/architecture/adr/ADR-014-批注回显与接口版本.md`。
 - 契约勘误与接口版本（`docs/architecture`，PR #5）：`contracts.md` 中英成对迁入；§12.4–12.6 定案——批注按会话回显、无圈主由母体队长代答、通道统一标接口版本（HTTP 响应头 + 每条推送带 `apiVersion`，版本对不上如实报错不将错就错）。
+- `docs/validate/`：两处前置实验的验证报告（商量取话 ADR-006 ☆、桌面版 SSE ☆），全部基于真机证据、可复现。
 
 [Unreleased]: ../../compare/HEAD
