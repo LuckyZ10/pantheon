@@ -62,7 +62,9 @@
     "build:client": "node scripts/build-client.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "preview": "node scripts/preview.mjs",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "export": "node scripts/export-preview.mjs",
+    "export:shots": "node scripts/export-shots.mjs"
   },
   "dsh": {
     "bundle": {
