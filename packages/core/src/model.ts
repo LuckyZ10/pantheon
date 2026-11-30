@@ -405,6 +405,8 @@ export const MetaRecordSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('cursor'), seq: z.number().int().nonnegative() }),
   /** 键 `sheet:<id>`：这张图纸最近的快照到第几。快照本身第一版还没存，先占位。 */
   z.object({ kind: z.literal('sheet-meta'), lastSnapshotSeq: z.number().int().nonnegative() }),
+  /** 键 `motherCaptain`：母体队长是哪位（§12.4）。部署 seeded 的那支万神殿队伍的队长，不靠硬编码编号认。 */
+  z.object({ kind: z.literal('mother-captain'), nodeId: z.string().min(1) }),
 ])
 export type MetaRecord = z.infer<typeof MetaRecordSchema>
 

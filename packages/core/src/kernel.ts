@@ -181,6 +181,10 @@ export class Kernel implements PantheonBackend {
   private readonly activity = new Map<string, string>()
   /** 这位队员的会话里，内核加的几句说明（遇到了问题之类）。 */
   private readonly systemNotes = new Map<string, ConversationMessage[]>()
+  /** 这位队员的会话里见到过的最大 seq：系统说明拿它加一小步排进对话（契约 §12.2 混排）。 */
+  private readonly lastSeq = new Map<string, number>()
+  /** 同一个 seq 底数上几句说明的先后（各加千分之几，不撞车）。 */
+  private readonly noteTicks = new Map<string, { base: number; tick: number }>()
   private hostTools: readonly string[] = []
   private offs: Array<() => void> = []
   private started = false
@@ -518,56 +522,123 @@ export class Kernel implements PantheonBackend {
     try { target = JSON.parse(args['target'] ?? '') as ConversationTarget } catch { throw new KernelError('unknown', '不知道你要跟谁说话', '回到图纸再点一次') }
     const node = this.resolveTarget(args['sheetId'], target)
     const page = await this.conversationOf(node, args['beforeMessageId'] ?? args['before'])
-    const view = this.requireView(args['sheetId'])
-    const nodeView = view.nodes.find((n) => n.id === node.id)
+    // 接话人的状态和能力看它自己那张图纸（母体代答时它不在入口那张图纸上，§12.4）。
+    const ownView = this.requireView(node.sheetId)
+    const nodeView = ownView.nodes.find((n) => n.id === node.id)
     const conversation: Conversation = {
+      conversationId: this.conversationIdOf(node),
       title: target.kind === 'domain' ? (this.store.domains.get(target.id)?.name ?? node.name) : node.name,
-      subtitle: node.kind === 'captain' ? '这个项目的总管，帮你张罗全队' : node.duty,
-      ...(nodeView === undefined ? {} : { status: nodeView.badge.state, statusNote: nodeView.badge.note }),
+      subtitle: node.kind === 'captain' && node.sheetId === args['sheetId'] ? '这个项目的总管，帮你张罗全队' : node.duty,
+      // 读取快照的状态保持对象形（§12.2）；推送里的 status 才是字符串。
+      ...(nodeView === undefined ? {} : { status: { state: nodeView.badge.state, note: nodeView.badge.note } }),
       messages: page.messages.map(({ seq: _seq, ...m }) => m),
       more: page.more,
       requirements: node.requirements.map(({ text, at, fresh }) => ({ text, at, fresh })),
       quickReplies: ['你现在在做什么？', '提一个新要求', '让它改回来'],
-      canSend: nodeView?.can.talk ?? false,
+      canSend: (nodeView?.can.talk ?? false) && node.sessionId !== undefined,
     }
     return conversation
   }
 
-  /** 对话目标 → 那位队员。队长就是这张图纸的队长；圈说话，第一版由圈主或队长代答（ADR-008）。 */
+  /**
+   * 对话目标 → 那位队员（§12.2、§12.4）。队长就是这张图纸的队长；圈有圈主找圈主，
+   * 没有圈主找母体队长——不悄悄改派给这张图纸的队长。
+   */
   private resolveTarget(sheetId: string | undefined, target: ConversationTarget): NodeRecord {
     if (sheetId === undefined) throw new KernelError('unknown', '不知道你说的是哪张图纸', '回到总目录再点一张')
     if (target.kind === 'node') return this.requireNode(sheetId, target.id)
-    const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain')
-    if (target.kind === 'captain' || target.kind === 'domain') {
-      if (target.kind === 'domain') {
-        const domain = this.requireDomain(sheetId, target.id)
-        if (domain.ownerId !== undefined) return this.requireNode(sheetId, domain.ownerId)
-      }
+    if (target.kind === 'captain') {
+      const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain')
       if (captain === undefined) throw new KernelError('assembling', '这张图纸还没有队长', '稍等')
       return captain
     }
-    throw new KernelError('unknown', '不知道你要跟谁说话', '回到图纸再点一次')
+    const domain = this.requireDomain(sheetId, target.id)
+    if (domain.ownerId !== undefined) return this.requireNode(sheetId, domain.ownerId)
+    return this.motherCaptain()
+  }
+
+  /**
+   * 母体队长：看管母体定义的万神殿队伍的队长（§12.4、ADR-008）。是谁记在 meta 里
+   * （部署把队伍搬进来时指定，不硬编码名字或编号）；万神殿图纸上的队长入口和
+   * 项目图纸的圈入口指向同一段会话。还没就位就如实说，不虚报送达。
+   */
+  private motherCaptain(): NodeRecord {
+    const meta = this.store.meta.get('motherCaptain')
+    const captain = meta?.kind === 'mother-captain' ? this.store.nodes.get(meta.nodeId) : undefined
+    if (captain === undefined || captain.kind !== 'captain' || captain.departedAt !== undefined) {
+      throw new KernelError('assembling', '暂时找不到负责这项本事的队员', '你的话没丢：等一会儿再说一次；还不行，看看过程记录')
+    }
+    return captain
+  }
+
+  /**
+   * 指定母体队长（部署把万神殿队伍搬进来时调一次）。已经指定过就是空操作——
+   * 第一位是看管母体定义的那位，不被后来的队伍悄悄顶替。
+   */
+  designateMotherCaptain(nodeId: string): Promise<void> {
+    const node = this.store.nodes.get(nodeId)
+    if (node === undefined || node.kind !== 'captain') return Promise.reject(new KernelError('unknown', '母体队长得是一位队长', '看看队伍档案'))
+    const existing = this.store.meta.get('motherCaptain')
+    if (existing?.kind === 'mother-captain') {
+      if (existing.nodeId !== nodeId) this.log.warn(`kernel: mother captain stays ${existing.nodeId}; ignored ${nodeId}`)
+      return Promise.resolve()
+    }
+    return this.store.meta.put('motherCaptain', { kind: 'mother-captain', nodeId }).then(() => {
+      this.log.info(`kernel: mother captain is ${nodeId}`)
+    })
+  }
+
+  /** 一段真实会话的编号（§12.5）：有原生会话就用它的编号，各入口相同；还没出生先拿队员编号顶，出生换了原生会话就换编号。 */
+  private conversationIdOf(node: NodeRecord): string {
+    return node.sessionId ?? `unborn:${node.id}`
   }
 
   /**
    * 翻一页对话。带 beforeMessageId 时往前翻，游标找不到如实报错（不悄悄退回第一页）；
    * 返回这一页（最多 limit 条，从旧到新）和“前面还有没有”。
+   * 系统说明和会话消息按同一顺序混排、同一个游标翻页（§12.2）：说明拿它出生时会话里
+   * 最新的 seq 加一小步，排在说它那句话之后、下一句之前。
    */
   private async conversationOf(node: NodeRecord, beforeMessageId?: string, limit = 50): Promise<{ messages: ConversationMessage[]; more: boolean }> {
     const notes = this.systemNotes.get(node.id) ?? []
-    if (node.sessionId === undefined) return { messages: [...notes].slice(-limit), more: false }
-    const ref = refOf(node)
-    const all = await this.agents.conversation(ref, { limit: Number.MAX_SAFE_INTEGER })
-    let eligible = all.filter((m) => m.text.trim() !== '')
-    if (beforeMessageId !== undefined && beforeMessageId !== '') {
-      const cursor = all.find((m) => m.id === beforeMessageId)
-      if (cursor === undefined || cursor.seq === undefined) throw new KernelError('unknown', '翻不到那一页了', '回到最新的对话再来')
-      eligible = eligible.filter((m) => (m.seq ?? 0) < cursor.seq!)
+    let spoken: ConversationMessage[] = []
+    if (node.sessionId !== undefined) {
+      const all = await this.agents.conversation(refOf(node), { limit: Number.MAX_SAFE_INTEGER })
+      const maxSeq = all.reduce((max, m) => Math.max(max, m.seq ?? 0), 0)
+      if (maxSeq > (this.lastSeq.get(node.id) ?? 0)) this.lastSeq.set(node.id, maxSeq)
+      spoken = all.filter((m) => m.text.trim() !== '').map((m) => ({ ...m, text: m.by === 'user' ? m.text.replace(MARKER_LEADING, '') : m.text }))
     }
-    const spoken = eligible.map((m) => ({ ...m, text: m.by === 'user' ? m.text.replace(MARKER_LEADING, '') : m.text }))
-    const merged = [...spoken, ...notes].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at))
-    const messages = beforeMessageId === undefined ? merged.slice(-limit) : merged.slice(-limit)
+    // 顺序是死的：先 seq，再时刻，再编号——时刻相等也不靠运气（§12.2）。
+    const merged = [...spoken, ...notes].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
+    if (beforeMessageId !== undefined && beforeMessageId !== '') {
+      const at = merged.findIndex((m) => m.id === beforeMessageId)
+      if (at === -1) throw new KernelError('unknown', '翻不到那一页了', '回到最新的对话再来')
+      const start = Math.max(0, at - limit)
+      return { messages: merged.slice(start, at), more: start > 0 }
+    }
+    const messages = merged.slice(-limit)
     return { messages, more: merged.length > messages.length }
+  }
+
+  /** 系统说明排在哪：会话里最新一句之后一小步；同一底数上几句说明依次再挪一小步。 */
+  private async noteSeqFor(node: NodeRecord): Promise<number> {
+    let base = this.lastSeq.get(node.id)
+    if (base === undefined) {
+      base = 0
+      if (node.sessionId !== undefined) {
+        try {
+          const latest = await this.agents.conversation(refOf(node), { limit: 1 })
+          base = latest.at(-1)?.seq ?? 0
+        } catch (error) {
+          this.log.warn(`kernel: could not place a note in ${node.id}'s conversation: ${String(error)}`)
+        }
+      }
+      this.lastSeq.set(node.id, base)
+    }
+    const entry = this.noteTicks.get(node.id)
+    const tick = entry !== undefined && entry.base === base ? entry.tick + 1 : 1
+    this.noteTicks.set(node.id, { base, tick })
+    return base + Math.min(tick, 999) / 1000
   }
 
   // ================================================================
@@ -882,6 +953,31 @@ export class Kernel implements PantheonBackend {
         return () => ({ kind: 'domain.settings-changed', by, said: say('你', '调了一项', `${named(domain.name)}的${spec.label}`, `调了${named(domain.name)}：${spec.label}${who}改为${label}`), writes: [{ table: 'domains', key: domain.id, value: { ...domain, settings } }] })
       }
 
+      case 'domain.talk': {
+        // 跟圈说 = 跟接话人说：有圈主找圈主，没有圈主找母体队长（§12.4）。目标在命令开始时固定。
+        const domain = this.requireDomain(sheetId, envelope.payload.domainId)
+        const node = this.resolveTarget(sheetId, { kind: 'domain', id: domain.id })
+        if (node.departedAt !== undefined) throw new KernelError('node-busy', `${named(node.name)}已经不在了`, '换一位说')
+        if (node.sessionId === undefined) throw new KernelError('assembling', `${named(node.name)}还没出生`, '稍等')
+        const text = envelope.payload.text
+        let messageId: string | undefined
+        return {
+          kind: 'flow.user-said',
+          by,
+          said: say('你', '跟圈说了一句话', named(domain.name), `跟${named(domain.name)}说了一句话`),
+          writes: [],
+          // 话先送到，才算说过；送不到就不记。
+          beforeCommit: async () => {
+            messageId = (await this.agents.send(refOf(node), `${markerText({ kind: 'talk' })} ${text}`, { kind: 'talk' })).messageId
+          },
+          echo: () => ({ id: messageId ?? newId('m'), by: 'user', text, at: this.clock.now() }),
+          after: async () => {
+            this.activity.set(node.id, '正在想你刚才说的话')
+            await this.pushConversation(node)
+          },
+        }
+      }
+
       // ---------- 批注 ----------
       case 'annotation.create': {
         const anchor = this.requireAnchor(sheetId, envelope.payload.anchor)
@@ -1154,6 +1250,7 @@ export class Kernel implements PantheonBackend {
   private onAgentMessage(sessionId: string, message: ConversationMessage): void {
     const node = this.nodeBySession.get(sessionId)
     if (node === undefined) return
+    if (message.seq !== undefined && message.seq > (this.lastSeq.get(node.id) ?? 0)) this.lastSeq.set(node.id, message.seq)
     // 用户说的由命令那一侧记；这里只记队员回话了，过程记录里看得到是谁在动。
     if (message.by !== 'node') return
     const sheet = this.store.sheets.get(node.sheetId)
@@ -1168,14 +1265,19 @@ export class Kernel implements PantheonBackend {
   private onAgentError(sessionId: string, problem: string): void {
     const node = this.nodeBySession.get(sessionId)
     if (node === undefined) return
-    const notes = this.systemNotes.get(node.id) ?? []
     const said = say(named(node.name), '遇到一个问题', '', `${named(node.name)}遇到一个问题：${problem}`)
-    notes.push({ id: newId('s'), by: 'system', text: said.text, at: this.clock.now() })
-    this.systemNotes.set(node.id, notes)
-    this.emit({ kind: 'error', sheetId: node.sheetId, error: { code: 'unknown', message: said.text, whatYouCanDo: '过一会儿再看；还在的话，看看过程记录' } })
-    const sheet = this.store.sheets.get(node.sheetId)
-    if (sheet !== undefined) void this.commitFlow(sheet, { kind: 'system' }, 'flow.problem', said, [])
-    void this.pushConversation(node)
+    // 说明要排进对话的正确位置（说它那句话之后），先拿到位置再记。
+    void this.noteSeqFor(node).then((seq) => {
+      const notes = this.systemNotes.get(node.id) ?? []
+      notes.push({ id: newId('s'), by: 'system', text: said.text, at: this.clock.now(), seq })
+      this.systemNotes.set(node.id, notes)
+      this.emit({ kind: 'error', sheetId: node.sheetId, error: { code: 'unknown', message: said.text, whatYouCanDo: '过一会儿再看；还在的话，看看过程记录' } })
+      const sheet = this.store.sheets.get(node.sheetId)
+      if (sheet !== undefined) void this.commitFlow(sheet, { kind: 'system' }, 'flow.problem', said, [])
+      void this.pushConversation(node)
+    }).catch((error: unknown) => {
+      this.log.error(`kernel: could not note a problem for ${node.id}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+    })
   }
 
   /**
@@ -1189,6 +1291,7 @@ export class Kernel implements PantheonBackend {
     const base = {
       kind: 'conversation' as const,
       sheetId: node.sheetId,
+      conversationId: this.conversationIdOf(node),
       messages,
       requirements: node.requirements.map(({ text, at, fresh }) => ({ text, at, fresh })),
       ...(badge === undefined ? {} : { status: badge.state, statusNote: badge.note }),

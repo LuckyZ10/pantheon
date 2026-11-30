@@ -11,6 +11,7 @@ import type { Marker } from '../src/ports.ts'
 function fakeAgents(): AgentPort & {
   sent: Array<{ node: NodeRef; text: string; marker: Marker }>
   reply(sessionId: string, text: string): void
+  fail(sessionId: string, problem: string): void
   setStatus(sessionId: string, running: boolean): void
   seedHistory(sessionId: string, count: number): void
   failNextSend?: Error
@@ -19,6 +20,7 @@ function fakeAgents(): AgentPort & {
   const sent: Array<{ node: NodeRef; text: string; marker: Marker }> = []
   const messageListeners = new Set<(sessionId: string, message: ConversationMessage) => void>()
   const statusListeners = new Set<(sessionId: string, status: { live: boolean; running: boolean }) => void>()
+  const errorListeners = new Set<(sessionId: string, problem: string) => void>()
   const spoken = new Map<string, ConversationMessage[]>()
   let seq = 0
   const running = new Set<string>()
@@ -30,6 +32,9 @@ function fakeAgents(): AgentPort & {
       const message = { id: `m${++seq}`, by: 'node' as const, text, at: new Date().toISOString(), seq }
       spoken.set(sessionId, [...(spoken.get(sessionId) ?? []), message])
       for (const l of messageListeners) l(sessionId, message)
+    },
+    fail(sessionId, problem) {
+      for (const l of errorListeners) l(sessionId, problem)
     },
     setStatus(sessionId, value) {
       if (value) running.add(sessionId); else running.delete(sessionId)
@@ -53,7 +58,7 @@ function fakeAgents(): AgentPort & {
     events: {
       onMessage(listener) { messageListeners.add(listener); return () => messageListeners.delete(listener) },
       onStatus(listener) { statusListeners.add(listener); return () => statusListeners.delete(listener) },
-      onError() { return () => {} },
+      onError(listener) { errorListeners.add(listener); return () => errorListeners.delete(listener) },
     },
     async availableTools() { return ['fs.read', 'fs.write', 'web.search'] },
     async listSkills() { return [{ id: 'dsh-doc', name: 'dsh-doc', description: ' Harness docs' }] },
@@ -162,9 +167,12 @@ test('跟队员说话：话先送到、才记账；回执带着这句话；界�
   agents.reply('s-' + jia.id, '整理到第 3 页了。')
   await new Promise((r) => setTimeout(r, 20))
   assert.equal(got.of('conversation').at(-1)?.messages.at(-1)?.text, '整理到第 3 页了。')
-  const conversation = await kernel.read('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'node', id: jia.id }) }) as { title: string; messages: Array<{ by: string; text: string }>; canSend: boolean }
+  const conversation = await kernel.read('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'node', id: jia.id }) }) as { conversationId: string; title: string; status?: { state: string; note: string }; messages: Array<{ by: string; text: string }>; canSend: boolean }
   assert.equal(conversation.title, '甲')
   assert.equal(conversation.canSend, true)
+  // 读取快照的状态是对象形（§12.2），会话身份是这位队员的真实会话（§12.5）。
+  assert.deepEqual(conversation.status, { state: 'idle', note: '等着接活' })
+  assert.equal(conversation.conversationId, `s-${jia.id}`)
   assert.deepEqual(conversation.messages.map((m) => [m.by, m.text]), [['user', '资料整理到哪一步了？'], ['node', '整理到第 3 页了。']])
 })
 
@@ -385,8 +393,10 @@ test('队长回话推送：以真实 node 目标发出，同时保留 captain �
   await new Promise((r) => setTimeout(r, 20))
   const pushes = got.of('conversation').slice(-2)
   assert.deepEqual(pushes.map((p) => p.target), [{ kind: 'node', id: captain.id }, { kind: 'captain' }])
+  // 推送里的状态是字符串形（§12.2），会话身份两个别名相同（§12.5）。
   assert.equal(pushes[0]?.status, 'idle')
   assert.equal(typeof pushes[0]?.statusNote, 'string')
+  assert.deepEqual(pushes.map((p) => p.conversationId), ['s-captain', 's-captain'])
 })
 
 test('商量中继：开场算上半轮，回复计入完整一轮，到预算就升级并停下转发', async () => {
@@ -543,6 +553,100 @@ test('队员 agree：默认把最后提议写回连线，且结果可撤销', as
   assert.equal(undo.ok, true)
   assert.equal(store.negotiations.get(opened.negotiationId)?.status, 'open')
   assert.equal(store.edges.get(edge.id)?.contract.what, original)
+})
+
+const PANTHEON_SPEC: TeamSpec = {
+  id: 'pantheon',
+  name: '万神殿',
+  purpose: '看管母体定义的队伍',
+  captain: { name: '母体队长', duty: '看管母体定义', charter: '你是母体队长。', bounds: '' },
+  members: [{ name: '史官', duty: '记教训', charter: '你是史官。', bounds: '' }],
+}
+
+test('圈对话：有圈主找圈主，没有圈主找母体队长；还没就位就如实说，不悄悄改派（§12.4）', async () => {
+  const { kernel, agents, got } = await startedTeam()
+  // 部署把万神殿队伍搬进来，它的队长是母体队长。
+  await kernel.importTeam(PANTHEON_SPEC)
+  const pantheon = kernel.teamOf('pantheon')!
+  await kernel.attachSession(pantheon.captain!.id, 's-mother-lead')
+  for (const member of pantheon.members) await kernel.attachSession(member.id, `s-${member.id}`)
+  await kernel.sealCaptain('pantheon')
+
+  // 还没指定母体队长：跟没圈主的圈（继承圈）说话，如实说找不到，不改派给本图队长。
+  const denied = await kernel.command({ commandId: 'dt-0', sheetId: 'demo', type: 'domain.talk', payload: { domainId: 'demo-llm', text: '这个月花费怎么样？' } })
+  assert.equal(denied.ok, false)
+  if (!denied.ok) assert.match(denied.error.message, /暂时找不到负责这项本事的队员/)
+  await assert.rejects(
+    kernel.read('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'domain', id: 'demo-llm' }) }),
+    /暂时找不到负责这项本事的队员/,
+  )
+  assert.equal(agents.sent.filter((sent) => sent.text.includes('这个月花费怎么样？')).length, 0, '没送到就一句也不发')
+
+  await kernel.designateMotherCaptain(pantheon.captain!.id)
+  // 已经指定过：后来的队伍不顶替。
+  await kernel.designateMotherCaptain(kernel.teamOf('demo')!.captain!.id)
+
+  // 跟没圈主的圈说话：话送到母体队长那里（它在另一张图纸上），回执带这句话。
+  const receipt = await kernel.command({ commandId: 'dt-1', sheetId: 'demo', type: 'domain.talk', payload: { domainId: 'demo-llm', text: '这个月花费怎么样？' } })
+  assert.equal(receipt.ok, true)
+  if (receipt.ok) assert.equal(receipt.echo?.text, '这个月花费怎么样？')
+  const delivered = agents.sent.at(-1)!
+  assert.equal(delivered.node.nodeId, pantheon.captain!.id)
+  assert.equal(delivered.text, '[对话] 这个月花费怎么样？')
+
+  // 圈入口读到的是母体队长的真实会话；和万神殿图纸上的队长入口是同一段（conversationId 相同）。
+  type Convo = { conversationId: string; title: string; subtitle: string; status?: { state: string; note: string }; messages: Array<{ by: string; text: string }>; canSend: boolean }
+  const viaDomain = await kernel.read('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'domain', id: 'demo-llm' }) }) as Convo
+  const viaCaptain = await kernel.read('getConversation', { sheetId: 'pantheon', target: JSON.stringify({ kind: 'captain' }) }) as Convo
+  assert.equal(viaDomain.conversationId, 's-mother-lead')
+  assert.equal(viaCaptain.conversationId, 's-mother-lead')
+  assert.equal(viaDomain.title, '大模型管理')
+  assert.equal(viaDomain.subtitle, '看管母体定义')
+  assert.deepEqual(viaDomain.status, { state: 'idle', note: '等着接活' })
+  assert.equal(viaDomain.canSend, true)
+  assert.deepEqual(viaDomain.messages.map((m) => [m.by, m.text]), [['user', '这个月花费怎么样？']])
+
+  // 母体队长回话：推送目标是真实接话人（队长别名照旧兼容），conversationId 让圈入口的面板认得出是自己的会话。
+  agents.reply('s-mother-lead', '这个月花了 3 块 2。')
+  await new Promise((r) => setTimeout(r, 20))
+  const pushes = got.of('conversation').slice(-2)
+  assert.deepEqual(pushes.map((p) => p.target), [{ kind: 'node', id: pantheon.captain!.id }, { kind: 'captain' }])
+  assert.deepEqual(pushes.map((p) => p.conversationId), ['s-mother-lead', 's-mother-lead'])
+  assert.equal(pushes[0]?.messages.at(-1)?.text, '这个月花了 3 块 2。')
+
+  // 有圈主的圈：找圈主（队长圈的主人是本图队长），不找母体队长。
+  const owned = await kernel.command({ commandId: 'dt-2', sheetId: 'demo', type: 'domain.talk', payload: { domainId: 'demo-captain', text: '队长在吗' } })
+  assert.equal(owned.ok, true)
+  assert.equal(agents.sent.at(-1)!.node.nodeId, kernel.teamOf('demo')!.captain!.id)
+})
+
+test('系统说明排在说它那句话之后；翻页游标落在说明上也翻得动（§12.2）', async () => {
+  const agents = fakeAgents()
+  const store = createMemoryStore()
+  const kernel = new Kernel({ store, agents, log: { info: () => {}, warn: () => {}, error: (m) => console.error(m) } })
+  await kernel.start()
+  await kernel.importTeam(SPEC)
+  const jia = kernel.teamOf('demo')!.members[0]!
+  await kernel.attachSession(jia.id, 's-notes')
+  agents.seedHistory('s-notes', 60)
+  agents.fail('s-notes', '连不上 AI')
+  await new Promise((r) => setTimeout(r, 20))
+  type Page = { messages: Array<{ id: string; by: string; text: string }>; more: boolean }
+  const read = (beforeMessageId?: string) => kernel.read('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'node', id: jia.id }), ...(beforeMessageId === undefined ? {} : { beforeMessageId }) }) as Promise<Page>
+  const first = await read()
+  assert.equal(first.messages.length, 50)
+  assert.equal(first.more, true)
+  const note = first.messages.at(-1)!
+  assert.equal(note.by, 'system')
+  assert.equal(note.text, '「甲」遇到一个问题：连不上 AI')
+  // 游标是系统说明也翻得动：它前面恰好还有 60 条，先给 50 条，再说还有。
+  const second = await read(note.id)
+  assert.equal(second.messages.length, 50)
+  assert.equal(second.more, true)
+  assert.equal(second.messages.at(-1)!.id, 'h59')
+  const third = await read(second.messages[0]!.id)
+  assert.equal(third.messages.length, 10)
+  assert.equal(third.more, false)
 })
 
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {

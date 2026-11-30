@@ -267,12 +267,17 @@ export type Message = z.infer<typeof MessageSchema>
 export const RequirementViewSchema = z.object({ text: z.string(), at: z.string(), fresh: z.boolean() })
 export type RequirementView = z.infer<typeof RequirementViewSchema>
 
+/** 一段真实会话的不透明编号（契约 §12.5）：同一原生会话的不同入口拿到同一个；换了原生会话就换编号。 */
+export const ConversationIdSchema = z.string().min(1)
+export type ConversationId = z.infer<typeof ConversationIdSchema>
+
 export const ConversationSchema = z.object({
+  /** 这段对话背后真实会话的编号：队员、队长、圈入口打开同一段会话时相同（契约 §12.5）。 */
+  conversationId: ConversationIdSchema,
   title: z.string(),
   subtitle: z.string(),
-  /** 顶部一行（契约 §12.2）：状态名 + 可选一句说明，如「正在工作 · 正在画第 5 页」。 */
-  status: NodeStateSchema.optional(),
-  statusNote: z.string().optional(),
+  /** 顶部一行（契约 §12.2）：读取快照保持对象形——状态名 + 一句说明。推送里的 status 才是字符串。 */
+  status: z.object({ state: NodeStateSchema, note: z.string() }).optional(),
   messages: z.array(MessageSchema),
   more: z.boolean(),
   requirements: z.array(RequirementViewSchema).optional(),
@@ -489,10 +494,12 @@ export const PushSchema = z.discriminatedUnion('kind', [
     kind: z.literal('conversation'),
     sheetId: SheetIdSchema,
     target: ConversationTargetSchema,
+    /** 这段推送属于哪段真实会话（契约 §12.5）：界面按 (conversationId, Message.id) 合并，不认名字。 */
+    conversationId: ConversationIdSchema,
     /** 到现在为止最近的对话（最多 50 条）。界面按 Message.id 去重。 */
     messages: z.array(MessageSchema),
     requirements: z.array(RequirementViewSchema).optional(),
-    /** 对话快照那一头的状态（契约 §12.2）：状态名 + 可选一句说明。 */
+    /** 对话快照那一头的状态（契约 §12.2）：推送里是字符串状态名 + 可选一句说明。 */
     status: NodeStateSchema.optional(),
     statusNote: z.string().optional(),
   }),
@@ -508,6 +515,11 @@ export const PushSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('error'), sheetId: SheetIdSchema.optional(), error: ErrorShapeSchema }),
 ])
 export type Push = z.infer<typeof PushSchema>
+
+/** 接口版本（契约 §12.6）：属于通道，不是图纸版本。每个响应头、每条推送都带着它。 */
+export type ApiVersion = typeof API_VERSION
+/** 推送在线上跑的样子：原 Push 的扁平结构，附加 apiVersion（契约 §12.6）。 */
+export type VersionedPush = Push & { apiVersion: ApiVersion }
 
 /** 每一种读的名字。宿主和界面共用这一张表来对地址。 */
 export const READ_OPS = [
