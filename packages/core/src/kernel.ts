@@ -1,0 +1,1300 @@
+/**
+ * 内核：队伍的真相、一条只往后加的改动流、撤销，以及把真相画成界面要看的样子。
+ *
+ * 它是一个“受记账约束的东西”（ADR-004、006、007）：
+ *   - 所有写都是命令 → 一条改动（先记、再写、再标做完）→ 推送；
+ *   - 每张图纸一条串行的队，命令按到的顺序办；
+ *   - 撤销不是删，是再追加一条反着的；历史永远完整；
+ *   - 报成功之前先确认：每一笔都落了盘才回“好了”。
+ *
+ * 内核直接就是宿主通道要的“后台”（PantheonBackend）：读、命令、订阅都在这。
+ */
+import type {
+  AnnotationView,
+  ChangeId,
+  CommandEnvelope,
+  CommandReceipt,
+  Conversation,
+  ConversationTarget,
+  DepartPreview,
+  LogEntry,
+  Message,
+  MotherView,
+  NegotiationView,
+  NodeDetail,
+  Parts,
+  Push,
+  ReadOp,
+  SheetView,
+} from '../../contract/src/index.ts'
+import type { PantheonBackend } from '../../contract/src/host.ts'
+import type {
+  Accent,
+  AnchorRecord,
+  AnnotationRecord,
+  ChangeActor,
+  ChangeKind,
+  ChangeRecord,
+  ContractVersion,
+  DomainRecord,
+  EdgeRecord,
+  EdgeState,
+  Member,
+  ModelRequest,
+  NegotiationRecord,
+  NodeRecord,
+  SheetRecord,
+  Thing,
+  Write,
+} from './model.ts'
+import { FLOW, isMajor, isUndoableKind, logKindOf } from './changes.ts'
+import { MOTHER_ID, initialMotherRecords, motherKey, motherSheet } from './mother.ts'
+import { excerpt, named, say, toolLabel, type Said } from './plain.ts'
+import {
+  KernelError,
+  notDone,
+  markerText,
+  type AgentPort,
+  type AgentStatus,
+  type ClockPort,
+  type ConversationMessage,
+  type LoggerPort,
+  type NodeRef,
+} from './ports.ts'
+import {
+  anchorLabel,
+  latestUndoable,
+  projectNegotiation,
+  projectSheet,
+  projectSummary,
+  refOf,
+  type ViewContext,
+} from './project.ts'
+import type { StorePort, KvTablePort } from './store.ts'
+
+const SAFE_SHEET_ID = /^[a-z][a-z0-9]*$/
+
+/** 编号：只用储物柜能当文件名的字符。 */
+const randomPart = (): string => globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+export const newId = (prefix: string): string => `${prefix}-${randomPart()}`
+
+/** 一条命令办成之后要做的事。 */
+interface Plan {
+  kind: ChangeKind
+  by: ChangeActor
+  said: Said
+  writes: Write[]
+  /** 用户刚说的那句话，回执里带回去（界面先插进面板）。可以是现成的，也可以是落盘后才拿得到的。 */
+  echo?: Message | (() => Message | undefined)
+  /** 办成了要不要在右下角提示一声（带着这条的编号，能撤销的就带“撤销”）。 */
+  toast?: string | boolean
+  /** 记账之前必须先成的事（比如话已经送到队员那里）。它没成，这笔就不记。 */
+  beforeCommit?: () => Promise<void>
+  /** 落盘之后做的事（通知队员）。没成不收回这笔，但要出声。 */
+  after?: () => Promise<void>
+  undoable?: boolean
+  /** 这一笔是在撤销哪一笔（撤销和重做都是）。 */
+  undoOf?: ChangeId
+  /** 小改合并：同一个键连着改，只算一条，撤一次退回最初的样子。 */
+  mergeKey?: string
+}
+
+/** 给队员的话开头的记号，读回来时去掉。 */
+const MARKER_LEADING = /^\[(?:对话|批注 #[^\]]+|商量 #[^\]]+|理解更新 #[^\]]+|任务单 #[^\]]+|交来|通知)\]\s*/
+
+type PushListener = (push: Push) => void
+type IndexedTable = 'nodes' | 'edges' | 'domains' | 'annotations' | 'negotiations'
+type IndexedRecord = { sheetId: string }
+
+interface SheetIndexes {
+  nodes: Set<string>
+  edges: Set<string>
+  domains: Set<string>
+  annotations: Set<string>
+  negotiations: Set<string>
+}
+
+/** 一支队伍的档案（搬家用的）：谁、负责什么、给它的要求。 */
+export interface TeamSpec {
+  /** 小写字母和数字的一个词（储物柜的键、文件名都从它来）。 */
+  id: string
+  name: string
+  purpose: string
+  order?: number
+  captain: TeamMemberSpec
+  members: TeamMemberSpec[]
+}
+
+export interface TeamMemberSpec {
+  name: string
+  duty: string
+  charter: string
+  bounds: string
+  tools?: string[]
+  cwd?: string
+  accent?: Accent
+  modelRequest?: ModelRequest
+}
+
+/** 一位队员的底稿：它是谁、管什么、连线通到谁。 */
+export interface Briefing {
+  name: string
+  kind: NodeRecord['kind']
+  duty: string
+  charter: string
+  bounds: string
+  requirements: string[]
+  edges: { id: string; what: string; terms: string[]; toName: string; state: EdgeState }[]
+}
+
+export interface KernelOptions {
+  store: StorePort
+  agents: AgentPort
+  clock?: ClockPort
+  log?: LoggerPort
+}
+
+const systemClock: ClockPort = { now: () => new Date().toISOString() }
+const quietLog: LoggerPort = { info: () => {}, warn: () => {}, error: () => {} }
+
+/** 一张表里的全部记录。 */
+function allOf<K extends string, V>(table: KvTablePort<K, V>): V[] {
+  const out: V[] = []
+  for (const [, record] of table.entries()) out.push(record)
+  return out
+}
+
+export class Kernel implements PantheonBackend {
+  private readonly store: StorePort
+  private readonly agents: AgentPort
+  private readonly clock: ClockPort
+  private readonly log: LoggerPort
+  private readonly listeners = new Set<PushListener>()
+  /** 每张图纸一条串行的队。 */
+  private readonly queues = new Map<string, Promise<unknown>>()
+  private readonly indexes = new Map<string, SheetIndexes>()
+  /** 反查：这位队员在哪些圈（persistence §1.1）。 */
+  private readonly nodeDomains = new Map<string, string[]>()
+  private readonly nodeBySession = new Map<string, NodeRecord>()
+  /** 队员刚才在干什么（一句话，角标后面跟着）。 */
+  private readonly activity = new Map<string, string>()
+  /** 这位队员的会话里，内核加的几句说明（遇到了问题之类）。 */
+  private readonly systemNotes = new Map<string, ConversationMessage[]>()
+  private hostTools: readonly string[] = []
+  private offs: Array<() => void> = []
+  private started = false
+  private readonly ctx: ViewContext
+
+  constructor(options: KernelOptions) {
+    this.store = options.store
+    this.agents = options.agents
+    this.clock = options.clock ?? systemClock
+    this.log = options.log ?? quietLog
+    const self = this
+    this.ctx = {
+      store: this.store,
+      agents: this.agents,
+      get availableTools() { return self.hostTools },
+      activityNote: (nodeId) => self.activity.get(nodeId),
+      nodesOf: (sheetId) => self.listIndexed(sheetId, 'nodes') as NodeRecord[],
+      edgesOf: (sheetId) => self.listIndexed(sheetId, 'edges') as EdgeRecord[],
+      domainsOf: (sheetId) => self.listIndexed(sheetId, 'domains') as DomainRecord[],
+      annotationsOf: (sheetId) => self.listIndexed(sheetId, 'annotations') as AnnotationRecord[],
+      negotiationsOf: (sheetId) => self.listIndexed(sheetId, 'negotiations') as NegotiationRecord[],
+      domainsOfNode: (nodeId) => (self.nodeDomains.get(nodeId) ?? []).map((id) => self.store.domains.get(id) as DomainRecord),
+      motherDomain: (id) => allOf(self.store.mother).find((r): r is Extract<typeof r, { kind: 'domain' }> => r.kind === 'domain' && r.id === id),
+      allSheets: () => allOf(self.store.sheets).sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt)),
+    }
+  }
+
+  // ================================================================
+  // 启动
+  // ================================================================
+  /** 启动：游标、母体、索引、没办完的改动、队员那边的动静。只该跑一次。 */
+  async start(): Promise<void> {
+    if (this.started) return
+    this.started = true
+    if (this.store.meta.get('cursor') === undefined) await this.store.meta.put('cursor', { kind: 'cursor', seq: 0 })
+    await this.ensureMother()
+    this.rebuildIndexes()
+    await this.recover()
+    this.hostTools = await this.agents.availableTools()
+    this.offs.push(
+      this.agents.events.onStatus((sessionId, status) => this.onAgentStatus(sessionId, status)),
+      this.agents.events.onMessage((sessionId, message) => this.onAgentMessage(sessionId, message)),
+      this.agents.events.onError((sessionId, problem) => this.onAgentError(sessionId, problem)),
+    )
+    // 上次先断开、后来接上了、活还没交完的：接着交，别让活悄悄丢在半路。
+    for (const edge of allOf(this.store.edges)) {
+      if (edge.state === 'connected' && edge.hoarded.length > 0) await this.deliverHoarded(edge)
+    }
+  }
+
+  dispose(): void {
+    for (const off of this.offs) off()
+    this.offs = []
+    this.listeners.clear()
+  }
+
+  private async ensureMother(): Promise<void> {
+    if (this.store.sheets.get(MOTHER_ID) !== undefined) return
+    const now = this.clock.now()
+    const skills = await this.agents.listSkills()
+    await this.store.sheets.put(MOTHER_ID, motherSheet(now))
+    for (const record of initialMotherRecords(skills)) await this.store.mother.put(motherKey(record), record)
+    this.log.info('kernel: mother created')
+  }
+
+  private indexesOf(sheetId: string): SheetIndexes {
+    let ix = this.indexes.get(sheetId)
+    if (ix === undefined) {
+      ix = { nodes: new Set(), edges: new Set(), domains: new Set(), annotations: new Set(), negotiations: new Set() }
+      this.indexes.set(sheetId, ix)
+    }
+    return ix
+  }
+
+  private listIndexed(sheetId: string, table: IndexedTable): IndexedRecord[] {
+    const out: IndexedRecord[] = []
+    for (const key of this.indexesOf(sheetId)[table]) {
+      const record = this.store[table].get(key)
+      if (record !== undefined) out.push(record)
+    }
+    return out
+  }
+
+  /** 启动时扫一遍各表，把索引立起来（图纸只有几十个元素，扫得起）。 */
+  private rebuildIndexes(): void {
+    this.indexes.clear()
+    this.nodeDomains.clear()
+    this.nodeBySession.clear()
+    const tables: IndexedTable[] = ['nodes', 'edges', 'domains', 'annotations', 'negotiations']
+    for (const table of tables) {
+      const rows = this.store[table].entries() as unknown as IterableIterator<[string, { sheetId: string; sessionId?: string; members?: Member[] }]>
+      for (const [key, record] of rows) {
+        this.indexesOf(record.sheetId)[table].add(key)
+        if (table === 'nodes' && record.sessionId !== undefined) this.nodeBySession.set(record.sessionId, record as unknown as NodeRecord)
+        if (table === 'domains') for (const member of record.members ?? []) this.indexNodeDomain(member.nodeId, key)
+      }
+    }
+  }
+
+  private indexNodeDomain(nodeId: string, domainId: string): void {
+    const list = this.nodeDomains.get(nodeId) ?? []
+    if (!list.includes(domainId)) list.push(domainId)
+    this.nodeDomains.set(nodeId, list)
+  }
+
+  // ================================================================
+  // 没办完的改动（persistence §5.2）：先记后写，写到一半崩了，重启时补齐或标出来
+  // ================================================================
+  private async recover(): Promise<void> {
+    const pending = allOf(this.store.changes).filter((c) => c.applied !== true).sort((a, b) => a.seq - b.seq)
+    for (const change of pending) {
+      const state = this.inspectWrites(change)
+      if (state === 'after') {
+        await this.store.changes.update(change.id, (c) => ({ ...c, applied: true }))
+        this.log.info(`kernel: change ${change.id} had landed; marked done`)
+      } else if (state === 'before') {
+        // 记了、一笔都没写（或者一笔都没动过）：把它办完。
+        await this.applyWrites(change.after)
+        await this.store.changes.update(change.id, (c) => ({ ...c, applied: true }))
+        this.log.info(`kernel: change ${change.id} was recorded but not applied; applied now`)
+      } else {
+        await this.store.changes.update(change.id, (c) => ({ ...c, applied: 'unknown' }))
+        this.log.error(`kernel: change ${change.id} is half applied and cannot be told apart; left as unknown`)
+      }
+    }
+    if (pending.length > 0) this.rebuildIndexes()
+  }
+
+  /** 各表现在是改之前的样子、改之后的样子，还是分不出来。 */
+  private inspectWrites(change: ChangeRecord): 'before' | 'after' | 'unknown' {
+    const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
+    let sawBefore = 0
+    let sawAfter = 0
+    for (let i = 0; i < change.after.length; i++) {
+      const after = change.after[i]
+      const before = change.before[i]
+      const current = this.store[after.table].get(after.key) as unknown
+      if (same(current, after.value)) sawAfter += 1
+      else if (same(current, before?.value)) sawBefore += 1
+      else return 'unknown'
+    }
+    // 有的表已经写上、有的还没写上：这是写到一半，补齐到 after；只有完全对不上才标 unknown。
+    return sawBefore > 0 ? 'before' : 'after'
+  }
+
+  private async applyWrites(writes: Write[]): Promise<void> {
+    for (const write of writes) {
+      if (write.value === undefined) await this.store[write.table].delete(write.key)
+      else await this.store[write.table].put(write.key, write.value as never)
+    }
+  }
+
+  private async beforeOf(writes: Write[], inheritFrom?: ChangeRecord): Promise<Write[]> {
+    return writes.map((w) => {
+      const inherited = inheritFrom?.before.find((b) => b.table === w.table && b.key === w.key)
+      const current = inherited !== undefined ? inherited.value : this.store[w.table].get(w.key)
+      return { table: w.table, key: w.key, ...(current === undefined ? {} : { value: current }) }
+    })
+  }
+
+  // ================================================================
+  // 通道要的三样：读、命令、订阅
+  // ================================================================
+  subscribe(listener: PushListener): () => void {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  private emit(push: Push): void {
+    for (const listener of [...this.listeners]) {
+      try { listener(push) } catch (error) { this.log.warn(`kernel: a push listener threw: ${String(error)}`) }
+    }
+  }
+
+  async read(op: ReadOp, args: Record<string, string>): Promise<unknown> {
+    switch (op) {
+      case 'listSheets': return this.ctx.allSheets().map((s) => projectSummary(this.ctx, s))
+      case 'getSheet': return this.requireView(args['id'])
+      case 'listDeliveries': return []
+      case 'getConversation': return this.readConversation(args)
+      case 'getNode': {
+        const view = this.requireView(args['sheetId'])
+        const node = this.requireNode(args['sheetId'], args['nodeId'])
+        const nodeView = view.nodes.find((n) => n.id === node.id)
+        if (nodeView === undefined) throw new KernelError('unknown', '找不到这位队员了', '回到总目录再点一次')
+        const detail: NodeDetail = {
+          view: nodeView,
+          cognition: node.cognition.filter((c) => !c.undone).map(({ at, because, changed }) => ({ at, because, changed })),
+          tools: node.tools.map((t) => ({ name: toolLabel(t), present: this.hostTools.includes(t) })),
+        }
+        return detail
+      }
+      case 'getNegotiation': {
+        const n = this.store.negotiations.get(args['id'] ?? '')
+        if (n === undefined) throw new KernelError('unknown', '这场商量不在了', '回到图纸再点一次')
+        const view: NegotiationView = projectNegotiation(this.ctx, n)
+        return view
+      }
+      case 'getLog': return this.readLog(args)
+      case 'getAnnotations': {
+        const annotations: AnnotationView[] = this.requireView(args['sheetId']).annotations
+        return annotations
+      }
+      case 'getMother': return this.readMother()
+      case 'previewDepart': {
+        const node = this.requireNode(args['sheetId'], args['nodeId'])
+        const edges = this.ctx.edgesOf(node.sheetId).filter((e) => e.from === node.id || e.to === node.id)
+        const others = this.ctx.nodesOf(node.sheetId).filter((n) => n.id !== node.id && n.kind !== 'captain' && n.departedAt === undefined)
+        const preview: DepartPreview = { pendingTasks: 0, edgesAffected: edges.length, keepDays: 30, handOverOptions: others.map((n) => ({ id: n.id, name: n.name })) }
+        return preview
+      }
+      case 'previewChange': {
+        const change = this.store.changes.get(args['changeId'] ?? '')
+        if (change === undefined) throw new KernelError('unknown', '找不到这一处改动了', '回到图纸再点一次')
+        return { beforeText: this.describeWrites(change.before), afterText: this.describeWrites(change.after), note: change.note }
+      }
+      case 'getPhraseBook': {
+        const book = {
+          annotate: ['字太多', '换个说法', '这一块不要了', '重画'],
+          talk: ['你现在在做什么？', '提一个新要求', '让它改回来'],
+          negotiate: ['让它们继续', '我来定', '先停下'],
+        } as const
+        return [...(book[args['context'] as keyof typeof book] ?? book.talk)]
+      }
+      case 'listVersions': {
+        const sheet = this.store.sheets.get(args['sheetId'] ?? '')
+        if (sheet === undefined) throw new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次')
+        const majors = allOf(this.store.changes).filter((c) => c.sheetId === sheet.id && isMajor(c.kind)).sort((a, b) => a.seq - b.seq)
+        let version = sheet.version - majors.length
+        return majors.map((c) => ({ version: (version += 1), at: c.at, note: c.note }))
+      }
+      default: throw notDone()
+    }
+  }
+
+  private requireView(sheetId: string | undefined): SheetView {
+    if (sheetId === undefined) throw new KernelError('unknown', '不知道你说的是哪张图纸', '回到总目录再点一张')
+    const view = projectSheet(this.ctx, sheetId)
+    if (view === undefined) throw new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次')
+    return view
+  }
+
+  private requireNode(sheetId: string | undefined, nodeId: string | undefined): NodeRecord {
+    if (sheetId === undefined || nodeId === undefined) throw new KernelError('unknown', '不知道你说的是哪位队员', '回到图纸再点一次')
+    const node = this.store.nodes.get(nodeId)
+    if (node === undefined || node.sheetId !== sheetId) throw new KernelError('unknown', '找不到这位队员了', '回到总目录再点一次')
+    return node
+  }
+
+  private requireEdge(sheetId: string, edgeId: string | undefined): EdgeRecord {
+    const edge = edgeId === undefined ? undefined : this.store.edges.get(edgeId)
+    if (edge === undefined || edge.sheetId !== sheetId) throw new KernelError('edge-missing', '这根线不在了', '刷新一下再试')
+    return edge
+  }
+
+  private requireDomain(sheetId: string, domainId: string | undefined): DomainRecord {
+    const domain = domainId === undefined ? undefined : this.store.domains.get(domainId)
+    if (domain === undefined || domain.sheetId !== sheetId) throw new KernelError('unknown', '找不到这个圈了', '刷新一下再试')
+    return domain
+  }
+
+  private requireAnnotation(sheetId: string, annotationId: string | undefined): AnnotationRecord {
+    const record = annotationId === undefined ? undefined : this.store.annotations.get(annotationId)
+    if (record === undefined || record.sheetId !== sheetId) throw new KernelError('unknown', '找不到这条批注了', '刷新一下再试')
+    return record
+  }
+
+  /** 一笔改动动了什么，说成人话（“连线「甲」→「乙」：先断开、批注「…」：在改”）。 */
+  private describeWrites(writes: Write[]): string {
+    if (writes.length === 0) return '（没有东西）'
+    const words: Record<Write['table'], string> = { sheets: '这张图纸', nodes: '队员', edges: '连线', domains: '圈', annotations: '批注', negotiations: '一场商量', mother: '母体', roles: '角色' }
+    const states: Record<string, string> = { connected: '接着', disconnected: '先断开', cut: '断在原地' }
+    const statuses: Record<string, string> = { pending: '待看', fixing: '在改', done: '改好了', cancelled: '算了', open: '踩了', filled: '填好了', returned: '已交回母体' }
+    return writes.map((w) => {
+      if (w.value === undefined) return `${words[w.table]}（去掉）`
+      const record = w.value as { name?: string; from?: string; to?: string; state?: string; status?: string; version?: number }
+      let who = record.name !== undefined ? named(record.name) : ''
+      if (w.table === 'edges' && record.from !== undefined) who = this.edgeShort({ from: record.from, to: record.to ?? '' })
+      const detail = typeof record.state === 'string' ? states[record.state] : typeof record.status === 'string' ? statuses[record.status] : undefined
+      return `${words[w.table]}${who}${detail !== undefined ? `：${detail}` : ''}`
+    }).join('、')
+  }
+
+  private readMother(): MotherView {
+    const domains: MotherView['domains'] = []
+    const skills: MotherView['skills'] = []
+    const lessons: MotherView['lessons'] = []
+    for (const record of allOf(this.store.mother)) {
+      if (record.kind === 'domain') {
+        domains.push({
+          id: record.id,
+          name: record.name,
+          gives: record.gives,
+          settings: record.adjustable.map((spec) => ({
+            key: spec.key,
+            label: spec.label,
+            value: spec.choices?.[0]?.value ?? spec.min ?? 0,
+            kind: spec.kind,
+            ...(spec.unit === undefined ? {} : { unit: spec.unit }),
+            ...(spec.min === undefined ? {} : { min: spec.min }),
+            ...(spec.max === undefined ? {} : { max: spec.max }),
+            ...(spec.choices === undefined ? {} : { choices: spec.choices }),
+            scope: spec.scope,
+            locked: true,
+          })),
+        })
+      } else if (record.kind === 'skill') {
+        skills.push({ id: record.id, name: record.name, description: record.description, source: record.source })
+      } else if (record.kind === 'lesson' && !record.deprecated) {
+        lessons.push({ id: record.id, pit: record.pit, fix: record.fix, fromSheetName: this.store.sheets.get(record.fromSheet)?.name ?? '一支队伍', usedBy: record.usedBy.map((u) => ({ sheetName: this.store.sheets.get(u.sheetId)?.name ?? '一支队伍', how: u.how })), version: record.version })
+      }
+    }
+    return { domains, lessons, newLessonCount: 0, skills }
+  }
+
+  private readLog(args: Record<string, string>): LogEntry[] {
+    const sheetId = args['sheetId']
+    if (sheetId === undefined) throw new KernelError('unknown', '不知道你说的是哪张图纸', '回到总目录再点一张')
+    const fromSeq = Number(args['fromSeq'] ?? 0)
+    return allOf(this.store.changes)
+      .filter((c) => c.sheetId === sheetId && c.seq > fromSeq)
+      .sort((a, b) => a.seq - b.seq)
+      .map((c) => ({ at: c.at, text: c.note, kind: logKindOf(c.kind) }))
+  }
+
+  /** 对话面板要的东西。队员说的话在宿主的会话日志里，内核只在这里把它们和自己的几句说明拼起来。 */
+  private async readConversation(args: Record<string, string>): Promise<Conversation> {
+    let target: ConversationTarget
+    try { target = JSON.parse(args['target'] ?? '') as ConversationTarget } catch { throw new KernelError('unknown', '不知道你要跟谁说话', '回到图纸再点一次') }
+    const node = this.resolveTarget(args['sheetId'], target)
+    const messages = await this.conversationOf(node, args['before'])
+    const view = this.requireView(args['sheetId'])
+    const nodeView = view.nodes.find((n) => n.id === node.id)
+    const conversation: Conversation = {
+      title: target.kind === 'domain' ? (this.store.domains.get(target.id)?.name ?? node.name) : node.name,
+      subtitle: node.kind === 'captain' ? '这个项目的总管，帮你张罗全队' : node.duty,
+      ...(nodeView === undefined ? {} : { status: { state: nodeView.badge.state, note: nodeView.badge.note } }),
+      messages: messages.slice(-50).map(({ seq: _seq, ...m }) => m),
+      more: messages.length >= 50,
+      requirements: node.requirements.map(({ text, at, fresh }) => ({ text, at, fresh })),
+      quickReplies: ['你现在在做什么？', '提一个新要求', '让它改回来'],
+      canSend: nodeView?.can.talk ?? false,
+    }
+    return conversation
+  }
+
+  /** 对话目标 → 那位队员。队长就是这张图纸的队长；圈说话，第一版由圈主或队长代答（ADR-008）。 */
+  private resolveTarget(sheetId: string | undefined, target: ConversationTarget): NodeRecord {
+    if (sheetId === undefined) throw new KernelError('unknown', '不知道你说的是哪张图纸', '回到总目录再点一张')
+    if (target.kind === 'node') return this.requireNode(sheetId, target.id)
+    const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain')
+    if (target.kind === 'captain' || target.kind === 'domain') {
+      if (target.kind === 'domain') {
+        const domain = this.requireDomain(sheetId, target.id)
+        if (domain.ownerId !== undefined) return this.requireNode(sheetId, domain.ownerId)
+      }
+      if (captain === undefined) throw new KernelError('assembling', '这张图纸还没有队长', '稍等')
+      return captain
+    }
+    throw new KernelError('unknown', '不知道你要跟谁说话', '回到图纸再点一次')
+  }
+
+  private async conversationOf(node: NodeRecord, beforeMessageId?: string): Promise<ConversationMessage[]> {
+    const notes = this.systemNotes.get(node.id) ?? []
+    if (node.sessionId === undefined) return [...notes]
+    const ref = refOf(node)
+    let beforeSeq: number | undefined
+    if (beforeMessageId !== undefined && beforeMessageId !== '') {
+      const recent = await this.agents.conversation(ref, { limit: 50 })
+      const found = recent.find((m) => m.id === beforeMessageId)
+      if (found === undefined || found.seq === undefined) return [...notes]
+      beforeSeq = found.seq
+    }
+    const spoken = (await this.agents.conversation(ref, { limit: 50, ...(beforeSeq === undefined ? {} : { beforeSeq }) }))
+      .filter((m) => m.text.trim() !== '')
+      .map((m) => ({ ...m, text: m.by === 'user' ? m.text.replace(MARKER_LEADING, '') : m.text }))
+    return [...spoken, ...notes].sort((a, b) => a.at.localeCompare(b.at))
+  }
+
+  // ================================================================
+  // 命令：每张图纸一条队，按到的顺序办
+  // ================================================================
+  private enqueue<T>(sheetId: string, task: () => Promise<T>): Promise<T> {
+    const tail = this.queues.get(sheetId) ?? Promise.resolve()
+    const run = tail.then(task, task)
+    this.queues.set(sheetId, run.catch(() => {}))
+    return run
+  }
+
+  async command(envelope: CommandEnvelope): Promise<CommandReceipt> {
+    const sheet = this.store.sheets.get(envelope.sheetId)
+    if (sheet === undefined) return this.fail(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
+    if (sheet.id === MOTHER_ID) return this.fail(new KernelError('locked', '母体只能看，不能直接改', '想改，跟万神殿说'))
+    return this.enqueue(sheet.id, async () => {
+      try {
+        const plan = await this.planOf(envelope, sheet)
+        if (plan === undefined) throw notDone()
+        return await this.commit(sheet, envelope, plan)
+      } catch (error) {
+        return this.fail(error)
+      }
+    })
+  }
+
+  private fail(error: unknown): CommandReceipt {
+    if (error instanceof KernelError) {
+      return { ok: false, error: { code: error.code, message: error.message, ...(error.whatYouCanDo === undefined ? {} : { whatYouCanDo: error.whatYouCanDo }) } }
+    }
+    this.log.error(`kernel: command failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+    return { ok: false, error: { code: 'unknown', message: '遇到一个问题，它们正在整理', whatYouCanDo: '过一会儿再看；还在的话，看看过程记录' } }
+  }
+
+  /** 下一步该记几号。游标在 meta 里，不用时间戳（时钟会倒）。 */
+  private async nextSeq(): Promise<number> {
+    const meta = await this.store.meta.update('cursor', (c) => (c.kind === 'cursor' ? { ...c, seq: c.seq + 1 } : c))
+    return meta.kind === 'cursor' ? meta.seq : 0
+  }
+
+  /**
+   * 记一笔、写各表、标做完（persistence §5.2 的次序，一步都不省）：
+   *   1. 游标 +1，得到编号；
+   *   2. 先把改动记下来（applied: false），带上改之前、改之后每条记录的样子；
+   *   3. 一张表一张表地写，每一笔落了盘才写下一笔；
+   *   4. 再标 applied: true；
+   *   5. 推送、办后面的事。
+   * 必须在图纸的队里跑。
+   */
+  private async commit(sheet: SheetRecord, envelope: CommandEnvelope, planOrFactory: Plan | ((changeId: string) => Plan)): Promise<CommandReceipt> {
+    const seq = await this.nextSeq()
+    const changeId = `${sheet.id}_${seq}` satisfies ChangeId
+    const plan = typeof planOrFactory === 'function' ? planOrFactory(changeId) : planOrFactory
+    if (plan.beforeCommit !== undefined) await plan.beforeCommit()
+    const at = this.clock.now()
+    const undoable = plan.undoable ?? (isUndoableKind(plan.kind) && !FLOW.has(plan.kind))
+    // 大改让图纸版本 +1；小改、流只更新时间。
+    const writes: Write[] = [...plan.writes, { table: 'sheets', key: sheet.id, value: { ...sheet, version: sheet.version + (isMajor(plan.kind) ? 1 : 0), updatedAt: at } }]
+    // 小改合并：连着挪同一张卡片，只算一条，撤一次退回最初的位置。
+    let mergedInto: ChangeRecord | undefined
+    if (plan.mergeKey !== undefined) {
+      const top = latestUndoable(this.store.changes, sheet.id)
+      if (top !== undefined && top.kind === plan.kind && this.mergeKeyOf(top) === plan.mergeKey) mergedInto = top
+    }
+    const change: ChangeRecord = {
+      id: changeId,
+      sheetId: sheet.id,
+      seq,
+      at,
+      by: plan.by,
+      kind: plan.kind,
+      before: await this.beforeOf(writes, mergedInto),
+      after: writes,
+      command: { commandId: envelope.commandId, type: envelope.type },
+      note: plan.said.text,
+      ...(plan.undoOf === undefined ? {} : { undoOf: plan.undoOf }),
+      applied: false,
+    }
+    await this.store.changes.put(changeId, change)
+    await this.applyWrites(writes)
+    await this.store.changes.update(changeId, (c) => ({ ...c, applied: true }))
+    this.rebuildIndexes()
+    if (mergedInto !== undefined) await this.store.changes.update(mergedInto.id, (c) => ({ ...c, supersededBy: changeId }))
+    const echo = typeof plan.echo === 'function' ? plan.echo() : plan.echo
+    const receipt: CommandReceipt = { ok: true, changeId, note: plan.said.text, parts: plan.said.parts, ...(echo === undefined ? {} : { echo }) }
+    this.pushChange(sheet.id, { id: changeId, note: plan.said.text, undoable, parts: plan.said.parts }, FLOW.has(plan.kind) ? [] : undefined)
+    if (plan.toast) this.emit({ kind: 'toast', sheetId: sheet.id, changeId, text: plan.toast === true ? plan.said.text : plan.toast, undoable, parts: plan.said.parts })
+    if (plan.after !== undefined) {
+      try {
+        await plan.after()
+      } catch (error) {
+        // 事已记下、收不回；但没通知到人，要出声。
+        this.log.warn(`kernel: after-commit step of ${changeId} failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+        const message = error instanceof KernelError ? error.message : '有一句话没送到'
+        this.emit({ kind: 'error', sheetId: sheet.id, error: { code: 'unknown', message: `${plan.said.text}，但${message}`, whatYouCanDo: '再试一次；还在的话，看看过程记录' } })
+      }
+    }
+    return receipt
+  }
+
+  /** 改动落盘之后告诉界面：整份图纸、总目录、状态栏。 */
+  private pushChange(sheetId: string, change?: { id: string; note: string; undoable: boolean; parts: Parts }, changes?: { id: string; note: string; undoable: boolean; parts: Parts }[]): void {
+    const sheet = this.store.sheets.get(sheetId)
+    const view = projectSheet(this.ctx, sheetId)
+    if (sheet === undefined || view === undefined) return
+    this.emit({ kind: 'sheet.changed', sheetId, view, changes: changes ?? (change === undefined ? [] : [change]) })
+    this.emit({ kind: 'sheet.list', sheets: this.ctx.allSheets().map((s) => projectSummary(this.ctx, s)) })
+    this.emit({ kind: 'sheet.status', sheetId, status: view.sheet.status, statusLine: view.statusLine })
+  }
+
+  private mergeKeyOf(change: ChangeRecord): string | undefined {
+    if (change.kind !== 'layout.node-moved') return undefined
+    const first = change.after.find((w) => w.table === 'nodes')
+    return first === undefined ? undefined : `move:${first.key}`
+  }
+
+  // ================================================================
+  // 每条命令办成什么样（contracts.md 第 3 节）。没做的如实回“还没做好”。
+  // ================================================================
+  private async planOf(envelope: CommandEnvelope, sheet: SheetRecord): Promise<Plan | ((changeId: string) => Plan) | undefined> {
+    const by: ChangeActor = { kind: 'user' }
+    const sheetId = sheet.id
+    switch (envelope.type) {
+      // ---------- 图纸 ----------
+      case 'sheet.open':
+        return () => ({ kind: 'sheet.opened', by, said: say('你', '打开了图纸', named(sheet.name), `打开了${named(sheet.name)}`), writes: [{ table: 'sheets', key: sheetId, value: { ...sheet, openedAt: this.clock.now() } }] })
+      case 'sheet.rename': {
+        const name = envelope.payload.name.trim()
+        if (name === '') throw new KernelError('unknown', '图纸要有个名字', '写一个名字')
+        return () => ({ kind: 'sheet.renamed', by, said: say('你', '给图纸改了名', named(name), `图纸改名为${named(name)}`), writes: [{ table: 'sheets', key: sheetId, value: { ...sheet, name } }] })
+      }
+      case 'sheet.reorder':
+        return () => ({ kind: 'sheet.reordered', by, said: say('你', '调整了图册的顺序', '', '调整了图册的顺序'), writes: [{ table: 'sheets', key: sheetId, value: { ...sheet, order: envelope.payload.toIndex } }] })
+
+      // ---------- 队员 ----------
+      case 'node.talk': {
+        if ((envelope.payload.attachments?.length ?? 0) > 0) throw notDone()
+        const node = this.requireNode(sheetId, envelope.payload.nodeId)
+        if (node.departedAt !== undefined) throw new KernelError('node-busy', `${named(node.name)}已经不在了`, '换一位说')
+        if (node.sessionId === undefined) throw new KernelError('assembling', `${named(node.name)}还没出生`, '稍等')
+        const text = envelope.payload.text
+        let messageId: string | undefined
+        return {
+          kind: 'flow.user-said',
+          by,
+          said: say('你', '跟队员说了一句话', named(node.name), `跟${named(node.name)}说了一句话`),
+          writes: [],
+          // 话先送到，才算说过；送不到就不记。
+          beforeCommit: async () => {
+            messageId = (await this.agents.send(refOf(node), `${markerText({ kind: 'talk' })} ${text}`, { kind: 'talk' })).messageId
+          },
+          echo: () => ({ id: messageId ?? newId('m'), by: 'user', text, at: this.clock.now() }),
+          after: async () => {
+            this.activity.set(node.id, '正在想你刚才说的话')
+            await this.pushConversation(node, { kind: 'node', id: node.id })
+          },
+        }
+      }
+      case 'node.setRequirements': {
+        const node = this.requireNode(sheetId, envelope.payload.nodeId)
+        const { texts, mode } = envelope.payload
+        return (changeId) => {
+          const at = this.clock.now()
+          const added: NodeRecord['requirements'] = texts.map((text) => ({ text, at, by: 'user' as const, changeId, fresh: true }))
+          const requirements = mode === 'append' ? [...node.requirements, ...added] : mode === 'replace' ? added : node.requirements.filter((r) => !texts.includes(r.text))
+          return {
+            kind: 'node.requirements-changed', by,
+            said: say('你', '改了队员的要求', named(node.name), `已改：${named(node.name)}的要求`),
+            writes: [{ table: 'nodes', key: node.id, value: { ...node, requirements } }],
+            toast: `已改：${named(node.name)}的要求`,
+            after: async () => {
+              if (node.sessionId !== undefined && mode !== 'remove') {
+                for (const text of texts) await this.agents.send(refOf(node), `${markerText({ kind: 'talk' })} 请记住这条要求，以后照它做：${text}`, { kind: 'talk' })
+              }
+              await this.pushConversation({ ...node, requirements }, { kind: 'node', id: node.id })
+            },
+          }
+        }
+      }
+      case 'node.rename': {
+        const node = this.requireNode(sheetId, envelope.payload.nodeId)
+        const name = envelope.payload.name.trim()
+        if (name === '' || name === node.name) throw new KernelError('unknown', '这个名字不行', '换一个')
+        return () => ({ kind: 'node.renamed', by, said: say('你', '给队员改了名', named(name), `给${named(node.name)}改名为${named(name)}`), writes: [{ table: 'nodes', key: node.id, value: { ...node, name } }] })
+      }
+      case 'node.move': {
+        const node = this.requireNode(sheetId, envelope.payload.nodeId)
+        const layout = { ...node.layout, x: envelope.payload.x, y: envelope.payload.y }
+        return () => ({ kind: 'layout.node-moved', by, said: say('你', '挪了队员', named(node.name), `挪了${named(node.name)}`), writes: [{ table: 'nodes', key: node.id, value: { ...node, layout } }], mergeKey: `move:${node.id}` })
+      }
+      case 'node.add': {
+        if (this.agents.spawn === undefined) throw notDone()
+        const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain')
+        if (captain === undefined || captain.sessionId === undefined) throw new KernelError('assembling', '队长还没出生，加不了人', '稍等')
+        if (sheet.assembling) throw new KernelError('assembling', '正在组队，还没好', '稍等')
+        const { name, duty, at } = envelope.payload
+        const role = envelope.payload.fromRole === undefined ? undefined : allOf(this.store.roles).find((r) => r.id === envelope.payload.fromRole)
+        const id = newId('n')
+        const node: NodeRecord = {
+          id, sheetId, kind: 'worker', ...(role === undefined ? {} : { roleId: role.id }),
+          name, duty, charter: role?.charter ?? `你是${named(name)}。${duty}`, bounds: role?.bounds ?? '', requirements: [],
+          tools: role?.tools ?? ['fs.read', 'fs.write', 'skill.use'], modelRequest: role?.modelRequest,
+          cognition: [], assembling: false, accent: this.nextAccent(sheetId), layout: { x: at.x, y: at.y },
+        }
+        const edgeId = newId('e')
+        const captainDomain = this.ctx.domainsOf(sheetId).find((d) => d.ownerId === captain.id)
+        const inherited = this.ctx.domainsOf(sheetId).filter((d) => d.origin.kind === 'inherited')
+        return (changeId) => {
+          const stamp = { since: this.clock.now(), changeId }
+          const writes: Write[] = [
+            { table: 'nodes', key: id, value: node },
+            { table: 'edges', key: edgeId, value: { id: edgeId, sheetId, from: captain.id, to: id, state: 'connected', contract: { what: '任务单', terms: ['写明找谁、做什么、交回什么'], version: 1, changedBy: 'user', changeId }, hoarded: [], annotations: [] } satisfies EdgeRecord },
+          ]
+          if (captainDomain !== undefined) writes.push({ table: 'domains', key: captainDomain.id, value: { ...captainDomain, members: [...captainDomain.members, { nodeId: id, ...stamp }] } })
+          for (const domain of inherited) writes.push({ table: 'domains', key: domain.id, value: { ...domain, members: [...domain.members, { nodeId: id, ...stamp }] } })
+          return {
+            kind: 'node.born', by, said: say('你', '加了一位队员', named(name), `已加进队伍：${name}`), writes, toast: true,
+            after: async () => {
+              const born = await this.agents.spawn!(refOf(node), refOf(captain), node.charter)
+              await this.attachSession(id, born.sessionId)
+              this.emit({ kind: 'sheet.changed', sheetId, view: this.requireView(sheetId), changes: [], say: `${name}：你好，我负责${duty}` })
+            },
+          }
+        }
+      }
+
+      // ---------- 连线 ----------
+      case 'edge.connect': {
+        const { from, to, what } = envelope.payload
+        if (from === to) throw new KernelError('not-connected', '这样连不上：不能连到自己', '换一位接')
+        this.requireNode(sheetId, from)
+        this.requireNode(sheetId, to)
+        if (this.ctx.edgesOf(sheetId).some((e) => e.from === from && e.to === to)) throw new KernelError('conflict', '这两位之间已经有一根线了', '不用再连')
+        if (this.reaches(sheetId, to, from)) throw new KernelError('not-connected', '这样连不上：会绕成一个圈', '换个接的人')
+        return (changeId) => {
+          const edge: EdgeRecord = { id: newId('e'), sheetId, from, to, state: 'connected', contract: { what, terms: [], version: 1, changedBy: 'user', changeId }, hoarded: [], annotations: [] }
+          const short = this.edgeShort(edge)
+          return { kind: 'edge.connected', by, said: say('你', '连了一根线', short, `连上了：${short}，交的是${what}`), writes: [{ table: 'edges', key: edge.id, value: edge }], toast: true }
+        }
+      }
+      case 'edge.disconnect': {
+        const edge = this.requireEdge(sheetId, envelope.payload.edgeId)
+        if (edge.state !== 'connected') throw new KernelError('conflict', '这根线没有接着，不用断', '')
+        return () => ({ kind: 'edge.disconnected', by, said: say('你', '把一根线先断开了', this.edgeShort(edge), `先断开了：${this.edgeShort(edge)}`), writes: [{ table: 'edges', key: edge.id, value: { ...edge, state: 'disconnected' } }], toast: true })
+      }
+      case 'edge.reconnect': {
+        const edge = this.requireEdge(sheetId, envelope.payload.edgeId)
+        if (edge.state !== 'disconnected') throw new KernelError('conflict', '这根线没有断开', '不用接')
+        // 攒着的活先交到下游手里，交几件算几件；交不到的照旧攒着，一样不丢。都在记账之前做。
+        const { delivered, failed } = await this.deliverHoarded(edge)
+        const short = this.edgeShort(edge)
+        const note = delivered.length > 0 ? `已接回：${short} · 攒着的 ${delivered.length} 件活交过去了` : `已接回：${short}`
+        if (failed.length > 0) this.emit({ kind: 'error', sheetId, error: { code: 'unknown', message: `有 ${failed.length} 件活没交到，还攒在线上`, whatYouCanDo: '稍后再接一次' } })
+        return () => ({
+          kind: 'edge.reconnected', by, said: say('你', '把一根线接回来了', short, note),
+          writes: [{ table: 'edges', key: edge.id, value: { ...edge, state: 'connected', hoarded: edge.hoarded.filter((t) => !delivered.includes(t)) } }],
+          toast: note,
+        })
+      }
+      case 'edge.remove': {
+        const edge = this.requireEdge(sheetId, envelope.payload.edgeId)
+        return () => ({ kind: 'edge.removed', by, said: say('你', '拆掉了一根线', this.edgeShort(edge), `拆掉了这根线：${this.edgeShort(edge)}`), writes: [{ table: 'edges', key: edge.id }], toast: true })
+      }
+      case 'edge.setContract': {
+        const edge = this.requireEdge(sheetId, envelope.payload.edgeId)
+        return (changeId) => {
+          const contract: ContractVersion = { what: envelope.payload.what, terms: envelope.payload.terms, version: edge.contract.version + 1, changedBy: 'user', changeId }
+          return {
+            kind: 'edge.contract-changed', by, said: say('你', '改了线上的约定', this.edgeShort(edge), `改了这根线上的约定：${this.edgeShort(edge)}现在交的是${contract.what}`),
+            writes: [{ table: 'edges', key: edge.id, value: { ...edge, contract } }],
+            after: () => this.notifyEnds(edge, `${markerText({ kind: 'notice' })} 约定改了。以后这根线上交的是：${contract.what}${contract.terms.length > 0 ? `。交的时候约定：${contract.terms.join('；')}` : ''}`),
+          }
+        }
+      }
+
+      // ---------- 圈 ----------
+      case 'domain.rename': {
+        const domain = this.requireDomain(sheetId, envelope.payload.domainId)
+        if (domain.locked) throw new KernelError('locked', '这是母体定的，名字改不了', '想改，跟万神殿说')
+        return () => ({ kind: 'domain.renamed', by, said: say('你', '给圈改了名', named(envelope.payload.name), `圈改名为${named(envelope.payload.name)}`), writes: [{ table: 'domains', key: domain.id, value: { ...domain, name: envelope.payload.name } }] })
+      }
+      case 'domain.setShape': {
+        const domain = this.requireDomain(sheetId, envelope.payload.domainId)
+        if (domain.locked) throw new KernelError('locked', '这是母体定的，改不了', '想改，跟万神殿说')
+        const shape = envelope.payload.shape
+        // 一个人只在一个框里（ADR-003）：已有框的人再进一个框，不报错，自动变成环绕圈，还要说一声。
+        const boxed = shape === 'frame' ? domain.members.filter((m) => this.ctx.domainsOf(sheetId).some((d) => d.id !== domain.id && d.shape === 'frame' && d.members.some((x) => x.nodeId === m.nodeId))) : []
+        const finalShape = boxed.length > 0 ? 'loop' : shape
+        const note = boxed.length > 0
+          ? `${named(this.store.nodes.get(boxed[0].nodeId)?.name ?? '一位队员')}已经在别的框里了，所以这个圈画成了环绕圈`
+          : `这个圈${finalShape === 'frame' ? '整理成了方框' : '画成了环绕圈'}`
+        return () => ({ kind: 'domain.shape-changed', by, said: say('你', '改了圈的画法', named(domain.name), note), writes: [{ table: 'domains', key: domain.id, value: { ...domain, shape: finalShape } }], toast: boxed.length > 0 ? note : false })
+      }
+      case 'domain.setSetting': {
+        const domain = this.requireDomain(sheetId, envelope.payload.domainId)
+        const mother = domain.origin.kind === 'own' ? undefined : this.ctx.motherDomain(domain.origin.from)
+        const spec = mother?.adjustable.find((s) => s.key === envelope.payload.key)
+        if (spec === undefined) throw new KernelError('locked', '这一项不是能调的', '想改，跟万神殿说')
+        const value = envelope.payload.value
+        const inRange = spec.kind === 'number'
+          ? typeof value === 'number' && (spec.min === undefined || value >= spec.min) && (spec.max === undefined || value <= spec.max)
+          : spec.choices?.some((c) => c.value === value) === true
+        if (!inRange) throw new KernelError('locked', '这是母体定的范围，调不了', `能调的范围：${spec.kind === 'number' ? `${spec.min ?? 0} 到 ${spec.max ?? '不限'} ${spec.unit ?? ''}` : (spec.choices ?? []).map((c) => c.label).join('、')}`)
+        const nodeId = envelope.payload.nodeId
+        if (spec.scope === 'node' && nodeId === undefined) throw new KernelError('unknown', '要说是调给哪位队员的', '选一位队员')
+        const settings = spec.scope === 'sheet'
+          ? { ...domain.settings, sheet: { ...domain.settings.sheet, [spec.key]: value } }
+          : { ...domain.settings, node: { ...domain.settings.node, [nodeId as string]: { ...(domain.settings.node[nodeId as string] ?? {}), [spec.key]: value } } }
+        const label = spec.kind === 'number' ? `${value} ${spec.unit ?? ''}`.trim() : (spec.choices ?? []).find((c) => c.value === value)?.label ?? String(value)
+        const who = nodeId === undefined ? '' : named(this.store.nodes.get(nodeId)?.name ?? '队员')
+        return () => ({ kind: 'domain.settings-changed', by, said: say('你', '调了一项', `${named(domain.name)}的${spec.label}`, `调了${named(domain.name)}：${spec.label}${who}改为${label}`), writes: [{ table: 'domains', key: domain.id, value: { ...domain, settings } }] })
+      }
+
+      // ---------- 批注 ----------
+      case 'annotation.create': {
+        const anchor = this.requireAnchor(sheetId, envelope.payload.anchor)
+        const id = newId('a')
+        const label = this.anchorNamed(anchor)
+        return (changeId) => {
+          const record: AnnotationRecord = { id, sheetId, kind: 'note', anchor, text: envelope.payload.text, author: 'user', createdAt: this.clock.now(), status: 'pending', replies: [], changes: [changeId] }
+          const writes: Write[] = [{ table: 'annotations', key: id, value: record }]
+          if (anchor.kind === 'edge' && anchor.id !== undefined) {
+            const edge = this.store.edges.get(anchor.id) as EdgeRecord
+            writes.push({ table: 'edges', key: edge.id, value: { ...edge, annotations: [...edge.annotations, id] } })
+          }
+          return {
+            kind: 'annotation.created', by, said: say('你', '贴了一条批注', label, `已贴上批注：贴在${label}上`), writes, toast: '已贴上批注',
+            after: () => this.notifyAnchor(sheet, anchor, `${markerText({ kind: 'annotation', id })} ${record.text}`, id),
+          }
+        }
+      }
+      case 'annotation.cancel': {
+        const record = this.requireAnnotation(sheetId, envelope.payload.annotationId)
+        if (record.status !== 'pending' && record.status !== 'fixing') throw new KernelError('conflict', '这条批注已经收尾了', '不用再管它')
+        return () => ({ kind: 'annotation.cancelled', by, said: say('你', '算了一条批注', '', '算了一条批注'), writes: [{ table: 'annotations', key: record.id, value: { ...record, status: 'cancelled' } }], toast: true, after: () => this.notifyAnchor(sheet, record.anchor, `${markerText({ kind: 'annotation', id: record.id })} 算了，不用改了。`, record.id) })
+      }
+      case 'annotation.reply': {
+        const record = this.requireAnnotation(sheetId, envelope.payload.annotationId)
+        if (record.status === 'cancelled' || record.status === 'done') throw new KernelError('conflict', '这条批注已经收尾了', '不用再回')
+        const text = envelope.payload.text
+        return () => ({ kind: 'annotation.status', by, said: say('你', '回了一句批注', '', '回了一句批注'), writes: [{ table: 'annotations', key: record.id, value: { ...record, replies: [...record.replies, { by: 'user' as const, at: this.clock.now(), text }] } }], after: () => this.notifyAnchor(sheet, record.anchor, `${markerText({ kind: 'annotation', id: record.id })} 你又说了一句：${text}`, record.id) })
+      }
+
+      // ---------- 撤销与重做 ----------
+      case 'undo': return this.planUndo(sheet, envelope.payload.changeId)
+      case 'redo': return this.planRedo(sheet)
+
+      default:
+        // 其余的（试一次、商量、请走、回流、恢复到这一刻……）第一版还没做：如实回，不装成功。
+        return undefined
+    }
+  }
+
+  /** 钉的地方必须真的在（contracts §3.5）。界面给的标签不算数，内核自己认。 */
+  private requireAnchor(sheetId: string, anchor: { kind: string; id?: string; label?: string }): AnchorRecord {
+    if (anchor.kind === 'captain') {
+      if (!this.ctx.nodesOf(sheetId).some((n) => n.kind === 'captain')) throw new KernelError('assembling', '这张图纸还没有队长', '稍等')
+      return { kind: 'captain' }
+    }
+    if (anchor.id === undefined) throw new KernelError('unknown', '不知道批注要贴在哪', '回到图纸再贴一次')
+    if (anchor.kind === 'node') { this.requireNode(sheetId, anchor.id); return { kind: 'node', id: anchor.id } }
+    if (anchor.kind === 'edge') { this.requireEdge(sheetId, anchor.id); return { kind: 'edge', id: anchor.id } }
+    if (anchor.kind === 'domain') { this.requireDomain(sheetId, anchor.id); return { kind: 'domain', id: anchor.id } }
+    throw new KernelError('unknown', '不知道批注要贴在哪', '回到图纸再贴一次')
+  }
+
+  private anchorNamed(anchor: AnchorRecord): string {
+    const label = anchorLabel(this.ctx, anchor)
+    return label.startsWith('「') ? label : named(label)
+  }
+
+  /** 顺着箭头走下去，看 from 能不能走到 target（连成圈就不让连）。 */
+  private reaches(sheetId: string, from: string, target: string): boolean {
+    const seen = new Set<string>()
+    const stack = [from]
+    while (stack.length > 0) {
+      const current = stack.pop() as string
+      if (current === target) return true
+      if (seen.has(current)) continue
+      seen.add(current)
+      for (const edge of this.ctx.edgesOf(sheetId)) if (edge.from === current) stack.push(edge.to)
+    }
+    return false
+  }
+
+  private edgeShort(edge: Pick<EdgeRecord, 'from' | 'to'>): string {
+    return `${named(this.store.nodes.get(edge.from)?.name ?? '一位队员')}→${named(this.store.nodes.get(edge.to)?.name ?? '一位队员')}`
+  }
+
+  private handoverText(edge: EdgeRecord, thing: Thing): string {
+    const from = this.store.nodes.get(edge.from)
+    const terms = edge.contract.terms.length > 0 ? `。约定：${edge.contract.terms.join('；')}` : ''
+    return `${named(from?.name ?? '上游')}交来：${thing.what}${thing.detail === undefined ? '' : `（${thing.detail}）`}${terms}`
+  }
+
+  /** 钉在哪，谁收到（negotiation-runtime §4.4）。只发活着、没被请走的。 */
+  private anchorRecipients(sheet: SheetRecord, anchor: AnchorRecord): NodeRecord[] {
+    const live = (id: string): NodeRecord | undefined => {
+      const node = this.store.nodes.get(id)
+      return node !== undefined && node.sheetId === sheet.id && node.departedAt === undefined ? node : undefined
+    }
+    if (anchor.kind === 'captain') return this.ctx.nodesOf(sheet.id).filter((n) => n.kind === 'captain' && n.departedAt === undefined)
+    if (anchor.kind === 'node') { const n = live(anchor.id ?? ''); return n === undefined ? [] : [n] }
+    if (anchor.kind === 'edge') {
+      const edge = anchor.id === undefined ? undefined : this.store.edges.get(anchor.id)
+      if (edge === undefined) return []
+      return [live(edge.from), live(edge.to)].filter((n): n is NodeRecord => n !== undefined)
+    }
+    const domain = anchor.id === undefined ? undefined : this.store.domains.get(anchor.id)
+    if (domain === undefined) return []
+    const members = domain.members.map((m) => live(m.nodeId)).filter((n): n is NodeRecord => n !== undefined)
+    const owner = domain.ownerId === undefined ? undefined : live(domain.ownerId)
+    return owner === undefined || members.some((m) => m.id === owner.id) ? members : [owner, ...members]
+  }
+
+  private async notifyAnchor(sheet: SheetRecord, anchor: AnchorRecord, text: string, annotationId: string): Promise<void> {
+    for (const node of this.anchorRecipients(sheet, anchor)) {
+      if (node.sessionId === undefined) continue
+      await this.agents.send(refOf(node), text, { kind: 'annotation', id: annotationId })
+    }
+  }
+
+  private async notifyEnds(edge: EdgeRecord, text: string): Promise<void> {
+    for (const id of [edge.from, edge.to]) {
+      const node = this.store.nodes.get(id)
+      if (node === undefined || node.sessionId === undefined || node.departedAt !== undefined) continue
+      await this.agents.send(refOf(node), text, { kind: 'notice' })
+    }
+  }
+
+  /** 把线上攒着的活交到下游手里。交到的回出来，没交到的也回出来（它们还攒在线上）。 */
+  private async deliverHoarded(edge: EdgeRecord): Promise<{ delivered: Thing[]; failed: Thing[] }> {
+    const delivered: Thing[] = []
+    const failed: Thing[] = []
+    const to = this.store.nodes.get(edge.to)
+    if (to === undefined || to.sessionId === undefined || edge.hoarded.length === 0) return { delivered, failed: edge.hoarded }
+    for (const thing of edge.hoarded) {
+      try {
+        await this.agents.send(refOf(to), `${markerText({ kind: 'handover' })} ${this.handoverText(edge, thing)}`, { kind: 'handover' })
+        delivered.push(thing)
+      } catch (error) {
+        failed.push(thing)
+        this.log.warn(`kernel: could not deliver hoarded thing ${thing.key} on ${edge.id}: ${String(error)}`)
+      }
+    }
+    return { delivered, failed }
+  }
+
+  /** 撤销 = 再追加一条反着的：把每条记录写回改之前的样子。历史一笔不删。 */
+  private planUndo(sheet: SheetRecord, changeId?: string): ((id: string) => Plan) | undefined {
+    let target: ChangeRecord | undefined
+    if (changeId === undefined) {
+      // 不带编号：撤最近一条还没被撤的。最近那条如果本身是一次撤销，那“撤它”就是重做。
+      const latest = allOf(this.store.changes)
+        .filter((c) => c.sheetId === sheet.id && c.supersededBy === undefined && isUndoableKind(c.kind) && c.applied !== false)
+        .sort((a, b) => b.seq - a.seq)[0]
+      if (latest === undefined) throw new KernelError('unknown', '前面没有可以撤销的了', '')
+      if (latest.undoOf !== undefined) return this.planRedo(sheet)
+      target = latest
+    } else {
+      target = this.store.changes.get(changeId)
+      if (target === undefined || target.sheetId !== sheet.id) throw new KernelError('unknown', '找不到这一处改动了', '刷新一下再试')
+      if (!isUndoableKind(target.kind)) throw new KernelError('unknown', '这一步撤不了，只能再做一次', '')
+      // 它之后又有别的大改：撤了会把后来的也带坏，不让撤（contracts §3.8）。
+      const later = allOf(this.store.changes).some((c) => c.sheetId === sheet.id && c.seq > target!.seq && isMajor(c.kind) && c.supersededBy === undefined)
+      if (later) throw new KernelError('conflict', '后来又改过了，撤不了这一条', '撤销最近的那一条，或者恢复到这一刻')
+      if (target.supersededBy !== undefined || target.undoOf !== undefined) throw new KernelError('conflict', '这一处已经撤过了', '')
+    }
+    const finalTarget = target
+    if (finalTarget.kind === 'annotation.created') {
+      const key = finalTarget.after.find((w) => w.table === 'annotations')?.key
+      const annotation = key === undefined ? undefined : this.store.annotations.get(key)
+      if (annotation !== undefined && (annotation.status !== 'pending' || annotation.replies.length > 0)) {
+        throw new KernelError('conflict', `${named(this.store.nodes.get(annotation.anchor.id ?? '')?.name ?? '队员')}已经在改了，撤不了这一条`, '要收就选“算了”')
+      }
+    }
+    const writes: Write[] = finalTarget.before
+      .filter((w) => w.table !== 'sheets')
+      .map((w) => ({ table: w.table, key: w.key, ...(w.value === undefined ? {} : { value: w.value }) }))
+    const said = say('你', '撤销了一步', '', `撤销了：${finalTarget.note}`)
+    return (id) => ({
+      kind: finalTarget.kind, by: { kind: 'user' }, said, writes, toast: said.text, undoOf: finalTarget.id,
+      after: async () => { await this.store.changes.update(finalTarget.id, (c) => ({ ...c, supersededBy: id })) },
+    })
+  }
+
+  /** 重做 = 把被撤的那一笔再写回去。 */
+  private planRedo(sheet: SheetRecord): ((id: string) => Plan) | undefined {
+    const lastUndo = allOf(this.store.changes).filter((c) => c.sheetId === sheet.id && c.undoOf !== undefined && c.supersededBy === undefined).sort((a, b) => b.seq - a.seq)[0]
+    if (lastUndo === undefined) throw new KernelError('unknown', '没有刚撤销的那一步', '')
+    const original = this.store.changes.get(lastUndo.undoOf as string)
+    if (original === undefined) throw new KernelError('unknown', '找不到被撤销的那一处了', '刷新一下再试')
+    const writes: Write[] = original.after.filter((w) => w.table !== 'sheets').map((w) => ({ table: w.table, key: w.key, ...(w.value === undefined ? {} : { value: w.value }) }))
+    const said = say('你', '重做了一步', '', `恢复了：${original.note}`)
+    return (id) => ({
+      kind: original.kind, by: { kind: 'user' }, said, writes, toast: said.text, undoOf: lastUndo.id,
+      after: async () => { await this.store.changes.update(lastUndo.id, (c) => ({ ...c, supersededBy: id })) },
+    })
+  }
+
+  // ================================================================
+  // 队员那边的动静
+  // ================================================================
+  private onAgentStatus(sessionId: string, status: AgentStatus): void {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined) return
+    if (!status.running) this.activity.delete(node.id)
+    this.pushChange(node.sheetId)
+    void this.pushConversation(node, node.kind === 'captain' ? { kind: 'captain' } : { kind: 'node', id: node.id })
+  }
+
+  private onAgentMessage(sessionId: string, message: ConversationMessage): void {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined) return
+    // 用户说的由命令那一侧记；这里只记队员回话了，过程记录里看得到是谁在动。
+    if (message.by !== 'node') return
+    const sheet = this.store.sheets.get(node.sheetId)
+    if (sheet === undefined) return
+    void this.commitFlow(sheet, { kind: 'node', id: node.id }, 'flow.node-said', say(named(node.name), '说了一句话', '', `${named(node.name)}回了一句话`), [])
+    void this.pushConversation(node, node.kind === 'captain' ? { kind: 'captain' } : { kind: 'node', id: node.id })
+  }
+
+  private onAgentError(sessionId: string, problem: string): void {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined) return
+    const notes = this.systemNotes.get(node.id) ?? []
+    const said = say(named(node.name), '遇到一个问题', '', `${named(node.name)}遇到一个问题：${problem}`)
+    notes.push({ id: newId('s'), by: 'system', text: said.text, at: this.clock.now() })
+    this.systemNotes.set(node.id, notes)
+    this.emit({ kind: 'error', sheetId: node.sheetId, error: { code: 'unknown', message: said.text, whatYouCanDo: '过一会儿再看；还在的话，看看过程记录' } })
+    const sheet = this.store.sheets.get(node.sheetId)
+    if (sheet !== undefined) void this.commitFlow(sheet, { kind: 'system' }, 'flow.problem', said, [])
+    void this.pushConversation(node, node.kind === 'captain' ? { kind: 'captain' } : { kind: 'node', id: node.id })
+  }
+
+  private async pushConversation(node: NodeRecord, target: ConversationTarget): Promise<void> {
+    const messages = (await this.conversationOf(node)).slice(-50).map(({ seq: _seq, ...m }) => m)
+    const badge = projectSheet(this.ctx, node.sheetId)?.nodes.find((n) => n.id === node.id)?.badge
+    this.emit({
+      kind: 'conversation',
+      sheetId: node.sheetId,
+      target,
+      messages,
+      requirements: node.requirements.map(({ text, at, fresh }) => ({ text, at, fresh })),
+      ...(badge === undefined ? {} : { status: badge }),
+    })
+  }
+
+  /** 流改动：只给过程记录看，不可撤销。也走图纸的队。 */
+  private commitFlow(sheet: SheetRecord, by: ChangeActor, kind: ChangeKind, said: Said, writes: Write[]): Promise<ChangeRecord> {
+    return this.commitAs(sheet, by, kind, said, writes, false)
+  }
+
+  /** 队员那一侧触发的改动：和用户的是同一条流水、同一套撤销。必须在图纸的队里跑。 */
+  private commitAs(sheet: SheetRecord, by: ChangeActor, kind: ChangeKind, said: Said, writes: Write[], withPush = true): Promise<ChangeRecord> {
+    return this.enqueue(sheet.id, async () => {
+      const seq = await this.nextSeq()
+      const id = `${sheet.id}_${seq}`
+      const at = this.clock.now()
+      const current = this.store.sheets.get(sheet.id) as SheetRecord
+      const suppliedSheet = writes.find((w) => w.table === 'sheets')?.value as Partial<SheetRecord> | undefined
+      const otherWrites = writes.filter((w) => w.table !== 'sheets')
+      const all = [...otherWrites, { table: 'sheets' as const, key: sheet.id, value: { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at } }]
+      const change: ChangeRecord = { id, sheetId: sheet.id, seq, at, by, kind, before: await this.beforeOf(all), after: all, note: said.text, applied: false }
+      await this.store.changes.put(id, change)
+      await this.applyWrites(all)
+      await this.store.changes.update(id, (c) => ({ ...c, applied: true }))
+      this.rebuildIndexes()
+      this.pushChange(sheet.id, undefined, withPush ? [{ id, note: said.text, undoable: isUndoableKind(kind), parts: said.parts }] : [])
+      return change
+    })
+  }
+
+  /** 队员在宿主里出生了：把它的会话编号记上（适配层调）。这是内部对照，不是队伍的改动，不进改动流。 */
+  attachSession(nodeId: string, sessionId: string): Promise<void> {
+    const node = this.store.nodes.get(nodeId)
+    if (node === undefined) return Promise.reject(new KernelError('unknown', '找不到这位队员了', '回到总目录再点一次'))
+    return this.enqueue(node.sheetId, async () => {
+      const current = this.store.nodes.get(nodeId) as NodeRecord
+      if (current.sessionId === sessionId) return
+      await this.store.nodes.put(nodeId, { ...current, sessionId })
+      this.rebuildIndexes()
+      this.pushChange(current.sheetId)
+    })
+  }
+
+  /** 这个会话是哪位队员的（适配层挂工具、认消息时用）。 */
+  nodeOfSession(sessionId: string): NodeRef & { duty: string } | undefined {
+    const node = this.nodeBySession.get(sessionId)
+    return node === undefined ? undefined : { ...refOf(node), duty: node.duty }
+  }
+
+  /** 给队员写“你是谁、管什么、连线通到谁”的底稿（适配层放进它的系统提示里）。 */
+  briefing(sessionId: string): Briefing | undefined {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined) return undefined
+    return {
+      name: node.name,
+      kind: node.kind,
+      duty: node.duty,
+      charter: node.charter,
+      bounds: node.bounds,
+      requirements: node.requirements.map((r) => r.text),
+      edges: this.ctx.edgesOf(node.sheetId).filter((e) => e.from === node.id).map((e) => ({ id: e.id, what: e.contract.what, terms: [...e.contract.terms], toName: this.store.nodes.get(e.to)?.name ?? '', state: e.state })),
+    }
+  }
+
+  /** 一张图纸上的队长和队员（搬家、出生时用）。 */
+  teamOf(sheetId: string): { sheet: SheetRecord; captain?: NodeRecord; members: NodeRecord[] } | undefined {
+    const sheet = this.store.sheets.get(sheetId)
+    if (sheet === undefined) return undefined
+    const nodes = this.ctx.nodesOf(sheetId)
+    return { sheet, captain: nodes.find((n) => n.kind === 'captain'), members: nodes.filter((n) => n.kind !== 'captain') }
+  }
+
+  /** 一支队伍搬进来（validate-pantheon §0.2 第 1–6 步）：只搬档案，不搬老对话。图纸已经有了就什么都不做。 */
+  importTeam(spec: TeamSpec): Promise<SheetRecord> {
+    if (!SAFE_SHEET_ID.test(spec.id)) return Promise.reject(new KernelError('unknown', '图纸的编号只能是小写字母和数字', '换一个编号'))
+    const existing = this.store.sheets.get(spec.id)
+    if (existing !== undefined) return Promise.resolve(existing)
+    const now = this.clock.now()
+    const columns = Math.max(1, Math.ceil(Math.sqrt(spec.members.length)))
+    const rows = Math.max(1, Math.ceil(spec.members.length / columns))
+    const frame = { x: 96, y: 120, w: Math.max(560, columns * 280 - 40), h: rows * 180 + 90 }
+    return this.enqueue(spec.id, async () => {
+      const seq = await this.nextSeq()
+      const id = `${spec.id}_${seq}`
+      const sheet: SheetRecord = { id: spec.id, name: spec.name, purpose: spec.purpose, createdAt: now, updatedAt: now, version: 1, order: spec.order ?? this.ctx.allSheets().filter((s) => s.id !== MOTHER_ID).length, paused: false, assembling: true }
+      const captainId = `${spec.id}-lead`
+      const captain: NodeRecord = { id: captainId, sheetId: spec.id, kind: 'captain', name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: { x: frame.x + frame.w / 2 - 80, y: 36 }, ...(spec.captain.cwd === undefined ? {} : { cwd: spec.captain.cwd }) }
+      const writes: Write[] = [{ table: 'sheets', key: sheet.id, value: sheet }, { table: 'nodes', key: captain.id, value: captain }]
+      const members: Member[] = []
+      spec.members.forEach((member, i) => {
+        const nodeId = `${spec.id}-m${i + 1}`
+        members.push({ nodeId, since: now, changeId: id })
+        const node: NodeRecord = { id: nodeId, sheetId: spec.id, kind: 'worker', name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? (((i % 4) + 1) as Accent), layout: { x: frame.x + 24 + (i % columns) * 280, y: frame.y + 30 + Math.floor(i / columns) * 180 }, ...(member.cwd === undefined ? {} : { cwd: member.cwd }) }
+        writes.push({ table: 'nodes', key: nodeId, value: node })
+      })
+      writes.push(
+        { table: 'domains', key: `${spec.id}-captain`, value: { id: `${spec.id}-captain`, sheetId: spec.id, name: spec.name, gives: '带队伍的规矩：分派、守上限、仲裁、带回决策', accent: 0, origin: { kind: 'derived', from: 'mother/lead' }, ownerId: captainId, members, settings: { sheet: { maxRounds: 5 }, node: {} }, locked: false, shape: 'frame', layout: frame } satisfies DomainRecord },
+        ...INHERITED.map((circle): Write => ({ table: 'domains', key: `${spec.id}-${circle.key}`, value: { id: `${spec.id}-${circle.key}`, sheetId: spec.id, name: circle.name, gives: circle.gives, accent: circle.accent, origin: { kind: 'inherited', from: `mother/${circle.key}` }, members, settings: { sheet: {}, node: {} }, locked: true, shape: 'frame', layout: { x: frame.x - circle.inset, y: frame.y - circle.inset, w: frame.w + circle.inset * 2, h: frame.h + circle.inset * 2 } } satisfies DomainRecord })),
+      )
+      members.forEach((member, i) => {
+        writes.push({ table: 'edges', key: `${spec.id}-task-${i + 1}`, value: { id: `${spec.id}-task-${i + 1}`, sheetId: spec.id, from: captainId, to: member.nodeId, state: 'connected', contract: { what: '任务单', terms: ['写明找谁、做什么、交回什么'], version: 1, changedBy: 'captain', changeId: id }, hoarded: [], annotations: [] } satisfies EdgeRecord })
+      })
+      const said = say('万神殿', '搬进来一支队伍', named(spec.name), `${named(spec.name)}这支队伍搬进来了`)
+      const change: ChangeRecord = { id, sheetId: spec.id, seq, at: now, by: { kind: 'system' }, kind: 'sheet.imported', before: [], after: writes, note: said.text, applied: false }
+      await this.store.changes.put(id, change)
+      await this.applyWrites(writes)
+      await this.store.changes.update(id, (c) => ({ ...c, applied: true }))
+      this.rebuildIndexes()
+      this.pushChange(spec.id, { id, note: said.text, undoable: false, parts: said.parts })
+      return this.store.sheets.get(spec.id) as SheetRecord
+    })
+  }
+
+  /** 队员都到齐了，队长“合上”（ADR-010）。 */
+  sealCaptain(sheetId: string): Promise<void> {
+    const sheet = this.store.sheets.get(sheetId)
+    const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain')
+    if (sheet === undefined || captain === undefined) return Promise.reject(new KernelError('unknown', '这张图纸还没有队长', '稍等'))
+    return this.commitAs(sheet, { kind: 'system' }, 'captain.sealed', say('万神殿', '把队伍合上了', named(sheet.name), `${named(sheet.name)}组好了`),
+      [{ table: 'sheets', key: sheet.id, value: { ...sheet, assembling: false } }, { table: 'nodes', key: captain.id, value: { ...captain, assembling: false } }]).then(() => undefined)
+  }
+
+  // ================================================================
+  // 队员手里的工具回头调内核（适配层把工具挂到队员身上）
+  // ================================================================
+  /** 队员交来一件活。线断着就攒着，一样不丢；接着就送到下游手里。 */
+  handOver(sessionId: string, edgeId: string, thing: Omit<Thing, 'from' | 'at'>): Promise<{ hoarded: boolean }> {
+    const node = this.nodeBySession.get(sessionId)
+    const edge = this.store.edges.get(edgeId)
+    if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
+    if (edge === undefined || edge.from !== node.id) return Promise.reject(new KernelError('edge-missing', '这根线不是从你这儿出去的', '看看连到哪了'))
+    const sheet = this.store.sheets.get(edge.sheetId)
+    if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
+    const full: Thing = { ...thing, from: node.id, at: this.clock.now() }
+    const to = this.store.nodes.get(edge.to)
+    if (edge.state !== 'connected') {
+      const said = say(named(node.name), '把一件活攒在线上', named(to?.name ?? '下游'), `线先断开着，${named(node.name)}交来的一件活攒在线上了`)
+      return this.commitFlow(sheet, { kind: 'node', id: node.id }, 'flow.hoarded', said, [{ table: 'edges', key: edge.id, value: { ...edge, hoarded: [...edge.hoarded, full] } }]).then(() => ({ hoarded: true }))
+    }
+    if (to?.sessionId === undefined) return Promise.reject(new KernelError('assembling', '下游这位还没出生', '稍等'))
+    const said = say(named(node.name), '把一件活交了过去', named(to.name), `${named(node.name)}把${excerpt(full.what)}交给了${named(to.name)}`)
+    return this.agents.send(refOf(to), `${markerText({ kind: 'handover' })} ${this.handoverText(edge, full)}`, { kind: 'handover' })
+      .then(() => this.commitFlow(sheet, { kind: 'node', id: node.id }, 'flow.handed-over', said, []))
+      .then(() => ({ hoarded: false }))
+  }
+
+  /** 队员说：收到批注，我先回一句。 */
+  async ackAnnotation(sessionId: string, annotationId: string, reply: string): Promise<AnnotationRecord> {
+    const node = this.requireLiveNode(sessionId)
+    const record = this.requireAnnotation(node.sheetId, annotationId)
+    if (record.status !== 'pending') throw new KernelError('conflict', '这条批注已经在改了', '')
+    const sheet = this.store.sheets.get(node.sheetId) as SheetRecord
+    const said = say(named(node.name), '接了批注', excerpt(record.text), `${named(node.name)}在改：${excerpt(record.text)}`)
+    await this.commitAs(sheet, { kind: 'node', id: node.id }, 'annotation.status', said, [{ table: 'annotations', key: record.id, value: { ...record, status: 'fixing', replies: [...record.replies, { by: node.id, at: this.clock.now(), text: reply }] } }])
+    this.activity.set(node.id, `正在照批注改：${excerpt(record.text)}`)
+    await this.pushConversation(node, { kind: 'node', id: node.id })
+    return this.store.annotations.get(record.id) as AnnotationRecord
+  }
+
+  /** 队员说：照批注改好了。 */
+  async resolveAnnotation(sessionId: string, annotationId: string, summary: string, changes: string[] = []): Promise<AnnotationRecord> {
+    const node = this.requireLiveNode(sessionId)
+    const record = this.requireAnnotation(node.sheetId, annotationId)
+    if (record.status !== 'fixing' && record.status !== 'pending') throw new KernelError('conflict', '这条批注已经收尾了', '')
+    for (const changeId of changes) if (this.store.changes.get(changeId) === undefined) throw new KernelError('unknown', '你说的一处改动找不到', '看看过程记录')
+    const sheet = this.store.sheets.get(node.sheetId) as SheetRecord
+    const said = say(named(node.name), '照批注改好了', excerpt(record.text), `${named(node.name)}改好了：${excerpt(summary)}`)
+    await this.commitAs(sheet, { kind: 'node', id: node.id }, 'annotation.resolved', said, [{ table: 'annotations', key: record.id, value: { ...record, status: 'done', fix: summary, changes: [...record.changes, ...changes], replies: [...record.replies, { by: node.id, at: this.clock.now(), text: summary }] } }])
+    this.activity.delete(node.id)
+    await this.pushConversation(node, { kind: 'node', id: node.id })
+    return this.store.annotations.get(record.id) as AnnotationRecord
+  }
+
+  private requireLiveNode(sessionId: string): NodeRecord {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined) throw new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说')
+    return node
+  }
+
+  private nextAccent(sheetId: string): Accent {
+    const used = new Set(this.ctx.nodesOf(sheetId).map((n) => n.accent))
+    for (const accent of [1, 2, 3, 4, 0] as Accent[]) if (!used.has(accent)) return accent
+    return (this.ctx.nodesOf(sheetId).length % 5) as Accent
+  }
+}
+
+/** 队员默认会用的本事（hypergraph-model §2.8）。 */
+const DEFAULT_TOOLS = ['fs.read', 'fs.write', 'web.search', 'web.fetch', 'skill.use', 'file.deliver']
+
+/** 每张图纸从母体继承的三个圈（hypergraph-model §2.8）。 */
+const INHERITED: Array<{ key: 'llm' | 'canvas' | 'toolbox'; name: string; gives: string; accent: Accent; inset: number }> = [
+  { key: 'canvas', name: '画布', gives: '活在图纸上：被看见、被点到、接批注、可撤销', accent: 1, inset: 24 },
+  { key: 'llm', name: '大模型管理', gives: '会想：用哪个 AI、用多聪明、最多商量几轮、花了多少记着账', accent: 0, inset: 12 },
+  { key: 'toolbox', name: '工具箱', gives: '会动手：读文件、写文件、上网查、读网页、用工作台自带的技能、交出一份文件', accent: 2, inset: 0 },
+]
+
+export { KernelError, notDone }

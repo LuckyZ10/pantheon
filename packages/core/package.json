@@ -1,0 +1,26 @@
+{
+  "name": "pantheon-core",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pantheon 内核：队伍的真相（超图）、改动流与撤销、投影成人话、商量中继。纯逻辑，不依赖 DeepSeek Harness，不碰界面。",
+  "type": "module",
+  "license": "MIT",
+  "author": "LuckyZ10",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LuckyZ10/pantheon.git",
+    "directory": "packages/core"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "zod": "^4.6.6"
+  }
+}

@@ -1,0 +1,365 @@
+/**
+ * 内核的测试：不碰 DSH。给它一个内存储物柜、一个假的队员口子，看它记得对不对、撤得回不回、说的话是不是人话。
+ */
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { Kernel, createMemoryStore, say, type AgentPort, type ConversationMessage, type NodeRef, type TeamSpec } from '../src/index.ts'
+import type { Push, SheetView } from '../../contract/src/index.ts'
+import type { Marker } from '../src/ports.ts'
+
+/** 假的队员口子：记住送来的每句话，想让它回话就回话。 */
+function fakeAgents(): AgentPort & {
+  sent: Array<{ node: NodeRef; text: string; marker: Marker }>
+  reply(sessionId: string, text: string): void
+  setStatus(sessionId: string, running: boolean): void
+  failNextSend?: Error
+  running: Set<string>
+} {
+  const sent: Array<{ node: NodeRef; text: string; marker: Marker }> = []
+  const messageListeners = new Set<(sessionId: string, message: ConversationMessage) => void>()
+  const statusListeners = new Set<(sessionId: string, status: { live: boolean; running: boolean }) => void>()
+  const spoken = new Map<string, ConversationMessage[]>()
+  let seq = 0
+  const running = new Set<string>()
+  const self = {
+    sent,
+    running,
+    failNextSend: undefined as Error | undefined,
+    reply(sessionId, text) {
+      const message = { id: `m${++seq}`, by: 'node' as const, text, at: new Date().toISOString(), seq }
+      spoken.set(sessionId, [...(spoken.get(sessionId) ?? []), message])
+      for (const l of messageListeners) l(sessionId, message)
+    },
+    setStatus(sessionId, value) {
+      if (value) running.add(sessionId); else running.delete(sessionId)
+      for (const l of statusListeners) l(sessionId, { live: true, running: value })
+    },
+    async send(node, text, marker) {
+      if (self.failNextSend !== undefined) { const error = self.failNextSend; self.failNextSend = undefined; throw error }
+      sent.push({ node, text, marker })
+      const id = `u${++seq}`
+      spoken.set(node.sessionId ?? '', [...(spoken.get(node.sessionId ?? '') ?? []), { id, by: 'user', text, at: new Date().toISOString(), seq }])
+      return { messageId: id }
+    },
+    status(node) { return { live: node.sessionId !== undefined, running: node.sessionId !== undefined && running.has(node.sessionId) } },
+    async conversation(node, opts) {
+      const all = (spoken.get(node.sessionId ?? '') ?? []).filter((m) => opts?.beforeSeq === undefined || (m.seq ?? 0) < opts.beforeSeq)
+      return all.slice(-(opts?.limit ?? 50))
+    },
+    events: {
+      onMessage(listener) { messageListeners.add(listener); return () => messageListeners.delete(listener) },
+      onStatus(listener) { statusListeners.add(listener); return () => statusListeners.delete(listener) },
+      onError() { return () => {} },
+    },
+    async availableTools() { return ['fs.read', 'fs.write', 'web.search'] },
+    async listSkills() { return [{ id: 'dsh-doc', name: 'dsh-doc', description: ' Harness docs' }] },
+    async spawn(node) { const sessionId = `s-${node.nodeId}`; spoken.set(sessionId, []); return { sessionId } },
+  }
+  return self
+}
+
+const SPEC: TeamSpec = {
+  id: 'demo',
+  name: '做 PPT',
+  purpose: '做一份汇报用的 PPT',
+  captain: { name: '队长', duty: '带队伍', charter: '你是队长。', bounds: '' },
+  members: [
+    { name: '甲', duty: '管资料', charter: '你是甲。', bounds: '' },
+    { name: '乙', duty: '出图', charter: '你是乙。', bounds: '' },
+  ],
+}
+
+/** 收推送的小本子。 */
+function collector(): { pushes: Push[]; on(p: Push): void; of<K extends Push['kind']>(kind: K): Array<Extract<Push, { kind: K }>> } {
+  const pushes: Push[] = []
+  return { pushes, on: (p) => { pushes.push(p) }, of: (kind) => pushes.filter((p): p is Extract<Push, { kind: K }> => p.kind === kind) }
+}
+
+async function startedTeam(options: { store?: ReturnType<typeof createMemoryStore>; agents?: ReturnType<typeof fakeAgents> } = {}) {
+  const store = options.store ?? createMemoryStore()
+  const agents = options.agents ?? fakeAgents()
+  const kernel = new Kernel({ store, agents, log: { info: () => {}, warn: (m) => console.warn(m), error: (m) => console.error(m) } })
+  await kernel.start()
+  await kernel.importTeam(SPEC)
+  const team = kernel.teamOf('demo')!
+  await kernel.attachSession(team.captain!.id, 's-captain')
+  for (const member of team.members) await kernel.attachSession(member.id, `s-${member.id}`)
+  await kernel.sealCaptain('demo')
+  const got = collector()
+  kernel.subscribe(got.on)
+  return { kernel, store, agents, got, captain: team.captain!, members: team.members }
+}
+
+const SAFE_KEY = /^[a-zA-Z0-9_-]+$/
+
+test('启动：母体建好、游标归零；所有键都能当文件名', async () => {
+  const store = createMemoryStore()
+  const kernel = new Kernel({ store, agents: fakeAgents() })
+  await kernel.start()
+  assert.equal(store.sheets.get('mother')?.name, '万神殿')
+  assert.equal(store.meta.get('cursor')?.kind, 'cursor')
+  assert.ok(store.mother.size >= 4 + 13 + 1, `mother records: ${store.mother.size}`)
+  const sheets = await kernel.read('listSheets', {}) as Array<{ id: string; isMother: boolean }>
+  assert.deepEqual(sheets.map((s) => s.id), ['mother'])
+  assert.equal(sheets[0]?.isMother, true)
+  const mother = await kernel.read('getMother', {}) as { domains: unknown[]; skills: unknown[]; lessons: unknown[] }
+  assert.equal(mother.domains.length, 4)
+  assert.equal(mother.skills.length, 1)
+  assert.equal(mother.lessons.length, 0)
+  for (const table of ['sheets', 'nodes', 'edges', 'domains', 'annotations', 'negotiations', 'changes', 'mother', 'meta'] as const) {
+    for (const key of store[table].keys()) assert.match(key, SAFE_KEY, `${table} key ${key} is not path-safe`)
+  }
+})
+
+test('搬家：队长先出生、队员一位一位、圈和连线都在，图上的字是人话', async () => {
+  const { kernel, store } = await startedTeam()
+  const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.sheet.name, '做 PPT')
+  assert.equal(view.sheet.assembling, false)
+  assert.equal(view.nodes.length, 3)
+  assert.equal(view.inherited.length, 3)
+  assert.equal(view.inherited.every((d) => d.locked), true)
+  assert.equal(view.captain.id, 'demo-captain')
+  assert.deepEqual(view.captain.members.map((id) => store.nodes.get(id)?.name), ['甲', '乙'])
+  assert.equal(view.edges.length, 2)
+  assert.equal(view.edges[0]?.label, '把「队长」交来的任务单，交给「甲」')
+  assert.equal(view.edges[0]?.can.disconnect, true)
+  assert.equal(view.statusLine, '一切正常 · 3 位队员等着接活 · 继承 3 个圈')
+  assert.equal(view.sheet.status, 'idle')
+  assert.equal(view.undo.available, false)
+  // 界面给的编号一个都不是斜杠、冒号。
+  for (const id of [...view.nodes.map((n) => n.id), ...view.edges.map((e) => e.id), view.captain.id, ...view.inherited.map((d) => d.id)]) assert.match(id, SAFE_KEY)
+  // 重复搬一次是空操作。
+  await kernel.importTeam(SPEC)
+  assert.equal(store.sheets.get('demo')?.version, view.sheet.version)
+})
+
+test('跟队员说话：话先送到、才记账；回执带着这句话；界面收到整份图纸和对话', async () => {
+  const { kernel, agents, got, members } = await startedTeam()
+  const jia = members[0]!
+  const receipt = await kernel.command({ commandId: 'c1', sheetId: 'demo', type: 'node.talk', payload: { nodeId: jia.id, text: '资料整理到哪一步了？' } })
+  assert.equal(receipt.ok, true)
+  if (!receipt.ok) return
+  assert.equal(agents.sent.length, 1)
+  assert.equal(agents.sent[0]?.text, '[对话] 资料整理到哪一步了？')
+  assert.equal(agents.sent[0]?.node.nodeId, jia.id)
+  assert.equal(receipt.echo?.by, 'user')
+  assert.equal(receipt.echo?.id, agents.sent[0] ? (await agents.conversation(agents.sent[0].node))[0]?.id : undefined)
+  assert.equal(receipt.note, '跟「甲」说了一句话')
+  assert.equal(got.of('sheet.changed').length, 1)
+  assert.equal(got.of('conversation').at(-1)?.messages.at(-1)?.text, '资料整理到哪一步了？')
+  // 话送不到：不记账，如实回。
+  agents.failNextSend = new Error('boom')
+  const failed = await kernel.command({ commandId: 'c2', sheetId: 'demo', type: 'node.talk', payload: { nodeId: jia.id, text: '在吗' } })
+  assert.equal(failed.ok, false)
+  const log = await kernel.read('getLog', { sheetId: 'demo' }) as Array<{ text: string; kind: string }>
+  assert.equal(log.filter((l) => l.text.includes('说了一句话')).length, 1)
+  // 它回话了：界面看到它的回话，过程记录里多一行“甲回了一句话”。
+  agents.reply('s-' + jia.id, '整理到第 3 页了。')
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(got.of('conversation').at(-1)?.messages.at(-1)?.text, '整理到第 3 页了。')
+  const conversation = await kernel.read('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'node', id: jia.id }) }) as { title: string; messages: Array<{ by: string; text: string }>; canSend: boolean }
+  assert.equal(conversation.title, '甲')
+  assert.equal(conversation.canSend, true)
+  assert.deepEqual(conversation.messages.map((m) => [m.by, m.text]), [['user', '资料整理到哪一步了？'], ['node', '整理到第 3 页了。']])
+})
+
+test('批注：贴上去就送到队员手里；它接了、改好了，图上一步一步跟着变', async () => {
+  const { kernel, agents, got, members } = await startedTeam()
+  const yi = members[1]!
+  const receipt = await kernel.command({ commandId: 'c1', sheetId: 'demo', type: 'annotation.create', payload: { anchor: { kind: 'node', id: yi.id, label: '随便界面写什么' }, text: '第 3 页字太多' } })
+  assert.equal(receipt.ok, true)
+  if (!receipt.ok) return
+  assert.equal(receipt.note, '已贴上批注：贴在「乙」上')
+  assert.match(agents.sent.at(-1)?.text ?? '', /^\[批注 #a-[0-9a-f]+\] 第 3 页字太多$/)
+  assert.equal(agents.sent.at(-1)?.node.nodeId, yi.id)
+  const toast = got.of('toast').at(-1)
+  assert.equal(toast?.text, '已贴上批注')
+  assert.equal(toast?.undoable, true)
+  assert.equal(got.of('sheet.changed').at(-1)?.changes[0]?.note, '已贴上批注：贴在「乙」上')
+  let view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.annotations.length, 1)
+  assert.equal(view.annotations[0]?.status, 'pending')
+  assert.equal(view.annotations[0]?.statusLabel, '待看')
+  assert.equal(view.annotations[0]?.anchor.label, '「乙」')
+  assert.equal(view.undo.available, true)
+  assert.match(view.undo.label, /^撤销：已贴上批注/)
+  // 它回一句“收到”：在改。
+  const annotationId = view.annotations[0]!.id
+  await kernel.ackAnnotation('s-' + yi.id, annotationId, '收到，我重排一下，两分钟。')
+  view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.annotations[0]?.status, 'fixing')
+  assert.equal(view.annotations[0]?.replies[0]?.byName, '乙')
+  assert.equal(view.nodes.find((n) => n.id === yi.id)?.badge.state, 'fixing')
+  assert.equal(view.nodes.find((n) => n.id === yi.id)?.badge.note, '正在照批注改：第 3 页字太多')
+  assert.equal(view.sheet.status, 'working')
+  assert.equal(view.statusLine, '1 位队员正在工作 · 2 位队员等着接活 · 继承 3 个圈')
+  // 改好了。
+  await kernel.resolveAnnotation('s-' + yi.id, annotationId, '第 3 页重排了，字减了一半。')
+  view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.annotations[0]?.status, 'done')
+  assert.equal(view.annotations[0]?.fix, '第 3 页重排了，字减了一半。')
+  assert.equal(view.nodes.find((n) => n.id === yi.id)?.badge.state, 'idle')
+  assert.equal(view.sheet.status, 'idle')
+})
+
+test('先断开：活攒在线上一样不丢；接回：攒着的活交到下游手里', async () => {
+  const { kernel, agents, got, captain, members } = await startedTeam()
+  const yi = members[1]!
+  const view0 = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  const edge = view0.edges.find((e) => e.to === yi.id)!
+  const before = agents.sent.length
+  const cut = await kernel.command({ commandId: 'c1', sheetId: 'demo', type: 'edge.disconnect', payload: { edgeId: edge.id } })
+  assert.equal(cut.ok, true)
+  if (!cut.ok) return
+  assert.equal(cut.note, '先断开了：「队长」→「乙」')
+  assert.equal(got.of('toast').at(-1)?.text, '先断开了：「队长」→「乙」')
+  let view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.edges.find((e) => e.id === edge.id)?.state, 'disconnected')
+  assert.equal(view.edges.find((e) => e.id === edge.id)?.can.reconnect, true)
+  assert.equal(view.edges.find((e) => e.id === edge.id)?.can.disconnect, false)
+  // 队长照常交活：攒着。
+  const handed = await kernel.handOver('s-captain', edge.id, { key: 'p3', what: '第 3 页的图', detail: '深色' })
+  assert.equal(handed.hoarded, true)
+  view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.edges.find((e) => e.id === edge.id)?.hoarded, 1)
+  assert.equal(view.nodes.find((n) => n.id === captain.id)?.hoarding, 1)
+  assert.match(view.nodes.find((n) => n.id === captain.id)?.hoardSummary ?? '', /1 件：第 3 页的图/)
+  assert.equal(view.nodes.find((n) => n.id === yi.id)?.badge.state, 'queued')
+  assert.equal(agents.sent.length, before, 'nothing is delivered while the line is disconnected')
+  // 再断一次：它没接着，不用断。
+  const again = await kernel.command({ commandId: 'c2', sheetId: 'demo', type: 'edge.disconnect', payload: { edgeId: edge.id } })
+  assert.equal(again.ok, false)
+  // 接回：攒着的活交过去。
+  const back = await kernel.command({ commandId: 'c3', sheetId: 'demo', type: 'edge.reconnect', payload: { edgeId: edge.id } })
+  assert.equal(back.ok, true)
+  if (!back.ok) return
+  assert.equal(back.note, '已接回：「队长」→「乙」 · 攒着的 1 件活交过去了')
+  assert.equal(agents.sent.at(-1)?.node.nodeId, yi.id)
+  assert.match(agents.sent.at(-1)?.text ?? '', /^\[交来\] 「队长」交来：第 3 页的图（深色）。约定：写明找谁、做什么、交回什么$/)
+  view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.edges.find((e) => e.id === edge.id)?.state, 'connected')
+  assert.equal(view.edges.find((e) => e.id === edge.id)?.hoarded, undefined)
+  const log = await kernel.read('getLog', { sheetId: 'demo' }) as Array<{ text: string; kind: string }>
+  assert.ok(log.some((l) => l.text.includes('攒在线上') && l.kind === 'busy'), log.map((l) => l.text).join(' | '))
+  assert.ok(log.some((l) => l.text.includes('交过去了')))
+})
+
+test('撤销与重做：历史只往后长；撤了能重来；后面有大改就不让撤', async () => {
+  const { kernel, store, members } = await startedTeam()
+  const yi = members[1]!
+  const view0 = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  const edge = view0.edges.find((e) => e.to === yi.id)!
+  const changesBefore = store.changes.size
+  const cut = await kernel.command({ commandId: 'c1', sheetId: 'demo', type: 'edge.disconnect', payload: { edgeId: edge.id } })
+  assert.equal(cut.ok, true)
+  if (!cut.ok) return
+  const versionAfterCut = store.sheets.get('demo')?.version
+  const undo = await kernel.command({ commandId: 'c2', sheetId: 'demo', type: 'undo', payload: {} })
+  assert.equal(undo.ok, true)
+  if (!undo.ok) return
+  assert.match(undo.note, /^撤销了：先断开了/)
+  assert.equal(store.edges.get(edge.id)?.state, 'connected')
+  assert.equal(store.sheets.get('demo')?.version, versionAfterCut! + 1, 'an undo is itself a major change')
+  assert.equal(store.changes.get(cut.changeId)?.supersededBy, undo.changeId)
+  const redo = await kernel.command({ commandId: 'c3', sheetId: 'demo', type: 'redo', payload: {} })
+  assert.equal(redo.ok, true)
+  assert.match(redo.note, /^恢复了：先断开了/)
+  assert.equal(store.edges.get(edge.id)?.state, 'disconnected')
+  // 带编号撤一条前面的大改：后面已经有别的大改，不让撤。
+  const later = await kernel.command({ commandId: 'c4', sheetId: 'demo', type: 'edge.connect', payload: { from: members[0]!.id, to: yi.id, what: '资料' } })
+  assert.equal(later.ok, true)
+  const conflict = await kernel.command({ commandId: 'c5', sheetId: 'demo', type: 'undo', payload: { changeId: cut.changeId } })
+  assert.equal(conflict.ok, false)
+  if (conflict.ok) return
+  assert.equal(conflict.error.code, 'conflict')
+  assert.equal(conflict.error.message, '后来又改过了，撤不了这一条')
+  // 历史一笔没少，每一笔都标了做完。
+  assert.ok(store.changes.size > changesBefore)
+  for (const [, change] of store.changes.entries()) assert.equal(change.applied, true, change.id)
+  // 版本清单：一条大改一刻。
+  const versions = await kernel.read('listVersions', { sheetId: 'demo' }) as Array<{ version: number; note: string }>
+  assert.deepEqual(versions.map((v) => v.version), versions.map((_, i) => i + 1))
+})
+
+test('连线：不能连自己、不成圈、不重复；撤了线，线没了又回来', async () => {
+  const { kernel, members } = await startedTeam()
+  const [jia, yi] = members as [typeof members[0], typeof members[1]]
+  const self = await kernel.command({ commandId: 'c1', sheetId: 'demo', type: 'edge.connect', payload: { from: jia.id, to: jia.id, what: 'x' } })
+  assert.equal(self.ok, false)
+  if (self.ok) return
+  assert.equal(self.error.code, 'not-connected')
+  assert.equal(self.error.message, '这样连不上：不能连到自己')
+  const cycle = await kernel.command({ commandId: 'c2', sheetId: 'demo', type: 'edge.connect', payload: { from: yi.id, to: jia.id, what: 'x' } })
+  assert.equal(cycle.ok, true)
+  const ring = await kernel.command({ commandId: 'c3', sheetId: 'demo', type: 'edge.connect', payload: { from: jia.id, to: yi.id, what: 'y' } })
+  assert.equal(ring.ok, false)
+  if (ring.ok) return
+  assert.equal(ring.error.message, '这样连不上：会绕成一个圈')
+  const again = await kernel.command({ commandId: 'c4', sheetId: 'demo', type: 'edge.connect', payload: { from: yi.id, to: jia.id, what: 'z' } })
+  assert.equal(again.ok, false)
+  if (again.ok) return
+  assert.equal(again.error.code, 'conflict')
+  const removed = await kernel.command({ commandId: 'c5', sheetId: 'demo', type: 'edge.remove', payload: { edgeId: cycle.changeId ? (await kernel.read('getSheet', { id: 'demo' }) as SheetView).edges.find((e) => e.from === yi.id && e.to === jia.id)!.id : '' } })
+  assert.equal(removed.ok, true)
+  assert.match(removed.ok ? removed.note : '', /^拆掉了这根线：「乙」→「甲」$/)
+  const back = await kernel.command({ commandId: 'c6', sheetId: 'demo', type: 'undo', payload: {} })
+  assert.equal(back.ok, true)
+  const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.ok(view.edges.some((e) => e.from === yi.id && e.to === jia.id))
+})
+
+test('没做的命令如实回“还没做好”，不装成功；母体不能直接改', async () => {
+  const { kernel, store } = await startedTeam()
+  const before = store.changes.size
+  const run = await kernel.command({ commandId: 'c1', sheetId: 'demo', type: 'run.start', payload: { id: 'demo' } })
+  assert.deepEqual(run, { ok: false, error: { code: 'unknown', message: '这一步还没做好', whatYouCanDo: '过一会儿再试' } })
+  const mother = await kernel.command({ commandId: 'c2', sheetId: 'mother', type: 'sheet.rename', payload: { id: 'mother', name: 'x' } })
+  assert.equal(mother.ok, false)
+  if (mother.ok) return
+  assert.equal(mother.error.code, 'locked')
+  const nowhere = await kernel.command({ commandId: 'c3', sheetId: 'nope', type: 'sheet.open', payload: { id: 'nope' } })
+  assert.equal(nowhere.ok, false)
+  assert.equal(store.changes.size, before)
+})
+
+test('写到一半崩了：重启后补齐，或者标出来，不许悄悄丢', async () => {
+  const store = createMemoryStore()
+  const first = await startedTeam({ store })
+  const edge = (first.store.edges.keys().next().value as string)
+  const cut = await first.kernel.command({ commandId: 'c1', sheetId: 'demo', type: 'edge.disconnect', payload: { edgeId: edge } })
+  assert.equal(cut.ok, true)
+  if (!cut.ok) return
+  first.kernel.dispose()
+  // 冒充两种崩法：一笔记了没写；一笔写了没标。
+  const [, recorded] = [...store.changes.entries()].at(-1)!
+  await store.changes.put(recorded.id, { ...recorded, applied: false })
+  await store.edges.put(edge, { ...store.edges.get(edge)!, state: 'connected' })
+  const second = new Kernel({ store, agents: first.agents })
+  await second.start()
+  assert.equal(store.edges.get(edge)?.state, 'disconnected', 'the recorded change is finished on restart')
+  assert.equal(store.changes.get(recorded.id)?.applied, true)
+  // 写了没标：认出来，标上。
+  await store.changes.put(recorded.id, { ...store.changes.get(recorded.id)!, applied: false })
+  const third = new Kernel({ store, agents: first.agents })
+  await third.start()
+  assert.equal(store.changes.get(recorded.id)?.applied, true)
+})
+
+test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {
+  assert.equal(say('你', '改了', 'x', '把节点挪了一下').text, '把队员挪了一下')
+  assert.equal(say('你', '改了', 'x', '连线数据报错了').text, '连线东西遇到一个问题了')
+  const guarded = say('你', '贴了一条批注', '「乙」', '贴在了 node Error ECONNREFUSED 上')
+  assert.equal(guarded.text, '你贴了一条批注：「乙」')
+  assert.deepEqual(guarded.parts, { who: '你', did: '贴了一条批注', what: '「乙」' })
+  const { kernel, members } = await startedTeam()
+  // 队员遇到一个问题：界面上看到的没有人话以外的词，真话不漏。
+  const yi = members[1]!
+  const agents = (kernel as unknown as { agents: AgentPort }).agents
+  void agents
+  const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  for (const text of [view.statusLine, ...view.nodes.map((n) => `${n.badge.label} ${n.badge.note}`), ...view.edges.map((e) => e.label)]) {
+    assert.doesNotMatch(text.replaceAll(/「[^」]*」/g, ''), /[A-Za-z_]{3,}/, text)
+  }
+  void yi
+})
