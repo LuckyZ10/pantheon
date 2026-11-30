@@ -43,6 +43,7 @@ import type {
   ModelRequest,
   NegotiationRecord,
   NodeRecord,
+  RoundSchemaShape,
   SheetRecord,
   Thing,
   Write,
@@ -444,6 +445,12 @@ export class Kernel implements PantheonBackend {
   private requireAnnotation(sheetId: string, annotationId: string | undefined): AnnotationRecord {
     const record = annotationId === undefined ? undefined : this.store.annotations.get(annotationId)
     if (record === undefined || record.sheetId !== sheetId) throw new KernelError('unknown', '找不到这条批注了', '刷新一下再试')
+    return record
+  }
+
+  private requireNegotiation(sheetId: string, negotiationId: string | undefined): NegotiationRecord {
+    const record = negotiationId === undefined ? undefined : this.store.negotiations.get(negotiationId)
+    if (record === undefined || record.sheetId !== sheetId) throw new KernelError('unknown', '这场商量不在了', '回到图纸再点一次')
     return record
   }
 
@@ -905,6 +912,68 @@ export class Kernel implements PantheonBackend {
         return () => ({ kind: 'annotation.status', by, said: say('你', '回了一句批注', '', '回了一句批注'), writes: [{ table: 'annotations', key: record.id, value: { ...record, replies: [...record.replies, { by: 'user' as const, at: this.clock.now(), text }] } }], after: () => this.notifyAnchor(sheet, record.anchor, `${markerText({ kind: 'annotation', id: record.id })} 你又说了一句：${text}`, record.id) })
       }
 
+      case 'negotiation.decide': {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id)
+        if (negotiation.status !== 'escalated') throw new KernelError('conflict', '这场商量还没轮到用户定', '等队长把它带来')
+        const answer = envelope.payload.choice === 'a' || envelope.payload.choice === 'b' ? undefined : envelope.payload.choice.text
+        return (changeId) => {
+          const said = say('你', '定了这场商量', negotiation.topic, `你定了这场商量${answer === undefined ? '' : `：${excerpt(answer)}`}`)
+          return {
+            kind: 'negotiation.decided',
+            by,
+            said,
+            writes: [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, status: 'decided', outcome: { kind: 'external-question', changeId } } }],
+            toast: said.text,
+            after: () => this.notifyParties(negotiation, `[商量 #${negotiation.id}] 你定了：${answer ?? '按队长的建议来'}。接着干。`),
+          }
+        }
+      }
+      case 'negotiation.grant': {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id)
+        if (negotiation.status !== 'escalated') throw new KernelError('conflict', '这场商量还不用加轮', '等它停住再定')
+        const added = envelope.payload.rounds
+        return () => ({
+          kind: 'negotiation.budget-granted',
+          by,
+          said: say('你', '多给了商量次数', negotiation.topic, `你多给了${added}次商量`),
+          writes: [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, budget: negotiation.budget + added, status: 'open', awaitingNodeId: negotiation.openedBy } }],
+          toast: true,
+          after: async () => {
+            const current = this.store.negotiations.get(negotiation.id) as NegotiationRecord
+            const opener = this.store.nodes.get(current.openedBy)
+            if (opener?.sessionId !== undefined) {
+              const other = this.store.nodes.get(current.parties.find((p) => p !== opener.id) ?? '')
+              await this.agents.send(refOf(opener), `[商量 #${current.id} 第 ${current.rounds.length + 1} 轮 · 回复时请以「商量 ${current.id}」开头] 用户多给了${added}次商量。请继续。`, { kind: 'negotiation', id: current.id, round: current.rounds.length + 1 })
+              if (other !== undefined && other.sessionId !== undefined) await this.agents.send(refOf(other), `[商量 #${current.id} 第 ${current.rounds.length + 1} 轮] 用户多给了${added}次商量。`, { kind: 'notice' })
+            }
+            this.pushNegotiation(negotiation.id)
+          },
+        })
+      }
+      case 'negotiation.talk': {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id)
+        if (negotiation.status !== 'open' && negotiation.status !== 'escalated') throw new KernelError('conflict', '这场商量已经收尾了', '')
+        return () => ({
+          kind: 'flow.user-said',
+          by,
+          said: say('你', '参与商量', negotiation.topic, `你插了一句：${excerpt(envelope.payload.text)}`),
+          writes: [],
+          after: () => this.notifyParties(negotiation, `[商量 #${negotiation.id}] 用户说：${envelope.payload.text}`),
+        })
+      }
+      case 'negotiation.pause': {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id)
+        if (negotiation.status !== 'open' && negotiation.status !== 'escalated') throw new KernelError('conflict', '这场商量已经收尾了', '')
+        return () => ({
+          kind: 'negotiation.cancelled',
+          by,
+          said: say('你', '叫停了这场商量', negotiation.topic, `你叫停了这场商量`),
+          writes: [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, status: 'cancelled', awaitingNodeId: undefined } }],
+          toast: true,
+          after: () => this.notifyParties(negotiation, `[商量 #${negotiation.id}] 用户叫停了这场商量。先不继续了。`),
+        })
+      }
+
       // ---------- 撤销与重做 ----------
       case 'undo': return this.planUndo(sheet, envelope.payload.changeId)
       case 'redo': return this.planRedo(sheet)
@@ -1080,6 +1149,9 @@ export class Kernel implements PantheonBackend {
     if (message.by !== 'node') return
     const sheet = this.store.sheets.get(node.sheetId)
     if (sheet === undefined) return
+    void this.onNegotiationReply(node, message).catch((error) => {
+      this.log.error(`kernel: negotiation reply failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+    })
     void this.commitFlow(sheet, { kind: 'node', id: node.id }, 'flow.node-said', say(named(node.name), '说了一句话', '', `${named(node.name)}回了一句话`), [])
     void this.pushConversation(node)
   }
@@ -1288,6 +1360,195 @@ export class Kernel implements PantheonBackend {
     const node = this.nodeBySession.get(sessionId)
     if (node === undefined) throw new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说')
     return node
+  }
+
+  // ================================================================
+  // 商量中继（negotiation-runtime §3，ADR-006）：内核数轮、到点拦、往上转
+  // ================================================================
+  /** 进行中或刚收尾的商量，界面点气泡用。 */
+  private liveNegotiations(sheetId: string): NegotiationRecord[] {
+    return this.ctx.negotiationsOf(sheetId).filter((n) => n.status !== 'cancelled')
+  }
+
+  /** 商量的预算：先看这根线 to 队员"所在的框"的 maxRounds，没有用默认 5（negotiation-runtime §3.2）。 */
+  private budgetFor(edge: EdgeRecord): number {
+    const boxed = this.ctx.domainsOfNode(edge.to).find((d) => d.shape === 'frame')
+    const value = boxed?.settings.sheet['maxRounds']
+    return typeof value === 'number' && value >= 1 ? Math.floor(value) : 5
+  }
+
+  /** 队员接不了，开始一场商量（raise_issue 工具调它）。第 1 轮的上半句当场发给对方。 */
+  raiseIssue(sessionId: string, edgeId: string, topic: string, want: string, promptMessageId: string): Promise<{ negotiationId: string }> {
+    const node = this.nodeBySession.get(sessionId)
+    const edge = this.store.edges.get(edgeId)
+    if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
+    if (edge === undefined || edge.to !== node.id) return Promise.reject(new KernelError('edge-missing', '这根线不是交到你手上的', '看看连到哪了'))
+    const from = this.store.nodes.get(edge.from)
+    if (from === undefined || from.departedAt !== undefined) return Promise.reject(new KernelError('node-busy', '上游那位不在了', '跟队长说'))
+    if (from.sessionId === undefined) return Promise.reject(new KernelError('assembling', `${named(from.name)}还没出生`, '稍等'))
+    const sheet = this.store.sheets.get(edge.sheetId) as SheetRecord
+    const id = newId('n')
+    const short = this.edgeShort(edge)
+    const negotiation: NegotiationRecord = {
+      id,
+      sheetId: sheet.id,
+      about: { kind: 'edge', id: edge.id, label: this.edgeShort(edge) },
+      parties: [from.id, node.id],
+      openedBy: node.id,
+      topic,
+      rounds: [{ n: 1, turns: [{ by: node.id, text: `关于${short}：${topic}。我要的是：${want}`, messageId: promptMessageId, at: this.clock.now() }], at: this.clock.now() }],
+      budget: this.budgetFor(edge),
+      awaitingNodeId: from.id,
+      status: 'open',
+      startedAt: this.clock.now(),
+    }
+    const said = say(named(node.name), '开了一场商量', short, `${named(node.name)}接不了${short}上的活，和${named(from.name)}商量起来了`)
+    return this.commitAs(sheet, { kind: 'node', id: node.id }, 'negotiation.opened', said, [{ table: 'negotiations', key: id, value: negotiation }])
+      .then(async (change) => {
+        await this.forwardTurn(negotiation, from, `[商量 #${id} 第 1 轮 · 回复时请以「商量 ${id}」开头] 关于${short}：${topic}。我要的是：${want}`)
+        return { negotiationId: id, changeId: change.id }
+      })
+  }
+
+  /**
+   * 队员说：谈成了（agree 工具调它）。带提案就写回线上的约定；带坑就记一条填好的坑。
+   * 记账要确定信号，所以只认工具调用，不认话里的"行/好"（negotiation-runtime §3.4）。
+   */
+  agree(sessionId: string, negotiationId: string, proposal: { what?: string; terms?: string[]; pit?: string; fix?: string } = {}): Promise<{ changeId: string }> {
+    const node = this.nodeBySession.get(sessionId)
+    const negotiation = this.store.negotiations.get(negotiationId)
+    if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
+    if (negotiation === undefined || negotiation.sheetId !== node.sheetId) return Promise.reject(new KernelError('unknown', '这场商量不在了', '回到图纸再点一次'))
+    if (!negotiation.parties.includes(node.id)) return Promise.reject(new KernelError('unknown', '你不是这场商量的那一方', ''))
+    if (negotiation.status !== 'open') return Promise.reject(new KernelError('conflict', '这场商量已经收尾了', ''))
+    const sheet = this.store.sheets.get(negotiation.sheetId) as SheetRecord
+    const edge = negotiation.about.kind === 'edge' ? this.store.edges.get(negotiation.about.id) : undefined
+    const said = say(named(node.name), '和对方商量好了', negotiation.topic, `${named(node.name)}和${named(this.store.nodes.get(negotiation.parties.find((p) => p !== node.id) ?? '')?.name ?? '对方')}商量好了：${excerpt(proposal.what ?? negotiation.topic)}`)
+    const writes: Write[] = [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, status: 'agreed' as const, awaitingNodeId: undefined, outcome: { kind: 'contract-change' as const } } }]
+    if (edge !== undefined && proposal.what !== undefined) {
+      writes.push({ table: 'edges', key: edge.id, value: { ...edge, contract: { ...edge.contract, what: proposal.what, terms: proposal.terms ?? edge.contract.terms, version: edge.contract.version + 1, changedBy: 'negotiation' as const } } })
+    }
+    if (proposal.pit !== undefined && proposal.fix !== undefined) {
+      const pitId = newId('a')
+      writes.push({ table: 'annotations', key: pitId, value: { id: pitId, sheetId: sheet.id, kind: 'pit', anchor: { kind: 'edge', id: negotiation.about.id }, text: proposal.pit, fix: proposal.fix, author: 'user', createdAt: this.clock.now(), status: 'filled', replies: [], changes: [] } satisfies AnnotationRecord })
+    }
+    return this.commitAs(sheet, { kind: 'negotiation', id: negotiation.id }, 'negotiation.agreed', said, writes)
+      .then(async (change) => {
+        const newContract = proposal.what !== undefined && edge !== undefined ? `以后这根线上交的是：${proposal.what}${(proposal.terms ?? edge.contract.terms).length > 0 ? `。约定：${(proposal.terms ?? edge.contract.terms).join('；')}` : ''}` : ''
+        await this.notifyParties(negotiation, `[商量 #${negotiation.id}] 商量好了。${newContract}接着干。`)
+        await this.pushNegotiation(negotiation.id)
+        return { changeId: change.id }
+      })
+  }
+
+  /**
+   * 队员回话落在会话里时，内核从这边接手记轮（negotiation-runtime §3.3）：
+   * 只认 awaitingNodeId 那位、以「商量 #id」开头的话——确定信号，不靠猜。
+   * 一轮 = 双方各一句；记满 budget 轮没人 agree → escalated，不再转发，报队长。
+   */
+  private async onNegotiationReply(node: NodeRecord, message: ConversationMessage): Promise<void> {
+    const match = /^\s*商量\s*(n-[0-9a-f]+)/.exec(message.text)
+    if (match === null) return
+    const id = match[1]
+    const negotiation = this.store.negotiations.get(id)
+    if (negotiation === undefined || negotiation.sheetId !== node.sheetId || negotiation.status !== 'open') return
+    if (negotiation.awaitingNodeId !== node.id) return
+    const sheet = this.store.sheets.get(negotiation.sheetId) as SheetRecord
+    const body = message.text.replace(/^\s*商量\s*n-[0-9a-f]+[:：]?\s*/, '').trim() || message.text
+    const at = this.clock.now()
+    const lastRound = negotiation.rounds.at(-1)
+    let rounds: RoundSchemaShape
+    if (lastRound !== undefined && lastRound.turns.length === 1 && lastRound.turns[0]?.by !== node.id) {
+      // 补上这一轮的下半句。
+      rounds = { ...lastRound, turns: [...lastRound.turns, { by: node.id, text: body, messageId: message.id, at }] }
+      const next = negotiation.rounds.slice(0, -1).concat(rounds)
+      const other = this.store.nodes.get(lastRound.turns[0]?.by ?? '')
+      const current = await this.commitRound(sheet, negotiation, next, `${named(node.name)}回了${other ? named(other.name) : '对方'}一句`)
+      if (current.status !== 'escalated' && other !== undefined && other.sessionId !== undefined) {
+        await this.agents.send(refOf(other), `[商量 #${negotiation.id} 第 ${next.length} 轮] ${body}`, { kind: 'negotiation', id: negotiation.id, round: next.length })
+      }
+      await this.pushNegotiation(id)
+      return
+    }
+    // 新一轮的上半句（一般只有升级后重启或回复迟到时出现）。
+    rounds = { n: negotiation.rounds.length + 1, turns: [{ by: node.id, text: body, messageId: message.id, at }], at }
+    const next = [...negotiation.rounds, rounds]
+    const said = say(named(node.name), '又开口商量了', negotiation.topic, `${named(node.name)}在商量里说了一句`)
+    const current = await this.commitRound(sheet, negotiation, next, said.text, said)
+    await this.pushNegotiation(id)
+    const other = this.store.nodes.get(negotiation.parties.find((p) => p !== node.id) ?? '')
+    if (current.status !== 'escalated' && other !== undefined && other.sessionId !== undefined) {
+      await this.agents.send(refOf(other), `[商量 #${negotiation.id} 第 ${next.length} 轮] ${body}`, { kind: 'negotiation', id: negotiation.id, round: next.length })
+    }
+  }
+
+  /** 把一轮记进改动流（negotiation.round），并看预算到没到。 */
+  private async commitRound(sheet: SheetRecord, negotiation: NegotiationRecord, rounds: RoundSchemaShape[], note: string, said?: Said): Promise<NegotiationRecord> {
+    const closed = rounds.length >= negotiation.budget && rounds.at(-1)?.turns.length === 2
+    const nextStatus = closed ? 'escalated' as const : 'open' as const
+    const nextAwaiting = closed ? undefined : this.store.nodes.get(negotiation.parties.find((p) => p !== rounds.at(-1)?.turns.at(-1)?.by) ?? '')?.id
+    const writes: Write[] = [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, rounds, status: nextStatus, awaitingNodeId: nextAwaiting } }]
+    const text = closed ? `${note}；商量次数用完了，需要队长定` : note
+    const who: ChangeActor = { kind: 'node', id: negotiation.parties[0]! }
+    await this.commitAs(sheet, who, closed ? 'negotiation.escalated' : 'negotiation.round', said ?? say('它们', '商量了一句', negotiation.topic, text), writes)
+    if (closed) {
+      const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === 'captain')
+      const parties = negotiation.parties.map((p) => this.store.nodes.get(p)).filter((n): n is NodeRecord => n !== undefined)
+      const summaryFor = (nodeId: string): string => {
+        const turns = rounds.flatMap((r) => r.turns).filter((t) => t.by === nodeId).at(-1)?.text ?? ''
+        return excerpt(turns, 80)
+      }
+      const summary = `${parties.map((p) => `${named(p.name)}的主意：${summaryFor(p.id)}`).join('；')}。你能定吗？定不了，把问题带给用户。`
+      if (captain?.sessionId !== undefined) {
+        await this.agents.send(refOf(captain), `${markerText({ kind: 'task', id: negotiation.id })} ${named(parties[0]?.name ?? '')}和${named(parties[1]?.name ?? '')}为${negotiation.about.label}商量了${negotiation.budget}轮没谈拢。${summary} 可用 negotiation_status 工具查详情。`, { kind: 'task', id: negotiation.id })
+      }
+      await this.pushNegotiation(negotiation.id)
+    }
+    const current = this.store.negotiations.get(negotiation.id)
+    if (current === undefined) throw new Error(`negotiation '${negotiation.id}' disappeared after recording a round`)
+    return current
+  }
+
+  /** 转发一轮的开场话给对方。 */
+  private async forwardTurn(negotiation: NegotiationRecord, to: NodeRecord, text: string): Promise<void> {
+    await this.agents.send(refOf(to), text, { kind: 'negotiation', id: negotiation.id, round: negotiation.rounds.length + 1 })
+    await this.store.negotiations.update(negotiation.id, (n) => ({ ...n, awaitingNodeId: to.id }))
+  }
+
+  private async notifyParties(negotiation: NegotiationRecord, text: string): Promise<void> {
+    for (const partyId of negotiation.parties) {
+      const node = this.store.nodes.get(partyId)
+      if (node === undefined || node.sessionId === undefined) continue
+      await this.agents.send(refOf(node), text, { kind: 'notice' })
+    }
+  }
+
+  /** 商量变了，推给界面（气泡和面板的数据源是 Negotiation.rounds，不读会话）。 */
+  private pushNegotiation(id: string): void {
+    const record = this.store.negotiations.get(id)
+    if (record === undefined) return
+    const view = projectNegotiation(this.ctx, record)
+    this.emit({ kind: 'negotiation.turn', id, view, ...(record.status === 'open' && record.awaitingNodeId !== undefined ? { speaking: record.parties[0] === record.awaitingNodeId ? 'A' as const : 'B' as const } : { speaking: null }) })
+    this.pushChange(record.sheetId)
+  }
+
+  /** 队长（仲裁）用：全队进行中的商量，谁跟谁、第几轮、上限、双方最后一句（negotiation.status 工具的数据）。 */
+  negotiationStatus(sessionId: string, negotiationId?: string): Promise<Array<Record<string, unknown>>> {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
+    const sheet = this.store.sheets.get(node.sheetId)
+    if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
+    const list = this.liveNegotiations(sheet.id).filter((n) => negotiationId === undefined || n.id === negotiationId)
+    return Promise.resolve(list.map((n) => ({
+      id: n.id,
+      parties: n.parties.map((p) => this.store.nodes.get(p)?.name ?? '?'),
+      about: n.about.label,
+      topic: n.topic,
+      round: n.rounds.length,
+      budget: n.budget,
+      status: n.status,
+      lastTurns: n.rounds.at(-1)?.turns.map((t) => `${this.store.nodes.get(t.by)?.name ?? '?'}：${excerpt(t.text, 60)}`) ?? [],
+    })))
   }
 
   private nextAccent(sheetId: string): Accent {

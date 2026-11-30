@@ -112,6 +112,7 @@ export interface DshToolOutput {
 }
 export interface DshToolExec {
   readonly agent?: DshAgent
+  readonly callId: string
   readonly signal?: AbortSignal
 }
 export interface DshToolDefinition {

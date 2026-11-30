@@ -51,6 +51,66 @@ export function memberTools(kernel: Kernel, log: LoggerPort): DshToolDefinition[
       },
     }),
     defineTool({
+      name: 'raise_issue',
+      description: '你接不了某根交到你手上的线时发起商量。edge_id 是系统提示里交到你的那根线编号；topic 说清卡在哪，want 说清你需要对方怎么配合。',
+      parameters: {
+        edge_id: { type: 'string', required: true, description: '交到你手上的连线编号' },
+        topic: { type: 'string', required: true, description: '现在卡在哪' },
+        want: { type: 'string', required: true, description: '你希望对方怎么配合' },
+      },
+      output,
+      async execute(args, exec) {
+        try {
+          const result = await kernel.raiseIssue(sessionOf(exec), String(args.edge_id), String(args.topic), String(args.want), exec.callId)
+          return `已发起商量，编号 ${result.negotiationId}。等对方回应。`
+        } catch (error) {
+          log.warn(`pantheon: raise_issue failed: ${String(error)}`)
+          return refusal(error)
+        }
+      },
+    }),
+    defineTool({
+      name: 'agree',
+      description: '你和对方已经谈妥时记录约定。what 是新的交付约定，terms 是补充条件；如果发现了坑，pit 写问题，fix 写避免再踩的方法。',
+      parameters: {
+        negotiation_id: { type: 'string', required: true, description: '商量编号' },
+        what: { type: 'string', description: '谈妥后的交付约定' },
+        terms: { type: 'array', items: { type: 'string' }, description: '补充条件' },
+        pit: { type: 'string', description: '发现的问题' },
+        fix: { type: 'string', description: '避免再踩的方法' },
+      },
+      output,
+      async execute(args, exec) {
+        try {
+          await kernel.agree(sessionOf(exec), String(args.negotiation_id), {
+            ...(args.what === undefined ? {} : { what: String(args.what) }),
+            ...(Array.isArray(args.terms) ? { terms: args.terms.map(String) } : {}),
+            ...(args.pit === undefined ? {} : { pit: String(args.pit) }),
+            ...(args.fix === undefined ? {} : { fix: String(args.fix) }),
+          })
+          return '约定已记下，双方会收到通知。'
+        } catch (error) {
+          log.warn(`pantheon: agree failed: ${String(error)}`)
+          return refusal(error)
+        }
+      },
+    }),
+    defineTool({
+      name: 'negotiation_status',
+      description: '查看这张图纸里正在商量或需要队长定的事项，也可以传 negotiation_id 查其中一场。',
+      parameters: { negotiation_id: { type: 'string', description: '可选；指定商量编号' } },
+      output,
+      async execute(args, exec) {
+        try {
+          const rows = await kernel.negotiationStatus(sessionOf(exec), args.negotiation_id === undefined ? undefined : String(args.negotiation_id))
+          return JSON.stringify(rows)
+        } catch (error) {
+          log.warn(`pantheon: negotiation_status failed: ${String(error)}`)
+          return refusal(error)
+        }
+      },
+    }),
+    defineTool({
       name: 'ack_annotation',
       description: '你收到了一条以「[批注 #编号]」开头的话：先回一句你打算怎么改，然后去改。',
       parameters: {
