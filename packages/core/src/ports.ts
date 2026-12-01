@@ -80,6 +80,11 @@ export interface AgentPort {
   listSkills(): Promise<Array<{ id: string; name: string; description: string }>>
   /** 生一位队员：在宿主里建它的会话，把它的要求（charter）当第一条话交给它。没有这个本事就不给。 */
   spawn?(node: NodeRef, parent: NodeRef | undefined, charter: string): Promise<{ sessionId: string }>
+  /**
+   * 在场名额：宿主一棵树里同时活着的队员上限（hypergraph-model §2.10 第 5 条）。
+   * 读不到就回 undefined——内核据此不排 capacity 锁，不拿假数字冒充上限。
+   */
+  capacity?(): number | undefined
 }
 
 export interface ClockPort {
