@@ -18,10 +18,12 @@ For how far the project has got, see the [project status](docs/status.en.md); fo
 ## Submitting code
 
 - For each package's development setup, see the [plugin package notes](packages/dsh-plugin/README.en.md); automated checks run the repository checks, three test suites, and the typecheck on every change.
+- Running the tests and the typecheck locally needs Node 24 or newer (the automated checks use 24 too); on Node 22 or older the test command exits with an error as soon as it starts.
 - All changes go through pull requests; one pull request does one thing.
 - Branch from the latest `main`; once a pull request is merged, that branch is sealed — start follow-up work on a new branch from `main`. Commits pushed to an already-merged branch trigger no checks and no review.
 - Commit messages use prefixes: `feat:` for features, `fix:` for fixes, `docs:` for documentation, `chore:` for chores. The body may be in Chinese or English.
 - Commits made on behalf of the Pantheon team end their body with one line: `由万神殿团队的〈名字〉提交 / Committed by 〈name〉 of the Pantheon team`. The repository owner's own commits do not need it.
+- After changing any file under `packages/core`, `packages/contract`, or `packages/dsh-adapter`, run `npm run build:host` inside `packages/dsh-plugin` before you commit; if the rebuilt `host.js` differs, include it in the same pull request (it is bundled from those three packages and falls out of step with them otherwise; the automated checks rebuild it and compare, and fail on any difference).
 
 ## Bilingual rules
 
