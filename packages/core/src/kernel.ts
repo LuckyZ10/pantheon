@@ -45,6 +45,7 @@ import type {
   NodeRecord,
   RoundSchemaShape,
   SheetRecord,
+  TaskRecord,
   Thing,
   Write,
 } from './model.ts'
@@ -104,7 +105,7 @@ interface Plan {
 const MARKER_LEADING = /^\[(?:对话|批注 #[^\]]+|商量 #[^\]]+|理解更新 #[^\]]+|任务单 #[^\]]+|交来|通知)\]\s*/
 
 type PushListener = (push: Push) => void
-type IndexedTable = 'nodes' | 'edges' | 'domains' | 'annotations' | 'negotiations'
+type IndexedTable = 'nodes' | 'edges' | 'domains' | 'annotations' | 'negotiations' | 'tasks'
 type IndexedRecord = { sheetId: string }
 
 interface SheetIndexes {
@@ -113,6 +114,7 @@ interface SheetIndexes {
   domains: Set<string>
   annotations: Set<string>
   negotiations: Set<string>
+  tasks: Set<string>
 }
 
 /** 一支队伍的档案（搬家用的）：谁、负责什么、给它的要求。 */
@@ -206,6 +208,7 @@ export class Kernel implements PantheonBackend {
       domainsOf: (sheetId) => self.listIndexed(sheetId, 'domains') as DomainRecord[],
       annotationsOf: (sheetId) => self.listIndexed(sheetId, 'annotations') as AnnotationRecord[],
       negotiationsOf: (sheetId) => self.listIndexed(sheetId, 'negotiations') as NegotiationRecord[],
+      tasksOf: (sheetId) => self.listIndexed(sheetId, 'tasks') as TaskRecord[],
       domainsOfNode: (nodeId) => (self.nodeDomains.get(nodeId) ?? []).map((id) => self.store.domains.get(id) as DomainRecord),
       motherDomain: (id) => allOf(self.store.mother).find((r): r is Extract<typeof r, { kind: 'domain' }> => r.kind === 'domain' && r.id === id),
       allSheets: () => allOf(self.store.sheets).sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt)),
@@ -253,7 +256,7 @@ export class Kernel implements PantheonBackend {
   private indexesOf(sheetId: string): SheetIndexes {
     let ix = this.indexes.get(sheetId)
     if (ix === undefined) {
-      ix = { nodes: new Set(), edges: new Set(), domains: new Set(), annotations: new Set(), negotiations: new Set() }
+      ix = { nodes: new Set(), edges: new Set(), domains: new Set(), annotations: new Set(), negotiations: new Set(), tasks: new Set() }
       this.indexes.set(sheetId, ix)
     }
     return ix
@@ -273,7 +276,7 @@ export class Kernel implements PantheonBackend {
     this.indexes.clear()
     this.nodeDomains.clear()
     this.nodeBySession.clear()
-    const tables: IndexedTable[] = ['nodes', 'edges', 'domains', 'annotations', 'negotiations']
+    const tables: IndexedTable[] = ['nodes', 'edges', 'domains', 'annotations', 'negotiations', 'tasks']
     for (const table of tables) {
       const rows = this.store[table].entries() as unknown as IterableIterator<[string, { sheetId: string; sessionId?: string; members?: Member[] }]>
       for (const [key, record] of rows) {
@@ -461,15 +464,17 @@ export class Kernel implements PantheonBackend {
   /** 一笔改动动了什么，说成人话（“连线「甲」→「乙」：先断开、批注「…」：在改”）。 */
   private describeWrites(writes: Write[]): string {
     if (writes.length === 0) return '（没有东西）'
-    const words: Record<Write['table'], string> = { sheets: '这张图纸', nodes: '队员', edges: '连线', domains: '圈', annotations: '批注', negotiations: '一场商量', mother: '母体', roles: '角色' }
+    const words: Record<Write['table'], string> = { sheets: '这张图纸', nodes: '队员', edges: '连线', domains: '圈', annotations: '批注', negotiations: '一场商量', tasks: '一件活', mother: '母体', roles: '角色' }
     const states: Record<string, string> = { connected: '接着', disconnected: '先断开', cut: '断在原地' }
     const statuses: Record<string, string> = { pending: '待看', fixing: '在改', done: '改好了', cancelled: '算了', open: '踩了', filled: '填好了', returned: '已交回母体' }
+    // 活的四种样子单独一张表：它和批注都有个 done，意思不一样（“已完成”对“改好了”）。
+    const deliveries: Record<string, string> = { 'waiting-lock': '在等锁', delivered: '已投递', running: '在干', done: '已完成', shelved: '先放着' }
     return writes.map((w) => {
       if (w.value === undefined) return `${words[w.table]}（去掉）`
-      const record = w.value as { name?: string; from?: string; to?: string; state?: string; status?: string; version?: number }
-      let who = record.name !== undefined ? named(record.name) : ''
+      const record = w.value as { name?: string; title?: string; from?: string; to?: string; state?: string; status?: string; delivery?: string; version?: number }
+      let who = record.name !== undefined ? named(record.name) : record.title !== undefined ? `「${record.title}」` : ''
       if (w.table === 'edges' && record.from !== undefined) who = this.edgeShort({ from: record.from, to: record.to ?? '' })
-      const detail = typeof record.state === 'string' ? states[record.state] : typeof record.status === 'string' ? statuses[record.status] : undefined
+      const detail = typeof record.state === 'string' ? states[record.state] : typeof record.delivery === 'string' ? deliveries[record.delivery] : typeof record.status === 'string' ? statuses[record.status] : undefined
       return `${words[w.table]}${who}${detail !== undefined ? `：${detail}` : ''}`
     }).join('、')
   }

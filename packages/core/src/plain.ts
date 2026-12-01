@@ -70,6 +70,16 @@ export const NODE_STATE_LABEL: Record<string, string> = {
   done: '做好了',
   paused: '先停着',
   queued: '排队中',
+  // 在等锁（W87）：永远不能画成“空闲”。
+  'waiting-lock': '在等锁',
+}
+
+/** 在等的是哪一种锁，接在占着的人后面：「在等「会调研」改完那根线」。 */
+export const LEASE_KIND_LABEL: Record<string, string> = {
+  teammate: '手上的活',
+  fact: '改完那样东西',
+  workspace: '写完共用的那棵树',
+  capacity: '空出席位',
 }
 
 export const SHEET_STATUS_LABEL: Record<string, string> = {

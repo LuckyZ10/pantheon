@@ -669,6 +669,59 @@ test('系统说明排在说它那句话之后；翻页游标落在说明上也�
   assert.equal(third.more, false)
 })
 
+test('任务与锁的投影：没活是真空；在等锁永远不画成空闲（W87）', async () => {
+  const { kernel, store, members } = await startedTeam()
+  const jia = members[0]!
+  const yi = members[1]!
+
+  // 1）没有任务表数据时，tasks 和 locks 是空数组——字段在、值是真空，不是缺了。
+  const empty = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.deepEqual(empty.locks, [])
+  assert.equal(empty.nodes.every((n) => Array.isArray(n.tasks) && n.tasks.length === 0), true)
+  assert.equal(empty.nodes.find((n) => n.id === jia.id)?.badge.state, 'idle')
+
+  // 2）乙占着一根线上的约定（fact 锁）；甲有一件活要改同一样东西 → 甲在等锁，不是空闲。
+  const edge = kernel.ctx.edgesOf('demo').find((e) => e.to === jia.id)!
+  const factTarget = JSON.stringify({ kind: 'edge', id: edge.id })
+  const now = new Date().toISOString()
+  await store.tasks.put('t-held', {
+    id: 't-held', sheetId: 'demo', by: 'demo-lead', assignee: yi.id, title: '改连线的约定', writeScope: { facts: [{ kind: 'edge', id: edge.id }], workspace: 'own' },
+    delivery: 'delivered', leases: [{ kind: 'fact', target: factTarget, taskId: 't-held', since: now }], since: now, updatedAt: now,
+  })
+  await store.tasks.put('t-waiting', {
+    id: 't-waiting', sheetId: 'demo', by: 'demo-lead', assignee: jia.id, title: '重排第 3 页', writeScope: { facts: [{ kind: 'edge', id: edge.id }], workspace: 'own' },
+    delivery: 'waiting-lock', waitingFor: { kind: 'fact', target: factTarget, holderName: yi.name, position: 1, since: now }, leases: [], since: now, updatedAt: now,
+  })
+  ;(kernel as unknown as { rebuildIndexes(): void }).rebuildIndexes()
+
+  const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  const jiaView = view.nodes.find((n) => n.id === jia.id)!
+  assert.equal(jiaView.badge.state, 'waiting-lock', '在等锁的队员不能是空闲')
+  assert.equal(jiaView.badge.label, '在等锁')
+  assert.match(jiaView.badge.note, /在等「乙」/)
+  assert.equal(jiaView.tasks.length, 1)
+  const task = jiaView.tasks[0]!
+  assert.equal(task.delivery, 'waiting-lock')
+  assert.equal(task.title, '重排第 3 页')
+  assert.match(task.waitingFor!.label, /在等「乙」.*排第 1/)
+  // 三个按钮后台算好：等锁的活能叫停、能换人、能先放着。
+  assert.deepEqual(task.can, { stop: true, reassign: true, shelve: true })
+
+  // 3）图纸上那把锁：乙占着，后面排着 1 件（甲的）。
+  assert.equal(view.locks.length, 1)
+  assert.equal(view.locks[0]!.kind, 'fact')
+  assert.equal(view.locks[0]!.holderTaskId, 't-held')
+  assert.equal(view.locks[0]!.holderName, yi.name)
+  assert.equal(view.locks[0]!.waiting, 1)
+  // 占着锁的那件活，它的 locks 里列出占了什么（人话）。
+  const yiTask = view.nodes.find((n) => n.id === yi.id)!.tasks[0]!
+  assert.equal(yiTask.locks.length, 1)
+  assert.equal(yiTask.locks[0]!.kind, 'fact')
+  assert.equal(typeof yiTask.locks[0]!.label, 'string')
+  // 已投递的活不能“先放着”，只能叫停/换人。
+  assert.deepEqual(yiTask.can, { stop: true, reassign: true, shelve: false })
+})
+
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {
   assert.equal(say('你', '改了', 'x', '把节点挪了一下').text, '把队员挪了一下')
   assert.equal(say('你', '改了', 'x', '连线数据报错了').text, '连线东西遇到一个问题了')
