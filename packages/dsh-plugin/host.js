@@ -20111,7 +20111,19 @@ var SheetRecordSchema = external_exports.object({
   /** 你按了“先停下”。状态其余部分都是算出来的，只有这一位是记下来的。 */
   paused: external_exports.boolean(),
   /** 队长空壳期，正在组队。 */
-  assembling: external_exports.boolean()
+  assembling: external_exports.boolean(),
+  /**
+   * 正在进行的这一轮（negotiation-runtime §2.1）：你按了“试一次”、话已送到队长那里。
+   * 老图纸没有这一位——从没跑过。一轮结束了就把它拿掉，不另存“跑过几轮”（那是改动流里的事）。
+   */
+  run: external_exports.object({
+    id: id(),
+    startedAt: at(),
+    /** 你当时提的要求，原文。 */
+    input: external_exports.string(),
+    /** 那句“开始一轮”在队长会话里的消息编号。 */
+    promptMessageId: at().optional()
+  }).optional()
 });
 var ModelRequestSchema = external_exports.object({ tier: external_exports.enum(["smart", "smarter", "fast"]), reason: external_exports.string() });
 var RoleRecordSchema = external_exports.object({
@@ -20497,6 +20509,9 @@ function deriveNode(ctx, sheet, node3) {
   }
   const status = ctx.agents.status(refOf(node3));
   if (status.running) return { state: "working", note: ctx.activityNote(node3.id) ?? "\u6B63\u5728\u5E72\u6D3B" };
+  if (node3.kind === "captain" && sheet.run !== void 0 && ctx.runJustStarted(sheet)) {
+    return { state: "working", note: ctx.activityNote(node3.id) ?? "\u5728\u8BFB\u4F60\u7684\u8981\u6C42\uFF0C\u60F3\u600E\u4E48\u6D3E\u6D3B" };
+  }
   const upstream = ctx.edgesOf(sheet.id).filter((e) => e.to === node3.id);
   if (upstream.length > 0 && upstream.every((e) => e.state !== "connected")) return { state: "queued", note: "\u7B49\u7740\u63A5\u6D3B\uFF1A\u4E0A\u6E38\u65AD\u5F00\u4E86" };
   return { state: "idle", note: "\u7B49\u7740\u63A5\u6D3B" };
@@ -20800,10 +20815,14 @@ function projectSheet(ctx, sheetId) {
     negotiations: negotiations.filter((n) => n.status !== "cancelled").slice(-8).map((n) => projectNegotiation(ctx, n)),
     locks: projectLocks(ctx, sheet.id),
     undo: undo === void 0 ? { available: false, label: "\u6CA1\u6709\u53EF\u4EE5\u64A4\u9500\u7684\u4E86" } : { available: true, label: `\u64A4\u9500\uFF1A${undo.note}` },
-    canRun: !sheet.assembling && sheet.id !== MOTHER_ID,
+    canRun: ctx.canRunOf(sheet),
+    // 进行中的这一轮。花费那一位现在如实说“还没算”：内核里没有一分钱的账（§10 说由宿主的 token 计量、在每轮结束时读）。
+    // 不编一个“¥0.00”——单价表默认是空的，没人知道花了多少钱。等花费那块做好，只改 COST_NOT_COUNTED 这一处。
+    ...sheet.run === void 0 ? {} : { run: { id: sheet.run.id, startedAt: sheet.run.startedAt, costSoFar: COST_NOT_COUNTED } },
     deliveries: []
   };
 }
+var COST_NOT_COUNTED = "\u82B1\u8D39\u8FD8\u6CA1\u7B97";
 function latestUndoable(changes, sheetId) {
   let latest;
   for (const [, change] of changes.entries()) {
@@ -20846,8 +20865,16 @@ function projectSummary(ctx, sheet) {
 var SAFE_SHEET_ID = /^[a-z][a-z0-9]*$/;
 var randomPart = () => globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 10);
 var newId = (prefix) => `${prefix}-${randomPart()}`;
+var RUN_START_GRACE_MS = 10 * 60 * 1e3;
+var SHEET_BOOKKEEPING = /* @__PURE__ */ new Set(["version", "updatedAt"]);
 var MARKER_LEADING = /^\[(?:对话|批注 #[^\]]+|商量 #[^\]]+|理解更新 #[^\]]+|任务单 #[^\]]+|交来|通知)\]\s*/;
-var systemClock = { now: () => (/* @__PURE__ */ new Date()).toISOString() };
+var afterReal = (ms, ring) => {
+  const timer = setTimeout(ring, ms);
+  const handle = timer;
+  if (typeof handle === "object" && handle !== null && "unref" in handle && typeof handle.unref === "function") handle.unref();
+  return () => clearTimeout(timer);
+};
+var systemClock = { now: () => (/* @__PURE__ */ new Date()).toISOString(), after: afterReal };
 var quietLog = { info: () => {
 }, warn: () => {
 }, error: () => {
@@ -20874,6 +20901,9 @@ var Kernel = class {
   /** 这位队员上次干完一轮（running → idle）的时刻。督察队长的静默用（§3.9）。只在内存里：
    *  它只在“还有没读的回报”时才有意义，重启后没未读的就不算；有未读的从重启起算，偏保守、不冤枉人。 */
   lastTurnEndAt = /* @__PURE__ */ new Map();
+  /** 这位队员上次干完一轮（running → idle）时，图纸上那一轮的编号（§2.1）。只在内存里。
+   *  用来答“这一轮下出去之后，它干完过一轮没有”——按事实比，不比时刻（时刻会撞在同一毫秒，时钟也会倒）。 */
+  turnEndedIn = /* @__PURE__ */ new Map();
   /** 每张图纸的队长上次报“过载 / 缓解”的级别和时刻（§3.9 不刷屏）。 */
   loadReported = /* @__PURE__ */ new Map();
   /** 这位队员的会话里，内核加的几句说明（遇到了问题之类）。 */
@@ -20906,6 +20936,8 @@ var Kernel = class {
       negotiationsOf: (sheetId) => self.listIndexed(sheetId, "negotiations"),
       tasksOf: (sheetId) => self.listIndexed(sheetId, "tasks"),
       captainLoadOf: (sheetId) => self.captainLoadOf(sheetId),
+      canRunOf: (sheet) => self.canRunOf(sheet),
+      runJustStarted: (sheet) => self.runJustStarted(sheet),
       domainsOfNode: (nodeId) => (self.nodeDomains.get(nodeId) ?? []).map((id2) => self.store.domains.get(id2)),
       motherDomain: (id2) => allOf(self.store.mother).find((r) => r.kind === "domain" && r.id === id2),
       allSheets: () => allOf(self.store.sheets).sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt))
@@ -20933,6 +20965,7 @@ var Kernel = class {
     }
     await this.redeliverUnconfirmed();
     this.auditLocks();
+    for (const sheet of this.ctx.allSheets()) if (sheet.run !== void 0) this.armGraceExpiry(sheet.id);
   }
   /** 重启时查一遍锁有没有撞车：同一把锁被两件活持有是数据出错。只报，不改（改就是猜）。 */
   auditLocks() {
@@ -20995,6 +21028,8 @@ var Kernel = class {
   dispose() {
     for (const off of this.offs) off();
     this.offs = [];
+    for (const cancel of this.graceTimers.values()) cancel();
+    this.graceTimers.clear();
     this.listeners.clear();
   }
   async ensureMother() {
@@ -21396,11 +21431,13 @@ var Kernel = class {
     return run;
   }
   async command(envelope) {
-    const sheet = this.store.sheets.get(envelope.sheetId);
-    if (sheet === void 0) return this.fail(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
-    if (sheet.id === MOTHER_ID) return this.fail(new KernelError("locked", "\u6BCD\u4F53\u53EA\u80FD\u770B\uFF0C\u4E0D\u80FD\u76F4\u63A5\u6539", "\u60F3\u6539\uFF0C\u8DDF\u4E07\u795E\u6BBF\u8BF4"));
-    return this.enqueue(sheet.id, async () => {
+    const head = this.store.sheets.get(envelope.sheetId);
+    if (head === void 0) return this.fail(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    if (head.id === MOTHER_ID) return this.fail(new KernelError("locked", "\u6BCD\u4F53\u53EA\u80FD\u770B\uFF0C\u4E0D\u80FD\u76F4\u63A5\u6539", "\u60F3\u6539\uFF0C\u8DDF\u4E07\u795E\u6BBF\u8BF4"));
+    return this.enqueue(head.id, async () => {
       try {
+        const sheet = this.store.sheets.get(envelope.sheetId);
+        if (sheet === void 0) return this.fail(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
         const plan = await this.planOf(envelope, sheet);
         if (plan === void 0) throw notDone();
         return await this.commit(sheet, envelope, plan);
@@ -21437,7 +21474,10 @@ var Kernel = class {
     if (plan.beforeCommit !== void 0) await plan.beforeCommit();
     const at2 = this.clock.now();
     const undoable = plan.undoable ?? (isUndoableKind(plan.kind) && !FLOW.has(plan.kind));
-    const writes = [...plan.writes, { table: "sheets", key: sheet.id, value: { ...sheet, version: sheet.version + (isMajor(plan.kind) ? 1 : 0), updatedAt: at2 } }];
+    const planned = plan.writesAfterCheck === void 0 ? plan.writes : plan.writesAfterCheck();
+    const stamped = (value) => ({ ...value, version: sheet.version + (isMajor(plan.kind) ? 1 : 0), updatedAt: at2 });
+    const own3 = planned.find((w) => w.table === "sheets" && w.key === sheet.id);
+    const writes = own3 === void 0 ? [...planned, { table: "sheets", key: sheet.id, value: stamped(sheet) }] : planned.map((w) => w === own3 ? { ...w, value: stamped(own3.value) } : w);
     let mergedInto;
     if (plan.mergeKey !== void 0) {
       const top = latestUndoable(this.store.changes, sheet.id);
@@ -21485,6 +21525,33 @@ var Kernel = class {
     this.emit({ kind: "sheet.changed", sheetId, view, changes: changes ?? (change === void 0 ? [] : [change]) });
     this.emit({ kind: "sheet.list", sheets: this.ctx.allSheets().map((s) => projectSummary(this.ctx, s)) });
     this.emit({ kind: "sheet.status", sheetId, status: view.sheet.status, statusLine: view.statusLine });
+    this.armGraceExpiry(sheetId);
+  }
+  /**
+   * 给“刚下”的保底上一个闹钟：到点（开跑后 RUN_START_GRACE_MS）主动推一次图纸视图，界面上的
+   * “在读你的要求”摘掉、按钮亮回来。宿主不报队长动过的话，不会有别的事件来推——没有这个闹钟，
+   * 保底只在有人来读的时候才算数，界面会一直停在“正在工作、按钮暗着”。
+   *
+   * 到点是一个绝对时刻（开跑时刻 + 时限）。每次推送都照此刻的时钟重排一遍：推送不会把它往后推，
+   * 时钟跳了（睡一觉醒来）下一次推送就拨回正的。一张图纸同时只有一个闹钟；内核关掉时全清。
+   * 重启后的第一个闹钟在 start() 里上（那时还没有订阅者，也没有事件来推）。
+   */
+  graceTimers = /* @__PURE__ */ new Map();
+  armGraceExpiry(sheetId) {
+    const run = this.store.sheets.get(sheetId)?.run;
+    const old = this.graceTimers.get(sheetId);
+    if (old !== void 0) old();
+    this.graceTimers.delete(sheetId);
+    if (run === void 0) return;
+    const pending = Date.parse(run.startedAt) + RUN_START_GRACE_MS - Date.parse(this.clock.now());
+    if (!(pending > 0)) return;
+    const schedule = this.clock.after ?? afterReal;
+    this.graceTimers.set(sheetId, schedule(Math.max(pending, 1e3), () => {
+      this.graceTimers.delete(sheetId);
+      if (this.store.sheets.get(sheetId)?.run?.id !== run.id) return;
+      this.log.info(`kernel: the grace window of the run on "${sheetId}" closed; refreshing the view`);
+      this.pushChange(sheetId, void 0, []);
+    }));
   }
   mergeKeyOf(change) {
     if (change.kind !== "layout.node-moved") return void 0;
@@ -21820,6 +21887,39 @@ var Kernel = class {
           after: () => this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u7528\u6237\u53EB\u505C\u4E86\u8FD9\u573A\u5546\u91CF\u3002\u5148\u4E0D\u7EE7\u7EED\u4E86\u3002`)
         });
       }
+      // ---------- 试一次：你按了“开始”（negotiation-runtime §2.1）----------
+      // 内核不替队长派活：只把你的要求送到队长那里，它读了队伍的约定，自己决定谁先谁后。
+      case "run.start": {
+        if (sheet.assembling) throw new KernelError("assembling", "\u961F\u4F0D\u8FD8\u5728\u7EC4\uFF0C\u7EC4\u597D\u4E86\u624D\u80FD\u5F00\u59CB", "\u7A0D\u7B49");
+        if (sheet.paused) throw new KernelError("conflict", "\u8FD9\u5F20\u56FE\u7EB8\u5148\u505C\u7740\uFF0C\u8981\u5148\u8BA9\u5B83\u7EE7\u7EED", "\u70B9\u201C\u7EE7\u7EED\u201D");
+        const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain" && n.departedAt === void 0);
+        if (captain === void 0) throw new KernelError("assembling", "\u8FD9\u652F\u961F\u4F0D\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
+        if (captain.sessionId === void 0) throw new KernelError("assembling", `${named(captain.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+        if (this.runInProgress(sheet)) throw new KernelError("conflict", "\u4E0A\u4E00\u8F6E\u8FD8\u6CA1\u505A\u5B8C", "\u7B49\u5B83\u505A\u5B8C\uFF1B\u6216\u8005\u5148\u505C\u4E0B\u8FD9\u4E00\u8F6E");
+        const input3 = typeof envelope.payload.input === "string" ? envelope.payload.input.trim() : "";
+        const runId = newId("run");
+        const startedAt = this.clock.now();
+        const prompt = this.runPrompt(sheet, input3);
+        let promptMessageId;
+        return {
+          kind: "run.started",
+          by,
+          // 开始过的试运行只能“再做一次”，抹不掉：所以不在可撤销的白名单里（ADR-007）。
+          said: say("\u4F60", "\u5F00\u59CB\u4E86\u4E00\u8F6E", named(sheet.name), input3 === "" ? `\u5F00\u59CB\u4E86\u4E00\u8F6E\uFF1A${named(sheet.name)}` : `\u5F00\u59CB\u4E86\u4E00\u8F6E\uFF1A${excerpt(input3)}`),
+          writes: [],
+          // 真正要写的在话送到之后才定（带上那句“开始一轮”的消息编号），见 writesAfterCheck。
+          writesAfterCheck: () => [{ table: "sheets", key: sheetId, value: { ...sheet, run: { id: runId, startedAt, input: input3, ...promptMessageId ? { promptMessageId } : {} } } }],
+          echo: () => ({ id: promptMessageId ?? newId("m"), by: "user", text: prompt, at: startedAt }),
+          // 话先送到队长那里，才算开始；送不到就一个字不记——不然图上显示在跑、实际没人动。
+          beforeCommit: async () => {
+            promptMessageId = (await this.agents.send(refOf(captain), `${markerText({ kind: "notice" })} ${prompt}`, { kind: "notice" })).messageId;
+          },
+          after: async () => {
+            this.activity.set(captain.id, "\u6B63\u5728\u8BFB\u4F60\u7684\u8981\u6C42\uFF0C\u60F3\u600E\u4E48\u6D3E\u6D3B");
+            await this.pushConversation(captain);
+          }
+        };
+      }
       // ---------- 任务与锁：用户在“在等锁”的活上能按的三下，外加重新排队（contracts §3.9）----------
       // 四条都是流改动，不可撤销（“叫停”不能靠“撤销”变成“没叫停过”），但都进过程记录。
       // after() 跑在图纸的队里（command → enqueue → commit → after），所以里面直接调 finishTask / wakeQueue，不再 enqueue。
@@ -22001,6 +22101,40 @@ var Kernel = class {
     }
     return { delivered, failed };
   }
+  /**
+   * 撤销、重做要写回图纸记录的那一条：只带命令自己在图纸记录上改的那几位，值取 side 那一边
+   * （撤销取“改之前”，重做取“改之后”）。没改图纸记录的改动回 undefined。
+   *
+   * 每笔改动落盘都带一整条图纸记录：有命令自己改的（改名 → name），也有不是它改的——记账的两位，
+   * 和正在跑的那一轮这类运行时状态。整条写回去会把这些也倒回改之前的样子，所以以前干脆整张滤掉；
+   * 可这样一来改名那一位也跟着没了：回执说“撤销了”、过程记录也记了，图纸上的名字没变，
+   * 撤销的机会还被用掉（PR #25 上 Theseus 在内存和真宿主两头钉死的）。现在只放行命令自己改的那几位。
+   * 值得是一条完整的图纸记录（在此刻的记录上改那几位）：commit 拿它直接盖上去，半条会把别的抹掉。
+   */
+  sheetWriteOf(change, side, sheet) {
+    const record3 = (w) => w === void 0 || w.value === void 0 ? void 0 : w.value;
+    const before = record3(change.before.find((w) => w.table === "sheets"));
+    const after = record3(change.after.find((w) => w.table === "sheets"));
+    if (before === void 0 || after === void 0) return void 0;
+    const changed = Object.keys(after).filter((key) => !SHEET_BOOKKEEPING.has(key) && JSON.stringify(after[key]) !== JSON.stringify(before[key]));
+    if (changed.length === 0) return void 0;
+    const source = side === "before" ? before : after;
+    return { table: "sheets", key: sheet.id, value: { ...sheet, ...Object.fromEntries(changed.map((key) => [key, source[key]])) } };
+  }
+  /**
+   * 撤销、重做要写的东西：别的表照 side 那一边写回去；图纸记录只带命令自己改的那几位（见 sheetWriteOf）。
+   * 一条都没有就如实拒绝（nothingLeft）：不许回“撤销了”“恢复了”——那是报成功；
+   * 也不许把那一笔标成“撤过了”——那会把撤销的机会用掉。抛在记任何东西之前，什么都没动。
+   */
+  restorableWritesOf(change, side, sheet, nothingLeft) {
+    const sheetWrite = this.sheetWriteOf(change, side, sheet);
+    const writes = [
+      ...sheetWrite === void 0 ? [] : [sheetWrite],
+      ...change[side].filter((w) => w.table !== "sheets").map((w) => ({ table: w.table, key: w.key, ...w.value === void 0 ? {} : { value: w.value } }))
+    ];
+    if (writes.length === 0) throw new KernelError("unknown", nothingLeft, "");
+    return writes;
+  }
   /** 撤销 = 再追加一条反着的：把每条记录写回改之前的样子。历史一笔不删。 */
   planUndo(sheet, changeId) {
     let target;
@@ -22025,7 +22159,7 @@ var Kernel = class {
         throw new KernelError("conflict", `${named(this.store.nodes.get(annotation.anchor.id ?? "")?.name ?? "\u961F\u5458")}\u5DF2\u7ECF\u5728\u6539\u4E86\uFF0C\u64A4\u4E0D\u4E86\u8FD9\u4E00\u6761`, "\u8981\u6536\u5C31\u9009\u201C\u7B97\u4E86\u201D");
       }
     }
-    const writes = finalTarget.before.filter((w) => w.table !== "sheets").map((w) => ({ table: w.table, key: w.key, ...w.value === void 0 ? {} : { value: w.value } }));
+    const writes = this.restorableWritesOf(finalTarget, "before", sheet, "\u8FD9\u4E00\u6B65\u6CA1\u6539\u4E1C\u897F\uFF0C\u6CA1\u4EC0\u4E48\u53EF\u64A4\u7684");
     const said = say("\u4F60", "\u64A4\u9500\u4E86\u4E00\u6B65", "", `\u64A4\u9500\u4E86\uFF1A${finalTarget.note}`);
     return (id2) => ({
       kind: finalTarget.kind,
@@ -22045,7 +22179,7 @@ var Kernel = class {
     if (lastUndo === void 0) throw new KernelError("unknown", "\u6CA1\u6709\u521A\u64A4\u9500\u7684\u90A3\u4E00\u6B65", "");
     const original = this.store.changes.get(lastUndo.undoOf);
     if (original === void 0) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u88AB\u64A4\u9500\u7684\u90A3\u4E00\u5904\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
-    const writes = original.after.filter((w) => w.table !== "sheets").map((w) => ({ table: w.table, key: w.key, ...w.value === void 0 ? {} : { value: w.value } }));
+    const writes = this.restorableWritesOf(original, "after", sheet, "\u8FD9\u4E00\u6B65\u6CA1\u7559\u4E0B\u53EF\u6062\u590D\u7684\u4E1C\u897F");
     const said = say("\u4F60", "\u91CD\u505A\u4E86\u4E00\u6B65", "", `\u6062\u590D\u4E86\uFF1A${original.note}`);
     return (id2) => ({
       kind: original.kind,
@@ -22067,7 +22201,10 @@ var Kernel = class {
     if (node3 === void 0) return;
     if (!status.running) this.activity.delete(node3.id);
     if (status.running) this.markRunning(node3.sheetId, node3.id);
-    else this.lastTurnEndAt.set(node3.id, Date.parse(this.clock.now()));
+    else {
+      this.lastTurnEndAt.set(node3.id, Date.parse(this.clock.now()));
+      this.turnEndedIn.set(node3.id, this.store.sheets.get(node3.sheetId)?.run?.id ?? "");
+    }
     this.pushChange(node3.sheetId);
     void this.pushConversation(node3);
     const sheet = this.store.sheets.get(node3.sheetId);
@@ -22804,6 +22941,49 @@ var Kernel = class {
       waiting: this.ctx.tasksOf(r.sheetId).filter((t) => t.delivery === "waiting-lock").map((t) => ({ task: t.title, who: named(this.store.nodes.get(t.assignee)?.name ?? "\u4E00\u4F4D\u961F\u5458"), for: t.waitingFor?.holderName ?? "", position: t.waitingFor?.position ?? 0 })),
       locks: [...heldIndex(this.ctx.tasksOf(r.sheetId)).entries()].map(([key, holder]) => ({ lock: key, heldBy: named(this.store.nodes.get(holder.assignee)?.name ?? "\u4E00\u4F4D\u961F\u5458") }))
     }));
+  }
+  // ================================================================
+  // 试一次（negotiation-runtime §2.1）
+  // ================================================================
+  /**
+   * 递给队长的那句话，照 §2.1 的原文。没有提要求就说“没有”，不替用户编一句。
+   * 样例（“样例：<...>”）要等附件那条做了才有来源，现在不编。
+   */
+  runPrompt(sheet, input3) {
+    return `\u5F00\u59CB\u4E00\u8F6E\u3002\u56FE\u7EB8\uFF1A${sheet.name}\u3002\u7528\u6237\u7684\u8981\u6C42\uFF1A${input3 === "" ? "\uFF08\u8FD9\u6B21\u6CA1\u63D0\u5177\u4F53\u8981\u6C42\uFF0C\u7167\u8FD9\u5F20\u56FE\u7EB8\u7684\u76EE\u7684\u6765\uFF09" : input3}\u3002`;
+  }
+  /**
+   * 上一轮还没收尾吗？= 图纸上记着一轮，而且队长还在为它干活，或者还有活派出去没收回。
+   * 队长把活都收回了、也没人在干活，就算收尾了——哪怕还没记 run.finished（那一笔是另一块）。
+   *
+   * 边界待 Daedalus 定（W119）；要改成“接着上一轮再嘱咐一句”，只动这里和 run.start 里那一处判断。
+   */
+  runInProgress(sheet) {
+    if (sheet.run === void 0) return false;
+    if (this.runJustStarted(sheet)) return true;
+    const nodes = this.ctx.nodesOf(sheet.id);
+    const anyoneWorking = nodes.some((n) => this.agents.status(refOf(n)).running);
+    const openTasks = this.ctx.tasksOf(sheet.id).some((t) => t.delivery === "waiting-lock" || t.delivery === "delivered" || t.delivery === "running");
+    const openNegotiations = this.ctx.negotiationsOf(sheet.id).some((n) => n.status === "open" || n.status === "escalated");
+    return anyoneWorking || openTasks || openNegotiations;
+  }
+  /** 现在能不能点“试一次”。不能的时候界面要暗掉，而且暗的理由要和内核拒绝的理由是同一个。 */
+  canRunOf(sheet) {
+    if (sheet.id === MOTHER_ID || sheet.assembling || sheet.paused) return false;
+    if (sheet.run === void 0) return true;
+    return !this.runInProgress(sheet);
+  }
+  /**
+   * 这一轮刚下、队长还没为它干完过一轮。按事实算不按时间：队长干完一轮（宿主报不忙）之后就不算了。
+   * 重启后“干完过没有”的记录是空的，这里回 true——如实的：重启后它确实还没为这一轮动过；跑得久的由保底时限收口。
+   * 没有队长、或图纸停着的时候不算（那两种情况各有各的状态）。
+   */
+  runJustStarted(sheet) {
+    if (sheet.run === void 0 || sheet.paused) return false;
+    const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === "captain" && n.departedAt === void 0);
+    if (captain === void 0) return false;
+    if (Date.parse(this.clock.now()) - Date.parse(sheet.run.startedAt) >= RUN_START_GRACE_MS) return false;
+    return this.turnEndedIn.get(captain.id) !== sheet.run.id;
   }
   nextAccent(sheetId) {
     const used = new Set(this.ctx.nodesOf(sheetId).map((n) => n.accent));
