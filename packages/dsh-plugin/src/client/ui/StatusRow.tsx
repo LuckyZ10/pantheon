@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { PantheonClient, SheetStatus, SheetSummary } from 'pantheon-contract'
 import { getBridgeSheet, onBridgeSheet, onListRetry, retryListEverywhere } from './flowStore.ts'
-import { READ_FAILED, READ_LOADING, RETRY, readFailure } from './loadError.ts'
+import { READ_FAILED, READ_LOADING, RETRY, SHEET_READ_FAILED, readFailure } from './loadError.ts'
 
 export type StatusProps = { client: PantheonClient }
 
@@ -30,7 +30,12 @@ export function StatusRow({ client }: StatusProps) {
     const pull = () => {
       const id = getBridgeSheet()
       if (!id) { setLine(''); return }
-      client.getSheet(id).then((v) => { if (alive) { setLine(v.statusLine); setStatus(v.sheet.status) } }, () => {})
+      // 没读到也要说：以前这里静默，底栏就退回去说“图册里共 N 张”，像是什么都没发生
+      client.getSheet(id).then((v) => { if (alive) { setLine(v.statusLine); setStatus(v.sheet.status) } }, (error: unknown) => {
+        if (!alive) return
+        setLine(`${SHEET_READ_FAILED}${readFailure(error).youCan ? ` · ${readFailure(error).youCan}` : ''}`)
+        setStatus('idle')
+      })
     }
     pull()
     return onBridgeSheet(pull)

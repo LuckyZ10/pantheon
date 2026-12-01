@@ -22,7 +22,7 @@ import type {
   SheetSummary,
   SheetView,
 } from 'pantheon-contract'
-import { readFailure } from './loadError.ts'
+import { commandFailed, readFailure, SHEET_OPEN_FAILED } from './loadError.ts'
 import { onListRetry, retryListEverywhere } from './flowStore.ts'
 
 export type Toast = { id: string; text: string; changeId?: string; undoable: boolean; at: number }
@@ -131,7 +131,12 @@ export function useSheetStore(client: PantheonClient): SheetStore {
     currentId.current = id
     setTalking(null)
     client.getSheet(id).then(setCurrent, () => addToast('这张图纸打不开了，回到总目录再点一次', undefined, false))
-    client.command(id, { type: 'sheet.open', payload: { id } }).catch(() => {})
+    // “打开”这个命令失败以前被咽掉：图纸画出来了，后台却不知道有人看着它，也没人说一声。
+    // 回执 ok 时不弹（后台会推提示，见 send）；不 ok 或根本没送到才说。
+    client.command(id, { type: 'sheet.open', payload: { id } }).then(
+      (r) => { if (!r.ok) addToast(commandFailed(SHEET_OPEN_FAILED, r.error.message, r.error.whatYouCanDo ?? ''), undefined, false) },
+      (error: unknown) => addToast(commandFailed(SHEET_OPEN_FAILED, readFailure(error).message, readFailure(error).youCan), undefined, false),
+    )
   }, [client, addToast])
 
   const openToc = useCallback(() => {

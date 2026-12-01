@@ -8,6 +8,12 @@
  */
 export const READ_FAILED = '没读到图册'
 export const READ_LOADING = '正在读图册…'
+/** 打开了一张图纸，但它的那句话没读到（和“图册没读到”是两回事：这里知道有哪些图纸，只是这张此刻的话拿不到） */
+export const SHEET_READ_FAILED = '这张图纸的状态暂时读不出来'
+/** 打开图纸这个动作后台没接住；图纸画得出来，但后台不知道有人正看着它 */
+export const SHEET_OPEN_FAILED = '没能告诉后台你打开了这张图纸'
+/** 写批注小窗里常用的话没读到；不影响自己写 */
+export const PHRASES_FAILED = '常用的话暂时读不出来，可以直接写'
 export const RETRY = '再试一次'
 
 /** 后台给的人话（有就带上“你能做什么”），没有就返回空串。 */
@@ -19,4 +25,10 @@ export const readFailure = (error: unknown): { message: string; youCan: string }
     if (message) return { message, youCan }
   }
   return { message: READ_FAILED, youCan: '过一会儿再试' }
+}
+
+/** 一条命令没成时提示条上的那句话：先说哪件事没成，再带上后台给的人话。后台的话和我们的兜底撞词时只留一句。 */
+export const commandFailed = (what: string, message: string, youCan: string): string => {
+  const detail = [message, youCan].filter((s) => s && s !== what && !what.includes(s)).join(' · ')
+  return detail ? `${what} · ${detail}` : what
 }

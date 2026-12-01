@@ -6,11 +6,14 @@
  *   总目录 → 翻到图纸 → 看七位神 / 三个继承圈 / 队长的框 / 六根连线 → 点卡片 → 跟它说话 →
  *   写批注（待改 → 在改 → 已改）→ 断开一根线（留缺口、攒活）→ 接回 → 等推送让状态变 →
  *   回总目录 → 扫一遍页面有没有禁用词。
- * 最后三遍是“正式界面包 + 读不到后台”：没读到就说没读到，不报正常、不编数字，再试一次能恢复。
+ * 最后几遍是“正式界面包 + 读不到后台”：没读到就说没读到，不报正常、不编数字，再试一次能恢复；
+ * 还有一遍后台一直不应答：还在读就只说“正在读”，同样不出现数字。
  * 每一步截一张图到 --out，**必须亲眼看**：测试全过不等于做对（浅色深色各看）。
  *
  * 用法：node scripts/verify.mjs [--theme light|dark|both] [--out <目录>] [--keep]
- *   --theme 只管演示数据那两遍；读不到后台那三遍总会跑。
+ *   --theme 只管演示数据那两遍；读不到后台那几遍总会跑。
+ *   验主题要 Athena 的样式册《设计语言-样式册.html》（不在本仓库）：默认找仓库旁边的 team/docs/design/，
+ *   别处就用 PANTHEON_STYLEBOOK=<路径> 指过去；找不到预览台会说清楚并退出。
  *   CHROME 环境变量或 --chrome：Chromium / Edge 的可执行文件路径（不给就自己找常见的几处）
  *   --keep：跑完不关预览台（留着人眼看）
  */
@@ -65,18 +68,21 @@ fs.mkdirSync(OUT, { recursive: true })
 // ---------- 起预览台 ----------
 const preview = spawn(process.execPath, [path.join(here, 'preview.mjs')], { env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'pipe'] })
 let previewUp = false
-preview.stdout.on('data', (d) => { if (String(d).includes('preview:')) previewUp = true })
+// 预览台的话留一份：它退出时说的原因（比如找不到样式册）要原样带给跑验证的人，不能吞掉
+let previewSaid = ''
+preview.stdout.on('data', (d) => { const s = String(d); previewSaid += s; if (s.includes('preview:')) previewUp = true })
+preview.stderr.on('data', (d) => { previewSaid += String(d) })
 /** @param {number} ms */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 for (let i = 0; i < 50 && !previewUp; i++) await sleep(100)
-if (!previewUp) { console.error('预览台没起来'); preview.kill(); process.exit(2) }
+if (!previewUp) { console.error('预览台没起来' + (previewSaid ? '。预览台说：\n' + previewSaid.trim() : '')); preview.kill(); process.exit(2) }
 const stopPreview = () => { if (!KEEP) { try { preview.kill() } catch (_) { /* 已退出 */ } } }
 
 // ---------- 一个主题跑一遍 ----------
 /**
  * @param {Theme} theme
  * @param {string} chrome
- * @param {'' | 'reject' | '503'} down 正式界面包 + 读不到后台：只跑“没读到图册”那一段
+ * @param {'' | 'reject' | '503' | 'hang'} down 正式界面包 + 读不到后台：只跑“没读到 / 还在读”那一段
  */
 async function runTheme(theme, chrome, down = '') {
   const tag = down ? `${theme}-${down}` : theme
@@ -176,6 +182,18 @@ async function runTheme(theme, chrome, down = '') {
       // 正式界面包 + 后台读不到。钉住：没读到就说没读到，不报正常、不编数字（W147 指出的疑点）。
       /** @param {string} sel */
       const text = async (sel) => ev(`return (document.querySelector(${JSON.stringify(sel)})||{}).textContent||''`)
+      if (down === 'hang') {
+        // 后台一直不应答：总目录和底栏都只说“正在读”，一个数字都不许有（Theseus 复验：拿掉 loading 态这条必须挂）
+        await sleep(1500) // 给它足够的时间“露出”错误的样子；一直挂着才是对的
+        const tocH = await text('.pt-toc')
+        check('还在读：总目录说“正在读图册…”', /正在读图册/.test(tocH), tocH)
+        check('还在读：总目录没有数字、不说“一切正常”、不画母体和卡片', !/一切正常|共 \d|\d+ 张|件事|继承|位队员/.test(tocH) && await ev(`return !document.querySelector('.pt-toc .pt-mother') && !document.querySelector('.pt-cardrow')`), tocH)
+        const stH = await text('.pt-status')
+        check('还在读：底栏说“正在读图册…”，不说“一切正常”、没有数字', /正在读图册/.test(stH) && !/一切正常|\d/.test(stH), stH)
+        check('还在读：没失败就没有“再试一次”', await ev(`return !document.querySelector('.pt-status-retry')`))
+        await shot('43-backend-hang')
+        throw new Done()
+      }
       check('没读到：总目录说“没读到图册”', await wait(`return /没读到图册/.test(document.querySelector('.pt-toc')?.textContent||'')`, 6000), await text('.pt-toc'))
       const toc = await text('.pt-toc')
       check('没读到：总目录不写“一切正常”、不写“共 0 张”、不写默认圈数', !/一切正常|共 0 张|继承/.test(toc), toc)
@@ -367,7 +385,7 @@ class Done extends Error {}
 
 let all = true
 for (const t of THEMES) all = (await runTheme(t, CHROME)) && all
-// 正式界面包读不到后台：连不上、读取报错各一遍，深色也看一遍
-for (const [t, d] of /** @type {[Theme, 'reject' | '503'][]} */ ([['light', 'reject'], ['light', '503'], ['dark', 'reject']])) all = (await runTheme(t, CHROME, d)) && all
+// 正式界面包读不到后台：连不上、读取报错各一遍，深色也看一遍；再加一遍后台一直不应答
+for (const [t, d] of /** @type {[Theme, 'reject' | '503' | 'hang'][]} */ ([['light', 'reject'], ['light', '503'], ['dark', 'reject'], ['light', 'hang']])) all = (await runTheme(t, CHROME, d)) && all
 stopPreview()
 process.exit(all ? 0 : 1)

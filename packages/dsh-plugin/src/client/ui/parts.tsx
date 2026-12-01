@@ -7,6 +7,7 @@ import { Handle, Position, type NodeProps } from '@xyflow/react'
 import type { AnnotationView, DomainView, NodeView } from 'pantheon-contract'
 import type { SheetStore } from './store.ts'
 import { badgeClass } from './store.ts'
+import { PHRASES_FAILED } from './loadError.ts'
 import { accentVar, type CardNode } from './project.ts'
 
 const glyph = (name: string): string => name.trim().charAt(0) || '新'
@@ -135,12 +136,15 @@ export function AnnotatePop({ store, node, onSubmit, onClose }: {
 }) {
   const [text, setText] = useState('')
   const [phrases, setPhrases] = useState<string[]>([])
-  useEffect(() => { store.client.getPhraseBook('annotate').then(setPhrases, () => {}) }, [store.client])
+  const [phrasesFailed, setPhrasesFailed] = useState(false)
+  // 常用的话没读到就说一句（以前静默，小窗里少一排按钮却没人知道为什么）；自己写不受影响
+  useEffect(() => { store.client.getPhraseBook('annotate').then((p) => { setPhrases(p); setPhrasesFailed(false) }, () => setPhrasesFailed(true)) }, [store.client])
   return (
     <div className="pt-pop" style={{ position: 'absolute', left: node.layout.x + 106 - 150, top: node.layout.y - 10, transform: 'translateY(-100%)', zIndex: 50 }} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
       <h4>写批注</h4>
       <div className="sub">贴在「{node.name}」上，它马上会看到</div>
       <textarea autoFocus placeholder="比如：第 3 页字太多，留白多一点。" value={text} onChange={(e) => setText(e.target.value)} />
+      {phrasesFailed && <div className="sub">{PHRASES_FAILED}</div>}
       <div className="pt-chips">{phrases.map((p) => <button type="button" className="pt-chip" key={p} onClick={() => setText(p)}>{p}</button>)}</div>
       <div className="row"><span className="mut">贴上去，它会看到</span><button type="button" className="pt-btn" disabled={!text.trim()} onClick={() => onSubmit(text.trim())}>贴上去</button></div>
       <button type="button" className="pt-btn ghost" style={{ position: 'absolute', right: 10, top: 10, height: 24, padding: '0 6px' }} onClick={onClose}>✕</button>

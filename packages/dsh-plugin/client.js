@@ -9758,6 +9758,9 @@ var import_react3 = require("react");
 // src/client/ui/loadError.ts
 var READ_FAILED = "\u6CA1\u8BFB\u5230\u56FE\u518C";
 var READ_LOADING = "\u6B63\u5728\u8BFB\u56FE\u518C\u2026";
+var SHEET_READ_FAILED = "\u8FD9\u5F20\u56FE\u7EB8\u7684\u72B6\u6001\u6682\u65F6\u8BFB\u4E0D\u51FA\u6765";
+var SHEET_OPEN_FAILED = "\u6CA1\u80FD\u544A\u8BC9\u540E\u53F0\u4F60\u6253\u5F00\u4E86\u8FD9\u5F20\u56FE\u7EB8";
+var PHRASES_FAILED = "\u5E38\u7528\u7684\u8BDD\u6682\u65F6\u8BFB\u4E0D\u51FA\u6765\uFF0C\u53EF\u4EE5\u76F4\u63A5\u5199";
 var RETRY = "\u518D\u8BD5\u4E00\u6B21";
 var readFailure = (error) => {
   if (typeof error === "object" && error !== null) {
@@ -9767,6 +9770,10 @@ var readFailure = (error) => {
     if (message) return { message, youCan };
   }
   return { message: READ_FAILED, youCan: "\u8FC7\u4E00\u4F1A\u513F\u518D\u8BD5" };
+};
+var commandFailed = (what, message, youCan) => {
+  const detail = [message, youCan].filter((s) => s && s !== what && !what.includes(s)).join(" \xB7 ");
+  return detail ? `${what} \xB7 ${detail}` : what;
 };
 
 // src/client/ui/flowStore.ts
@@ -9875,8 +9882,12 @@ function useSheetStore(client) {
     currentId.current = id2;
     setTalking(null);
     client.getSheet(id2).then(setCurrent, () => addToast("\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86\uFF0C\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21", void 0, false));
-    client.command(id2, { type: "sheet.open", payload: { id: id2 } }).catch(() => {
-    });
+    client.command(id2, { type: "sheet.open", payload: { id: id2 } }).then(
+      (r) => {
+        if (!r.ok) addToast(commandFailed(SHEET_OPEN_FAILED, r.error.message, r.error.whatYouCanDo ?? ""), void 0, false);
+      },
+      (error) => addToast(commandFailed(SHEET_OPEN_FAILED, readFailure(error).message, readFailure(error).youCan), void 0, false)
+    );
   }, [client, addToast]);
   const openToc = (0, import_react3.useCallback)(() => {
     currentId.current = null;
@@ -10069,9 +10080,12 @@ function Note({ a, onReply, onCancel, onUndo, onOpenTalk }) {
 function AnnotatePop({ store: store2, node, onSubmit, onClose }) {
   const [text, setText] = (0, import_react4.useState)("");
   const [phrases, setPhrases] = (0, import_react4.useState)([]);
+  const [phrasesFailed, setPhrasesFailed] = (0, import_react4.useState)(false);
   (0, import_react4.useEffect)(() => {
-    store2.client.getPhraseBook("annotate").then(setPhrases, () => {
-    });
+    store2.client.getPhraseBook("annotate").then((p) => {
+      setPhrases(p);
+      setPhrasesFailed(false);
+    }, () => setPhrasesFailed(true));
   }, [store2.client]);
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "pt-pop", style: { position: "absolute", left: node.layout.x + 106 - 150, top: node.layout.y - 10, transform: "translateY(-100%)", zIndex: 50 }, onPointerDown: (e2) => e2.stopPropagation(), onClick: (e2) => e2.stopPropagation(), children: [
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { children: "\u5199\u6279\u6CE8" }),
@@ -10081,6 +10095,7 @@ function AnnotatePop({ store: store2, node, onSubmit, onClose }) {
       "\u300D\u4E0A\uFF0C\u5B83\u9A6C\u4E0A\u4F1A\u770B\u5230"
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("textarea", { autoFocus: true, placeholder: "\u6BD4\u5982\uFF1A\u7B2C 3 \u9875\u5B57\u592A\u591A\uFF0C\u7559\u767D\u591A\u4E00\u70B9\u3002", value: text, onChange: (e2) => setText(e2.target.value) }),
+    phrasesFailed && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "sub", children: PHRASES_FAILED }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "pt-chips", children: phrases.map((p) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "pt-chip", onClick: () => setText(p), children: p }, p)) }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "row", children: [
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("span", { className: "mut", children: "\u8D34\u4E0A\u53BB\uFF0C\u5B83\u4F1A\u770B\u5230" }),
@@ -10729,7 +10744,10 @@ function StatusRow({ client }) {
           setLine(v.statusLine);
           setStatus(v.sheet.status);
         }
-      }, () => {
+      }, (error) => {
+        if (!alive) return;
+        setLine(`${SHEET_READ_FAILED}${readFailure(error).youCan ? ` \xB7 ${readFailure(error).youCan}` : ""}`);
+        setStatus("idle");
       });
     };
     pull();
