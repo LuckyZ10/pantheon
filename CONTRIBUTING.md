@@ -23,6 +23,7 @@
 - 分支从最新 `main` 开出；合并请求合并后，那条分支就封存，后续改动从 `main` 另开新分支——往已合并的分支再推提交，不会触发检查和审查。
 - 提交说明用前缀：`feat:` 加功能、`fix:` 修问题、`docs:` 改文档、`chore:` 杂务。正文中文或英文都行。
 - 由 Pantheon 团队的成员代劳的提交，提交说明正文末尾加一行：`由万神殿团队的〈名字〉提交 / Committed by 〈name〉 of the Pantheon team`。仓库主人本人的提交不要求。
+- 动了 `packages/core`、`packages/contract`、`packages/dsh-adapter` 里的任何文件，提交前都在 `packages/dsh-plugin` 下运行 `npm run build:host`；重打出来的 `host.js` 有变化，就和改动放进同一个合并请求（它是从这三个包打出来的，不重打就跟源码对不上；自动检查会比一遍，不一致就红）。
 
 ## 双语规矩
 

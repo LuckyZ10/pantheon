@@ -40,3 +40,9 @@ jobs:
         run: npm test --prefix packages/dsh-adapter
       - name: 类型检查 / Typecheck
         run: npm run typecheck --prefix packages/dsh-plugin
+      - name: host.js 与源码同步 / host.js is up to date
+        # 改了 core / contract / adapter 却没重打 host.js，这一步就红。
+        # Rebuild and commit host.js whenever those packages change.
+        run: |
+          npm run build:host --prefix packages/dsh-plugin
+          git diff --exit-code --stat -- packages/dsh-plugin/host.js
