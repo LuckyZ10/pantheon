@@ -8,7 +8,7 @@
  * 样式类挂在我们自己的 <g> 上：BaseEdge 不收 className。
  */
 import { BaseEdge, EdgeLabelRenderer, type EdgeProps, getSmoothStepPath } from '@xyflow/react'
-import type { EdgeView } from '../pantheon/types.ts'
+import type { EdgeView } from 'pantheon-contract'
 import { getFlowStore } from './flowStore.ts'
 
 export function FlowEdge(props: EdgeProps) {

@@ -7,7 +7,7 @@
  * 没打开图纸时说“图册里共 N 张图纸”。
  */
 import { useEffect, useState } from 'react'
-import type { PantheonClient, SheetStatus, SheetSummary } from '../pantheon/types.ts'
+import type { PantheonClient, SheetStatus, SheetSummary } from 'pantheon-contract'
 import { getBridgeSheet, onBridgeSheet } from './flowStore.ts'
 
 export type StatusProps = { client: PantheonClient }

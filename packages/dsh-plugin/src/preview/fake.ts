@@ -1,12 +1,6 @@
 /**
- * 假后台：PantheonClient 的内存实现。
- *
- * 为什么要有它：Atlas 的真后台还没到，界面不能等。这一个文件照 contracts.md 的
- * 接口形状返回假数据，数据照 validate-pantheon.md 步 2 的样子摆七位神。
- * 界面只和 PantheonClient 说话，所以真后台到的那天，只换这一个文件的实现。
- *
- * 它刻意“像真的”：命令会改数据、会推推送；有一个定时器模拟队员状态在变。
- * 所有给人看的字都在这里生成（后台的职责），界面一个字不拼。
+ * 预览和回归测试专用的内存后台。构建预览时替换真实客户端，沿用同一份公开契约。
+ * 命令只改内存中的演示数据；定时推送模拟队员状态变化。
  */
 import type {
   AnnotationView,
@@ -28,7 +22,7 @@ import type {
   SheetStatus,
   SheetSummary,
   SheetView,
-} from './types.ts'
+} from 'pantheon-contract'
 
 const now = () => new Date().toISOString()
 let seq = 0
@@ -105,6 +99,7 @@ function buildPantheon(): SheetState {
     accent: g.accent,
     badge: badgeFor(g.id),
     domains: [],
+    tasks: [],
     layout: { x: g.x, y: g.y },
     departed: false,
     can: { talk: true, annotate: true, depart: true, requirements: true },
@@ -117,6 +112,7 @@ function buildPantheon(): SheetState {
     accent: 0,
     badge: { state: 'idle', label: '空闲', note: '等着接活' },
     domains: [],
+    tasks: [],
     // 队长站在自己框的正上方：线从它往下扇形展开到每位神，不穿过别人的卡片
     layout: { x: 400, y: 40 },
     departed: false,
@@ -250,6 +246,7 @@ function project(s: SheetState, total: number, index: number): SheetView {
       : { available: false, label: '没有可以撤销的了' },
     canRun: !s.assembling,
     deliveries: [],
+    locks: [],
   }
 }
 
@@ -276,11 +273,12 @@ function summaryOf(s: SheetState): SheetSummary {
     inherited: s.domains.filter((d) => d.origin === 'inherited').length,
     openedAt: s.openedAt,
     isMother: s.isMother,
+    captain: { unreadReports: 0, openDelegations: 0, silenceSeconds: 0, level: 'ok' },
   }
 }
 
 // ---------- 假后台 ----------
-export function createFakePantheonClient(): PantheonClient {
+export function createPantheonClient(): PantheonClient {
   const sheets = new Map<string, SheetState>()
   sheets.set('pantheon', buildPantheon())
   const order = ['pantheon']
@@ -337,11 +335,12 @@ export function createFakePantheonClient(): PantheonClient {
    */
   function pushConversation(s: SheetState, t: ConversationTarget) {
     const n = speakerOf(s, t)
+    if (!n) return
     const c = convOf(s, t)
     const snapshot = c.messages.slice(-PAGE)
-    const base = { sheetId: s.id, messages: snapshot, requirements: c.requirements, status: n?.badge.state, statusNote: n?.badge.note }
-    emit({ kind: 'conversation', target: { kind: 'node', id: n!.id }, ...base } as Push)
-    if (n?.kind === 'captain') emit({ kind: 'conversation', target: { kind: 'captain' }, ...base } as Push)
+    const base = { sheetId: s.id, conversationId: `${s.id}:${n.id}`, messages: snapshot, requirements: c.requirements, status: n.badge.state, statusNote: n.badge.note }
+    emit({ kind: 'conversation', target: { kind: 'node', id: n.id }, ...base })
+    if (n.kind === 'captain') emit({ kind: 'conversation', target: { kind: 'captain' }, ...base })
   }
 
   // 定时发事件：让图“活”起来。每 4 秒挑一位空闲的神去干活，过一会儿干完。
@@ -394,6 +393,7 @@ export function createFakePantheonClient(): PantheonClient {
       if (end < 0) throw new Error('unknown cursor')
       const start = Math.max(0, end - PAGE)
       return {
+        conversationId: `${s.id}:${speakerOf(s, target)?.id ?? 'none'}`,
         title: n?.name ?? '圈',
         subtitle: n ? (n.kind === 'captain' ? '这个项目的总管，帮你张罗全队' : n.duty) : '',
         status: n ? { state: n.badge.state, note: n.badge.note } : undefined,
@@ -423,6 +423,7 @@ export function createFakePantheonClient(): PantheonClient {
         lessons: [],
         newLessonCount: 0,
         skills: [],
+        captains: [],
       }
       return mother
     },

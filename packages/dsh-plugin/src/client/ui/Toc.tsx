@@ -2,7 +2,7 @@
  * 总目录：每支队伍一张卡片。点一张 → 翻到那张图纸（场景 j / k，第一版简做）。
  * “耳朵”预览、搜索、筛选第二步再做；这里只做“有几张显示几张、能翻、看得出在干什么”。
  */
-import type { SheetSummary } from '../pantheon/types.ts'
+import type { SheetSummary } from 'pantheon-contract'
 import type { SheetStore } from './store.ts'
 
 export function Toc({ store }: { store: SheetStore }) {

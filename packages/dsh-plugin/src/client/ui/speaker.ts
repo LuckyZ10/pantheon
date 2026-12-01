@@ -7,7 +7,7 @@
  * 推送规范目标是实际接话人的 { kind: 'node', id }，兼容期也可能来旧的 captain / domain。
  * 界面用当前图纸里的真实编号判断“是不是同一个人”，不把名字当编号、不写死 hermes。
  */
-import type { ConversationTarget, SheetView } from '../pantheon/types.ts'
+import type { ConversationTarget, SheetView } from 'pantheon-contract'
 
 /** 这个目标在这张图纸里对应哪位队员；认不出返回 null */
 export function resolveSpeaker(view: SheetView, t: ConversationTarget): string | null {

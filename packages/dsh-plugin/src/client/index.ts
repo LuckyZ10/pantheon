@@ -4,12 +4,11 @@
  * 这是整个界面里**唯一**碰 DSH 槽位的地方（ADR-011：界面只和 PantheonClient 说话）。
  * 两个规矩：
  *   1. 这里不 import 任何 @deepseek-ai/* 的运行时值，只用 ctx 上宿主给的服务。
- *   2. 真后台到的那天，只换 createClient() 里返回的那个对象，下面一行不改。
+ *   2. 宿主通道由 PantheonClient 管理，槽位只接收这个对象。
  */
 // React Flow 自带的样式：esbuild 以 text 读入，和我们的样式一起挂（见 ui/styles.ts）
 import flowCss from '@xyflow/react/dist/style.css'
-import { createFakePantheonClient } from './pantheon/fake.ts'
-import type { PantheonClient } from './pantheon/types.ts'
+import { createPantheonClient } from 'pantheon-contract/client'
 import { SheetPage } from './ui/SheetPage.tsx'
 import { StatusRow } from './ui/StatusRow.tsx'
 import { PanelIcon } from './ui/PanelIcon.tsx'
@@ -36,8 +35,7 @@ export function apply(ctx: Ctx): void {
   // 样式挂在 ctx.effect 上：卸载时一起摘掉（ui-plugin.md：资源放在 apply 里并返回清理函数）
   ctx.effect(() => mountStyles(flowCss), 'pantheon: styles')
 
-  // 真后台到的那天，只换这一行
-  const client: PantheonClient = createFakePantheonClient()
+  const client = createPantheonClient()
 
   const t = ctx.locale.bind('pantheon')
 

@@ -1,11 +1,5 @@
 /**
- * 预览台：在普通浏览器里加载真实的 client.js，模拟宿主给的几样东西：
- *   window.__ModuleLoader__.load / ctx.slots.inject + register / ctx.effect / ctx.layout / ctx.locale
- * 和宿主主题变量（照 Athena 的样式册抄 --dsw-* 浅深两套）。
- *
- * 为什么要有它：DSH 的界面包只能在宿主里加载，而开发中不能动用户装好的插件。
- * 这个台子让“壳”在真浏览器里跑起来，能截图、能点、能验证；用的就是构建出来的那份 client.js，
- * 不是另一份代码。宿主真正加载时走的也是同一个 factory。
+ * 在普通浏览器里验证图纸界面。沿用插件入口和构建方式，使用内存后台和模拟宿主。
  *
  * 用法：node scripts/preview.mjs  →  http://127.0.0.1:5178/  （?theme=dark 看深色）
  */
@@ -14,6 +8,7 @@ import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { buildClient } from './build-client.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pkgDir = join(here, '..')
@@ -33,6 +28,7 @@ function hostVars() {
   return { light: grab('.h'), dark: grab('.h.dark'), found: true }
 }
 const vars = hostVars()
+const clientJs = await buildClient({ preview: true })
 
 // 宿主模块表里的 react/jsx-runtime：预览台没有 UMD 版，用 esbuild 现场打一份 IIFE 挂到全局（只给预览用）
 const jsxRuntime = await build({
@@ -66,7 +62,7 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
   <main id="main"></main>
   <footer id="bottom"></footer>
 </div>
-<div id="banner"><span>预览台 · 加载的是构建出来的 client.js</span></div>
+<div id="banner"><span>预览台 · 演示数据</span></div>
 <script src="/vendor/react.js"></script>
 <script src="/vendor/react-dom.js"></script>
 <script src="/vendor/react-jsx-runtime.js"></script>
@@ -118,7 +114,11 @@ const server = createServer((req, res) => {
   }
   if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return }
   let file = null, body = null
-  if (url.pathname === '/vendor/client.js') file = join(pkgDir, 'client.js')
+  if (url.pathname === '/vendor/client.js') {
+    res.writeHead(200, { 'content-type': MIME['.js'], 'cache-control': 'no-store' })
+    res.end(clientJs)
+    return
+  }
   else if (url.pathname === '/vendor/react.js') file = join(pkgDir, 'node_modules', 'react', 'umd', 'react.production.min.js')
   else if (url.pathname === '/vendor/react-dom.js') file = join(pkgDir, 'node_modules', 'react-dom', 'umd', 'react-dom.production.min.js')
   else if (url.pathname === '/vendor/react-jsx-runtime.js') { body = jsxRuntime; jsxServed = true }

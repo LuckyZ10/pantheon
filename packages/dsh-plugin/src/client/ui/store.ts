@@ -21,7 +21,7 @@ import type {
   SheetId,
   SheetSummary,
   SheetView,
-} from '../pantheon/types.ts'
+} from 'pantheon-contract'
 
 export type Toast = { id: string; text: string; changeId?: string; undoable: boolean; at: number }
 

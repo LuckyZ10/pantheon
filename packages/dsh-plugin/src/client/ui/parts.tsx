@@ -4,7 +4,7 @@
  */
 import { memo, useEffect, useState } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import type { AnnotationView, DomainView, NodeView } from '../pantheon/types.ts'
+import type { AnnotationView, DomainView, NodeView } from 'pantheon-contract'
 import type { SheetStore } from './store.ts'
 import { badgeClass } from './store.ts'
 import { accentVar, type CardNode } from './project.ts'
