@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Kernel, createMemoryStore, say, type AgentPort, type ConversationMessage, type NodeRef, type TeamSpec } from '../src/index.ts'
 import type { Push, SheetSummary, SheetView } from '../../contract/src/index.ts'
-import type { Marker } from '../src/ports.ts'
+import type { ClockPort, Marker } from '../src/ports.ts'
 import type { SheetRecord, TaskRecord } from '../src/model.ts'
 
 /** 假的队员口子：记住送来的每句话，想让它回话就回话。 */
@@ -1395,5 +1395,121 @@ test('试一次：“刚下”有保底——宿主一直不报队长动过，�
   assert.equal(past.canRun, true, '保底：按钮亮回来')
   const again = await restarted.command({ commandId: 'g2', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '再来一轮' } })
   assert.equal(again.ok, true)
+  assert.equal(again.ok, true)
   assert.equal(agents.sent.filter((s) => s.node.nodeId === captainId).length, 2)
+})
+
+test('试一次：两条同时到，只成立一条——第二条在队里看到的是第一条办完之后的样子（不给队长发第二句）', async () => {
+  const { kernel, agents, captain, store } = await startedTeam()
+  // 几乎同时按下两次（都不等第一条回执）。修之前：两条都在入队前读图，拿到同一份没有 run 的旧图，第二条照样放行。
+  const [a, b] = await Promise.all([
+    kernel.command({ commandId: 'q1', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '第一条' } }),
+    kernel.command({ commandId: 'q2', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '第二条' } }),
+  ])
+  const oks = [a, b].filter((r) => r.ok)
+  assert.equal(oks.length, 1, `只有一条成立：${JSON.stringify([a, b])}`)
+  const refused = [a, b].find((r) => !r.ok)
+  assert.ok(refused !== undefined, '被拒绝的那一条也有回执')
+  if (!refused.ok) {
+    assert.equal(refused.error.code, 'conflict')
+    assert.match(refused.error.message, /上一轮还没做完/)
+  }
+  // 队长只收到一句话；图纸上只记一轮，是被拒绝之外的另一条、落盘的是同一轮。
+  const prompts = agents.sent.filter((s) => s.node.nodeId === captain.id && s.text.includes('开始一轮'))
+  assert.equal(prompts.length, 1, '不给队长发第二句')
+  const landed = store.sheets.get('demo')!.run!
+  assert.equal(prompts[0]!.text.includes(landed.input), true, '落盘的那一轮就是队长收到的那一句')
+  assert.equal([...store.changes.entries()].map(([, c]) => c).filter((c) => c.kind === 'run.started' && c.sheetId === 'demo').length, 1, '只记一笔')
+})
+
+test('试一次：保底到点主动推一次界面——不靠别的事件来推；重启后接着走；内核关掉闹钟清掉', async () => {
+  // 时钟和闹钟都由测试拨：闹钟多久响照内核的时钟算，不用等真的过去十分钟。
+  const agents = fakeAgents()
+  const store = createMemoryStore()
+  let now = Date.parse('2026-12-01T10:00:00.000Z')
+  let serial = 0
+  const alarms = new Map<number, { due: number; ring: () => void }>()
+  const clock: ClockPort = {
+    now: () => new Date(now).toISOString(),
+    after(ms, ring) {
+      const id = ++serial
+      alarms.set(id, { due: now + ms, ring })
+      return () => { alarms.delete(id) }
+    },
+  }
+  // 时间往前拨 ms 毫秒；到点的闹钟一路响完。
+  const advance = (ms: number): void => {
+    now += ms
+    for (;;) {
+      const due = [...alarms].find(([, alarm]) => alarm.due <= now)
+      if (due === undefined) return
+      alarms.delete(due[0])
+      due[1].ring()
+    }
+  }
+  type Changed = Extract<Push, { kind: 'sheet.changed' }>
+  const views = (c: Collector): Changed[] => c.pushes.filter((p): p is Changed => p.kind === 'sheet.changed' && p.sheetId === 'demo')
+  const start = (k: Kernel, n: string, input: string) => k.command({ commandId: n, sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input } })
+
+  const kernel = new Kernel({ store, agents, clock })
+  await kernel.start()
+  await kernel.importTeam(SPEC)
+  const team = kernel.teamOf('demo')!
+  await kernel.attachSession(team.captain!.id, 's-captain')
+  for (const member of team.members) await kernel.attachSession(member.id, `s-${member.id}`)
+  await kernel.sealCaptain('demo')
+  const captainId = team.captain!.id
+  const got = collector()
+  kernel.subscribe(got.on)
+
+  assert.equal((await start(kernel, 'x1', '第一轮')).ok, true)
+  // 话送到之后的那次推送：队长还在“读你的要求”，闹钟上着一个。
+  const first = views(got).at(-1)!
+  assert.equal(first.view.nodes.find((n) => n.id === captainId)!.badge.state, 'working')
+  assert.equal(first.view.canRun, false)
+  assert.equal(alarms.size, 1)
+
+  // 宿主一声不报。离时限还差一毫秒：没到点，不推。
+  got.pushes.length = 0
+  advance(10 * 60 * 1000 - 1)
+  assert.equal(views(got).length, 0, '没到点不推')
+  // 到点：没有人来读、没有别的事件，内核自己推一次——不再替它说“在读”，按钮亮回来。
+  // 修之前：内核没有闹钟，保底只在有人来读的时候才算数，界面一直停在“正在工作、按钮暗着”。
+  advance(1)
+  const pushed = views(got)
+  assert.equal(pushed.length, 1, `到点推了 ${pushed.length} 次图纸`)
+  assert.notEqual(pushed[0]!.view.nodes.find((n) => n.id === captainId)!.badge.state, 'working', '不再替它说在读')
+  assert.equal(pushed[0]!.view.canRun, true, '按钮亮回来')
+  assert.deepEqual(pushed[0]!.changes, [], '这不是一笔改动')
+  assert.equal(alarms.size, 0, '响过的闹钟不再上')
+  // 之后再拨多久也不重复推。
+  got.pushes.length = 0
+  advance(60 * 1000)
+  assert.equal(views(got).length, 0, '同一个到点只推一次')
+
+  // 再开一轮，走到一半重启：闹钟接着走，到点照样推（那时还没有别的事件来推）。
+  assert.equal((await start(kernel, 'x2', '第二轮')).ok, true)
+  advance(5 * 60 * 1000)
+  assert.equal(alarms.size, 1)
+  kernel.dispose()
+  assert.equal(alarms.size, 0, '关掉内核，闹钟清掉')
+  const restarted = new Kernel({ store, agents, clock })
+  await restarted.start()
+  assert.equal(alarms.size, 1, '重启时给图纸上记着的那一轮重新上闹钟')
+  const late = collector()
+  restarted.subscribe(late.on)
+  advance(5 * 60 * 1000)
+  const restored = views(late)
+  assert.equal(restored.length, 1, `重启后到点推了 ${restored.length} 次图纸`)
+  assert.notEqual(restored[0]!.view.nodes.find((n) => n.id === captainId)!.badge.state, 'working')
+  assert.equal(restored[0]!.view.canRun, true, '重启后按钮也亮回来')
+
+  // 还没到点就关掉：闹钟清掉，之后不再推。
+  assert.equal((await start(restarted, 'x3', '第三轮')).ok, true)
+  assert.equal(alarms.size, 1)
+  restarted.dispose()
+  assert.equal(alarms.size, 0)
+  late.pushes.length = 0
+  advance(20 * 60 * 1000)
+  assert.equal(views(late).length, 0, '关掉之后不再推')
 })

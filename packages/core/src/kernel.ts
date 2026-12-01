@@ -175,7 +175,14 @@ export interface KernelOptions {
   log?: LoggerPort
 }
 
-const systemClock: ClockPort = { now: () => new Date().toISOString() }
+/** 宿主的真实闹钟。不拖住进程退出：它只在进程本来就在的时候才有意义（测试跑完该退就退）。 */
+const afterReal: NonNullable<ClockPort['after']> = (ms, ring) => {
+  const timer = setTimeout(ring, ms)
+  const handle: unknown = timer
+  if (typeof handle === 'object' && handle !== null && 'unref' in handle && typeof handle.unref === 'function') handle.unref()
+  return () => clearTimeout(timer)
+}
+const systemClock: ClockPort = { now: () => new Date().toISOString(), after: afterReal }
 const quietLog: LoggerPort = { info: () => {}, warn: () => {}, error: () => {} }
 
 /** 一张表里的全部记录。 */
@@ -269,6 +276,9 @@ export class Kernel implements PantheonBackend {
     await this.redeliverUnconfirmed()
     // 同一把锁两件活都说自己占着：数据坏了。出声、不自动修——挑一个放掉是猜，谁该让得人来看。
     this.auditLocks()
+    // 重启前记在图纸上的那一轮，“刚下”的保底要接着走：重启后订阅者还没接上、也没有事件来推，
+    // 闹钟得上在这里，不然界面上那一轮永远不会被摘掉。
+    for (const sheet of this.ctx.allSheets()) if (sheet.run !== undefined) this.armGraceExpiry(sheet.id)
   }
 
   /** 重启时查一遍锁有没有撞车：同一把锁被两件活持有是数据出错。只报，不改（改就是猜）。 */
@@ -331,6 +341,8 @@ export class Kernel implements PantheonBackend {
   dispose(): void {
     for (const off of this.offs) off()
     this.offs = []
+    for (const cancel of this.graceTimers.values()) cancel()
+    this.graceTimers.clear()
     this.listeners.clear()
   }
 
@@ -753,11 +765,16 @@ export class Kernel implements PantheonBackend {
   }
 
   async command(envelope: CommandEnvelope): Promise<CommandReceipt> {
-    const sheet = this.store.sheets.get(envelope.sheetId)
-    if (sheet === undefined) return this.fail(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
-    if (sheet.id === MOTHER_ID) return this.fail(new KernelError('locked', '母体只能看，不能直接改', '想改，跟万神殿说'))
-    return this.enqueue(sheet.id, async () => {
+    // 图纸在入队前只看“在不在、是不是母体”；真正办的时候在队里重读——
+    // 两条命令先后排进队，若都拿入队前那一份，第二条看到的是第一条办完之前的旧图（比如都还没记 run），
+    // “上一轮还在跑”这类检查就会放行。次序是在队里才定下来的，读也得在队里读。
+    const head = this.store.sheets.get(envelope.sheetId)
+    if (head === undefined) return this.fail(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
+    if (head.id === MOTHER_ID) return this.fail(new KernelError('locked', '母体只能看，不能直接改', '想改，跟万神殿说'))
+    return this.enqueue(head.id, async () => {
       try {
+        const sheet = this.store.sheets.get(envelope.sheetId)
+        if (sheet === undefined) return this.fail(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
         const plan = await this.planOf(envelope, sheet)
         if (plan === undefined) throw notDone()
         return await this.commit(sheet, envelope, plan)
@@ -858,6 +875,40 @@ export class Kernel implements PantheonBackend {
     this.emit({ kind: 'sheet.changed', sheetId, view, changes: changes ?? (change === undefined ? [] : [change]) })
     this.emit({ kind: 'sheet.list', sheets: this.ctx.allSheets().map((s) => projectSummary(this.ctx, s)) })
     this.emit({ kind: 'sheet.status', sheetId, status: view.sheet.status, statusLine: view.statusLine })
+    // “刚下”的窗口到期了得有人推一下界面：宿主不报队长动过的话，不会有别的事件来推，
+    // 界面会一直停在“正在工作、按钮暗着”——保底等于没有（Codex 在 #25 指出的）。
+    this.armGraceExpiry(sheetId)
+  }
+
+  /**
+   * 给“刚下”的保底上一个闹钟：到点（开跑后 RUN_START_GRACE_MS）主动推一次图纸视图，界面上的
+   * “在读你的要求”摘掉、按钮亮回来。宿主不报队长动过的话，不会有别的事件来推——没有这个闹钟，
+   * 保底只在有人来读的时候才算数，界面会一直停在“正在工作、按钮暗着”。
+   *
+   * 到点是一个绝对时刻（开跑时刻 + 时限）。每次推送都照此刻的时钟重排一遍：推送不会把它往后推，
+   * 时钟跳了（睡一觉醒来）下一次推送就拨回正的。一张图纸同时只有一个闹钟；内核关掉时全清。
+   * 重启后的第一个闹钟在 start() 里上（那时还没有订阅者，也没有事件来推）。
+   */
+  private readonly graceTimers = new Map<string, () => void>()
+
+  private armGraceExpiry(sheetId: string): void {
+    const run = this.store.sheets.get(sheetId)?.run
+    const old = this.graceTimers.get(sheetId)
+    if (old !== undefined) old()
+    this.graceTimers.delete(sheetId)
+    if (run === undefined) return
+    const pending = Date.parse(run.startedAt) + RUN_START_GRACE_MS - Date.parse(this.clock.now())
+    // 没到时限才上闹钟；时刻读不出来（NaN）也当作不用上。
+    // 最少隔一秒：闹钟比时钟先响（时钟冻住、往回跳）时，重排不至于变成空转。
+    if (!(pending > 0)) return
+    const schedule = this.clock.after ?? afterReal
+    this.graceTimers.set(sheetId, schedule(Math.max(pending, 1000), () => {
+      this.graceTimers.delete(sheetId)
+      // 响的时候图纸上已经是别的一轮（或者没有了）：这个闹钟作废，那一轮自己的闹钟另算。
+      if (this.store.sheets.get(sheetId)?.run?.id !== run.id) return
+      this.log.info(`kernel: the grace window of the run on "${sheetId}" closed; refreshing the view`)
+      this.pushChange(sheetId, undefined, [])
+    }))
   }
 
   private mergeKeyOf(change: ChangeRecord): string | undefined {
