@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 22
+          node-version: 24
       - run: node scripts/check-repo.mjs
       - name: 占位符提醒不阻断 / placeholder warnings do not block
         if: success()
@@ -26,14 +26,15 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
-          node-version: 22
+          node-version: 24
       - name: 安装依赖 / Install dependencies
         run: |
           npm install --prefix packages/core --no-audit --no-fund
           npm install --prefix packages/contract --no-audit --no-fund
+          npm install --prefix packages/dsh-plugin --no-audit --no-fund
       - name: 内核测试 / Kernel tests
         run: npm test --prefix packages/core
       - name: 契约测试 / Contract tests
         run: npm test --prefix packages/contract
       - name: 类型检查 / Typecheck
-        run: npx --prefix packages/dsh-plugin tsc -p packages/dsh-plugin/tsconfig.json
+        run: npm run typecheck --prefix packages/dsh-plugin
