@@ -10,6 +10,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { KernelError, type Briefing, type LoggerPort } from '../../core/src/index.ts'
 import type { Kernel } from '../../core/src/index.ts'
+import { translateAssign } from './tool-args.ts'
 import type { DshAgent, DshContentBlock, DshContext, DshToolDefinition, DshToolExec } from './dsh.ts'
 
 /** 和 ds-bot 一样：工具的返回是一段文字。 */
@@ -111,25 +112,6 @@ export function memberTools(kernel: Kernel, log: LoggerPort): DshToolDefinition[
       },
     }),
     defineTool({
-      name: 'decide_negotiation',
-      description: '你是这张图纸的队长，商量满预算升级给你后，用这个工具给出你能决定的交付约定和简短理由。只有取决于用户本人意愿的事才向上报告，请用宿主的 ask_user_question 工具让树根问用户。',
-      parameters: {
-        negotiation_id: { type: 'string', required: true, description: '商量编号' },
-        decision: { type: 'string', required: true, description: '最终采用的交付约定' },
-        reason: { type: 'string', required: true, description: '为什么这样定' },
-      },
-      output,
-      async execute(args, exec) {
-        try {
-          await kernel.decideNegotiation(sessionOf(exec), String(args.negotiation_id), String(args.decision), String(args.reason))
-          return '你的决定已写回连线，双方会收到通知；它记在改动里，可以撤销。'
-        } catch (error) {
-          log.warn(`pantheon: decide_negotiation failed: ${String(error)}`)
-          return refusal(error)
-        }
-      },
-    }),
-    defineTool({
       name: 'ack_annotation',
       description: '你收到了一条以「[批注 #编号]」开头的话：先回一句你打算怎么改，然后去改。',
       parameters: {
@@ -167,6 +149,90 @@ export function memberTools(kernel: Kernel, log: LoggerPort): DshToolDefinition[
   ]
 }
 
+/**
+ * 只有队长才挂的工具：派活、查锁和队、仲裁商量。
+ * 内核那边本来就只许队长做这三件事（队员调会被拒），这里按种类分开挂，
+ * 是为了工具的可见性和权限一致——不给队员看一个它按不动的“派活”。
+ */
+export function captainTools(kernel: Kernel, log: LoggerPort): DshToolDefinition[] {
+  const sessionOf = (exec: DshToolExec): string => {
+    if (exec.agent === undefined) throw new Error('no agent in this tool call')
+    return exec.agent.id
+  }
+  return [
+    defineTool({
+      name: 'task_assign',
+      description: '给一位队员派一件活。内核先拿锁、拿齐了才送去：要占哪位队员、要改图上哪样东西、要不要写共用的文件夹，都在 write_scope 里声明。拿不到锁的活会排队，图上写明在等谁、排第几——你用 task_status 查得到。',
+      parameters: {
+        node_id: { type: 'string', required: true, description: '派给谁（队员编号，系统提示里的连线那头）' },
+        title: { type: 'string', required: true, description: '这件活的人话短名，比如「重排第 3 页」' },
+        what: { type: 'string', required: true, description: '做什么' },
+        for_whom: { type: 'string', required: true, description: '给谁做的' },
+        cares_most: { type: 'string', required: true, description: '最在乎什么' },
+        edge_id: { type: 'string', description: '做好了沿哪根线交回去（从那位队员出发的连线编号）' },
+        write_scope: {
+          type: 'object',
+          description: '这件活要占什么。不填就是只写它自己的文件夹、不改图上的东西。',
+          properties: {
+            facts: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', description: 'edge / node / domain' }, id: { type: 'string' } }, required: ['kind', 'id'] }, description: '图上要改的东西' },
+            workspace: { type: 'string', description: 'own（只写自己的文件夹）或 shared（要写队伍共用的那棵树）' },
+          },
+        },
+        deadline_ms: { type: 'number', description: '等多久算太久（毫秒）。不填用默认' },
+        cost_cap: { type: 'number', description: '花费上限' },
+      },
+      output,
+      async execute(args, exec) {
+        try {
+          const { input, droppedFacts } = translateAssign(args)
+          const result = await kernel.assignTask(sessionOf(exec), input)
+          // 有一句说一句：丢了几条不合规的 fact，要让队长知道，不悄悄吞掉。
+          const dropped = droppedFacts > 0 ? ` 注意：write_scope 里有 ${droppedFacts} 条不合规的 fact 没被采纳（要有 kind 和 id）。` : ''
+          return (result.delivery === 'waiting-lock'
+            ? `活记下了（${result.taskId}），但要占的东西正被别人占着，先排在队里。用 task_status 看在等谁。`
+            : `活记下并送到了（${result.taskId}）。`) + dropped
+        } catch (error) {
+          log.warn(`pantheon: task_assign failed: ${String(error)}`)
+          return refusal(error)
+        }
+      },
+    }),
+    defineTool({
+      name: 'task_status',
+      description: '看这张图纸此刻的锁和队：谁占着什么、谁在等、排第几。派活前先看一眼，就知道哪些活会排队。',
+      parameters: {},
+      output,
+      async execute(_args, exec) {
+        try {
+          return JSON.stringify(await kernel.taskStatus(sessionOf(exec)))
+        } catch (error) {
+          log.warn(`pantheon: task_status failed: ${String(error)}`)
+          return refusal(error)
+        }
+      },
+    }),
+    defineTool({
+      name: 'decide_negotiation',
+      description: '商量满预算升级给你后，用这个工具给出你能决定的交付约定和简短理由。只有取决于用户本人意愿的事才向上报告，请用宿主的 ask_user_question 工具让树根问用户。',
+      parameters: {
+        negotiation_id: { type: 'string', required: true, description: '商量编号' },
+        decision: { type: 'string', required: true, description: '最终采用的交付约定' },
+        reason: { type: 'string', required: true, description: '为什么这样定' },
+      },
+      output,
+      async execute(args, exec) {
+        try {
+          await kernel.decideNegotiation(sessionOf(exec), String(args.negotiation_id), String(args.decision), String(args.reason))
+          return '你的决定已写回连线，双方会收到通知；它记在改动里，可以撤销。'
+        } catch (error) {
+          log.warn(`pantheon: decide_negotiation failed: ${String(error)}`)
+          return refusal(error)
+        }
+      },
+    }),
+  ]
+}
+
 /** 系统提示里的一节：每位队员看到自己的那份，别的 agent 什么也看不到。 */
 export function briefingText(briefing: Briefing): string {
   const lines = [
@@ -181,6 +247,15 @@ export function briefingText(briefing: Briefing): string {
     for (const edge of briefing.edges) lines.push(`- ${edge.id}：把「${edge.what}」交给「${edge.toName}」${edge.state === 'connected' ? '' : edge.state === 'disconnected' ? '（现在先断开着，交的东西会攒着）' : '（那头的人不在了）'}${edge.terms.length > 0 ? `。约定：${edge.terms.join('；')}` : ''}`)
   }
   lines.push('规矩：收到以「[批注 #编号]」开头的话，先调 ack_annotation 回一句，改完调 resolve_annotation。只有用户知道的事，写进你的结果里，让队长去问，不要自己猜。')
+  if (briefing.kind === 'captain') {
+    lines.push(
+      '你是队长，多三样本事：',
+      '- 派活用 task_assign：一件活一张任务单，在 write_scope 里说清它要占什么。内核先拿锁、拿齐了才送去；拿不到的会排队，不会悄悄跳过。',
+      '- 派活前后用 task_status 看锁和队：谁占着什么、谁在等、排第几。',
+      '- 商量满了次数会升级给你：能定的用 decide_negotiation 定下来（会写回连线、可撤销）；只有用户知道的事才用宿主的 ask_user_question 去问，不要替用户拿主意。',
+      '- 用户叫停、换人、让活先放着，内核会通知你。别重派同一件活，先 task_status 看一眼。',
+    )
+  }
   return lines.filter((line) => line !== '').join('\n')
 }
 
@@ -194,11 +269,16 @@ export interface MemberMountOptions {
 
 /** 一位 agent 出生或冷恢复：认出它是哪位队员，挂上工具。 */
 export function mountMember(options: MemberMountOptions, agent: DshAgent): void {
-  const node = options.pending.get(agent.id) ?? options.kernel.nodeOfSession(agent.id)
-  if (node === undefined) return
+  // 刚出生的会话还没记进档案，先在 pending 里按会话认出它是哪位队员；认出后再问种类。
+  const pendingId = options.pending.get(agent.id)
+  const node = pendingId === undefined ? options.kernel.nodeOfSession(agent.id) : undefined
+  const kind = node?.kind ?? (pendingId === undefined ? undefined : options.kernel.nodeKind(pendingId))
+  if (node === undefined && pendingId === undefined) return
   options.pending.delete(agent.id)
   try {
     for (const tool of memberTools(options.kernel, options.log)) agent.ctx.tools?.register(tool)
+    // 队长多几样：派活、查锁和队、仲裁。队员不挂——工具看得见就该按得动。
+    if (kind === 'captain') for (const tool of captainTools(options.kernel, options.log)) agent.ctx.tools?.register(tool)
   } catch (error) {
     // 没挂上工具，这位队员就交不了活：要出声，不能悄悄过去。
     options.log.error(`pantheon: could not mount member tools on ${agent.id}: ${String(error)}`)

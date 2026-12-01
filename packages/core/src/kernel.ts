@@ -1464,6 +1464,11 @@ export class Kernel implements PantheonBackend {
     return node === undefined ? undefined : { ...refOf(node), duty: node.duty }
   }
 
+  /** 这位队员是什么种类（适配层在它刚出生、会话还没记进档案时，按编号问它该挂哪套工具）。 */
+  nodeKind(nodeId: string): NodeRecord['kind'] | undefined {
+    return this.store.nodes.get(nodeId)?.kind
+  }
+
   /** 给队员写“你是谁、管什么、连线通到谁”的底稿（适配层放进它的系统提示里）。 */
   briefing(sessionId: string): Briefing | undefined {
     const node = this.nodeBySession.get(sessionId)
