@@ -17,6 +17,7 @@ Thank you for wanting to help. This guide explains how; please read the [Code of
 
 - How to set up a development environment and run the checks will be added here then.
 - All changes go through pull requests; one pull request does one thing.
+- Branch from the latest `main`; once a pull request is merged, that branch is sealed — start follow-up work on a new branch from `main`. Commits pushed to an already-merged branch trigger no checks and no review.
 - Commit messages use prefixes: `feat:` for features, `fix:` for fixes, `docs:` for documentation, `chore:` for chores. The body may be in Chinese or English.
 - Commits made on behalf of the Pantheon team end their body with one line: `由万神殿团队的〈名字〉提交 / Committed by 〈name〉 of the Pantheon team`. The repository owner's own commits do not need it.
 
