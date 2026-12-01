@@ -208,7 +208,7 @@ test('版本：响应头、hello 和每条推送都标接口版本；客户端�
 })
 
 test('版本：后台标的版本和客户端对不上，客户端停下来报错，不将错就错（§12.6）', async () => {
-  const server = http.createServer((req, res) => {
+  const server = http.createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json', 'x-pantheon-api-version': '2' })
     res.end(JSON.stringify([]))
   })
@@ -224,7 +224,7 @@ test('版本：后台标的版本和客户端对不上，客户端停下来报�
 })
 
 test('版本：推送帧自己带的版本对不上，这一帧不进界面，换成一句报错（§12.6）', async () => {
-  const server = http.createServer((req, res) => {
+  const server = http.createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'x-pantheon-api-version': '1' })
     res.write('event: hello\ndata: {"apiVersion":1,"lastEventId":1,"reset":false}\n\n')
     res.write('id: 1\nevent: push\ndata: {"kind":"sheet.list","sheets":[],"apiVersion":2}\n\n')

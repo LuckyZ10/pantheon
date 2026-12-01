@@ -16,13 +16,16 @@
     "noImplicitOverride": true,
     "exactOptionalPropertyTypes": false,
     "types": ["node"],
-    "lib": ["ES2023", "DOM", "DOM.Iterable"]
+    "lib": ["ES2023", "DOM", "DOM.Iterable", "DOM.AsyncIterable"]
   },
   "include": [
     "src/**/*.ts",
     "src/**/*.tsx",
     "../contract/src/**/*.ts",
     "../core/src/**/*.ts",
-    "../dsh-adapter/src/**/*.ts"
+    "../dsh-adapter/src/**/*.ts",
+    "../contract/test/**/*.ts",
+    "../core/test/**/*.ts",
+    "../dsh-adapter/test/**/*.ts"
   ]
 }
