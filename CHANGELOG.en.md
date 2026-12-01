@@ -30,6 +30,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Test files join the typecheck (PR #21): the `test/` directories of all three packages were outside every typecheck, so hand-written fake data in tests could omit required fields and still pass. The automated typecheck now covers tests too, and the accumulated type errors are cleared; the kernel gains two public read-only queries (`edgesOf` / `negotiationsOf`) so tests no longer reach into private state.
 - Project status, roadmap, and 0.1.0 acceptance checklist (PR #20): `docs/status.en.md` states, from the main branch's merge records and verification reports, how far each piece has got and on what evidence, distinguishing design walkthrough, passed in testing, and verified in practice; `ROADMAP.en.md` lists six directions after the first release, with no dates; `docs/first-release.en.md` proposes the acceptance for the first public release — section 0 and steps 1–10 on Pantheon's own blueprint, plus both installation routes and incubating a team from one sentence.
 
+### Changed
+
+- The Pantheon sheet UI now connects to the real backend through `/api/pantheon/*` (PR #28). Conversation tests in an isolated DSH host used an offline mock AI. Conversations with actual teammates have yet to be verified.
+
 ### Fixed
 
 - Race between a negotiation reply and a user pause (PR #7): reply validation (is the negotiation still open, whose turn) and recording now happen inside the sheet's queue; a late reply is dropped without changing state, with a line left in the activity log — it no longer overwrites the pause with its pre-queue view. Also fixed forwards that carried only a node id without the record, which were silently skipped.
