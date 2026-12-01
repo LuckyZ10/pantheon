@@ -6,16 +6,18 @@ Thank you for wanting to help. This guide explains how; please read the [Code of
 
 ## What helps right now
 
-**Code has not started yet**, so the most valuable contributions today are not code:
+**There is no installable release for users yet**, so the lowest-barrier — and most valuable — contributions today are not code:
 
 1. **Challenge the words.** The front page and the manifesto are written for people who do not code. If anything is hard to read, vague, or smells like jargon, [open an issue](https://github.com/LuckyZ10/pantheon/issues/new/choose), quote the sentence, and say where you got stuck.
 2. **Share ideas.** What you would want it to do, where you would use it — pick the feature template. Describe the outcome you want; how to build it is not your burden.
 3. **Translations and typos.** Every document exists in Chinese and English, paired; the Chinese version is authoritative. If the two disagree, file a docs issue.
 4. **Questions.** Please use [Discussions](https://github.com/LuckyZ10/pantheon/discussions), not issues.
 
-## Once code starts
+For how far the project has got, see the [project status](docs/status.en.md); for what the first release must pass, see the [0.1.0 acceptance checklist](docs/first-release.en.md).
 
-- How to set up a development environment and run the checks will be added here then.
+## Submitting code
+
+- For each package's development setup, see the [plugin package notes](packages/dsh-plugin/README.en.md); automated checks run the repository checks, three test suites, and the typecheck on every change.
 - All changes go through pull requests; one pull request does one thing.
 - Branch from the latest `main`; once a pull request is merged, that branch is sealed — start follow-up work on a new branch from `main`. Commits pushed to an already-merged branch trigger no checks and no review.
 - Commit messages use prefixes: `feat:` for features, `fix:` for fixes, `docs:` for documentation, `chore:` for chores. The body may be in Chinese or English.
