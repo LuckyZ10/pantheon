@@ -123,10 +123,13 @@ function judgeCaptainLoad(counts) {
   const watch = u >= t.watch.unreadReports || o >= t.watch.openDelegations;
   return { ...counts, silenceSeconds: s ?? 0, level: watch ? "watch" : "ok" };
 }
-function describeCaptainLoad(sheetName, load) {
+function describeCounts(load) {
   const minutes = Math.floor(load.silenceSeconds / 60);
   const silent = load.unreadReports >= 1 && minutes >= 1 ? `\uFF0C\u5DF2\u9759\u9ED8 ${minutes} \u5206\u949F` : "";
-  return `\u300C${sheetName}\u300D\u7684\u961F\u957F\u538B\u7740 ${load.unreadReports} \u6761\u56DE\u62A5\u6CA1\u8BFB\u3001${load.openDelegations} \u4EF6\u6D3B\u6CA1\u6536\u56DE${silent}\u3002`;
+  return `\u538B\u7740 ${load.unreadReports} \u6761\u56DE\u62A5\u6CA1\u8BFB\u3001${load.openDelegations} \u4EF6\u6D3B\u6CA1\u6536\u56DE${silent}`;
+}
+function describeCaptainLoad(sheetName, load) {
+  return `\u300C${sheetName}\u300D\u7684\u961F\u957F${describeCounts(load)}\u3002`;
 }
 var LOAD_REPORT_INTERVAL_MS = 30 * 60 * 1e3;
 function shouldReport(nowLevel, last, now) {
@@ -20479,6 +20482,7 @@ var PANTHEON_DOMAIN = { name: "pantheon", version: 1 };
 
 // ../core/src/project.ts
 var nodeNameOf = (ctx, id2) => ctx.store.nodes.get(id2)?.name ?? "\u4E00\u4F4D\u961F\u5458";
+var captainNameOf = (ctx, sheetId) => ctx.nodesOf(sheetId).find((n) => n.kind === "captain")?.name ?? "\u961F\u957F";
 function deriveNode(ctx, sheet, node3) {
   if (node3.departedAt !== void 0) return { state: "idle", note: "\u4E0D\u5728\u4E86" };
   if (sheet.paused) return { state: "paused", note: "\u4F60\u8BA9\u5B83\u5148\u505C\u7740\uFF0C\u968F\u65F6\u53EF\u4EE5\u7EE7\u7EED" };
@@ -20596,6 +20600,7 @@ function projectLocks(ctx, sheetId) {
 }
 function deriveSheetStatus(ctx, sheet) {
   if (sheet.assembling) return "assembling";
+  if (motherOverloaded(ctx, sheet)) return "needs-you";
   const nodes = ctx.nodesOf(sheet.id);
   const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
   if (states.includes("needs-you")) return "needs-you";
@@ -20604,7 +20609,12 @@ function deriveSheetStatus(ctx, sheet) {
   if (states.includes("working") || states.includes("fixing")) return "working";
   return "idle";
 }
+function motherOverloaded(ctx, sheet) {
+  if (sheet.id !== ctx.motherCaptainSheetId()) return false;
+  return ctx.captainLoadOf(sheet.id).level === "over";
+}
 function statusLineOf(ctx, sheet) {
+  if (motherOverloaded(ctx, sheet)) return `\u300C${captainNameOf(ctx, sheet.id)}\u300D\u81EA\u5DF1\u538B\u4E0D\u4F4F\u4E86\uFF1A${describeCounts(ctx.captainLoadOf(sheet.id))}\uFF0C\u9700\u8981\u4F60\u642D\u628A\u624B`;
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === void 0);
   const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
   const count = (state) => states.filter((s) => s === state).length;
@@ -20828,7 +20838,7 @@ function projectSummary(ctx, sheet) {
     counts: {
       working: count("working") + count("fixing"),
       negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "open" || n.status === "escalated").length,
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length,
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length + (motherOverloaded(ctx, sheet) ? 1 : 0),
       freshLessons: 0,
       pendingPits: annotations.filter((a) => a.kind === "pit" && a.status === "open").length
     },
@@ -20906,6 +20916,7 @@ var Kernel = class {
       negotiationsOf: (sheetId) => self.listIndexed(sheetId, "negotiations"),
       tasksOf: (sheetId) => self.listIndexed(sheetId, "tasks"),
       captainLoadOf: (sheetId) => self.captainLoadOf(sheetId),
+      motherCaptainSheetId: () => self.tryMotherCaptain()?.sheetId,
       domainsOfNode: (nodeId) => (self.nodeDomains.get(nodeId) ?? []).map((id2) => self.store.domains.get(id2)),
       motherDomain: (id2) => allOf(self.store.mother).find((r) => r.kind === "domain" && r.id === id2),
       allSheets: () => allOf(self.store.sheets).sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt))
@@ -22750,6 +22761,10 @@ var Kernel = class {
       const said = verdict === "eased" ? say(named(captain?.name ?? "\u961F\u957F"), "\u7F13\u8FC7\u6765\u4E86", sheet.name, `\u300C${sheet.name}\u300D\u7684\u961F\u957F\u7F13\u8FC7\u6765\u4E86`) : say(named(captain?.name ?? "\u961F\u957F"), "\u538B\u4E0D\u4F4F\u4E86", sheet.name, describeCaptainLoad(sheet.name, load));
       await this.commitInQueue(sheet, () => ({ kind: "captain.load", by: { kind: "system" }, said, writes: [] }), false);
       const mother = this.tryMotherCaptain();
+      if (mother !== void 0 && mother.id === captain?.id) {
+        this.log.info(`kernel: the mother captain itself is ${verdict === "eased" ? "easing" : "overloaded"} (${sheet.id}); no one above it to tell, its sheet is marked for the user`);
+        return;
+      }
       if (mother?.sessionId === void 0) {
         this.log.error(`kernel: captain of "${sheet.id}" ${verdict === "eased" ? "eased" : "is overloaded"} but the mother has no captain to tell: ${said.text}`);
         return;
@@ -22770,7 +22785,10 @@ var Kernel = class {
       return void 0;
     }
   }
-  /** 队长自己喊“我压不住了，卡在……”（escalate_load 工具）。同一条通道送到母体队长，不改账。 */
+  /**
+   * 队长自己喊“我压不住了，卡在……”（escalate_load 工具）。同一条通道送到母体队长，不改账。
+   * 喊的人自己就是母体队长时没有人可送（§3.9 第 284 行）：账照记，回 sent: false 并说清原因，让工具如实回话。
+   */
   async escalateLoad(sessionId, reason) {
     const node3 = this.nodeBySession.get(sessionId);
     if (node3 === void 0 || node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u558A\u538B\u4E0D\u4F4F\u4E86", "\u8DDF\u961F\u957F\u8BF4"));
@@ -22783,6 +22801,10 @@ var Kernel = class {
     if (mother?.sessionId === void 0) {
       this.log.error(`kernel: ${node3.name} escalated load but the mother has no captain to tell: ${reason}`);
       return { sent: false };
+    }
+    if (mother.id === node3.id) {
+      this.log.info(`kernel: the mother captain itself escalated load; no one above it to tell: ${reason}`);
+      return { sent: false, because: "\u4F60\u81EA\u5DF1\u5C31\u662F\u6BCD\u4F53\u961F\u957F\uFF0C\u4E0A\u9762\u6CA1\u6709\u522B\u7684\u961F\u957F\u4E86\u3002\u4F60\u7684\u8BDD\u8BB0\u4E0B\u4E86\uFF1B\u8BF7\u76F4\u63A5\u95EE\u7528\u6237\u3002" };
     }
     await this.agents.send(refOf(mother), `${markerText({ kind: "notice" })} [\u7763\u5BDF] ${named(node3.name)}\u81EA\u5DF1\u558A\u538B\u4E0D\u4F4F\u4E86\uFF1A${reason}\u3002\u6B64\u523B${describeCaptainLoad(sheet.name, load)}`, { kind: "notice" });
     return { sent: true };
@@ -22801,6 +22823,7 @@ var Kernel = class {
       openDelegations: r.openDelegations,
       silenceSeconds: r.silenceSeconds,
       level: r.level,
+      ...isMotherCaptain && r.sheetId === node3.sheetId && r.level === "over" ? { note: "\u4F60\u81EA\u5DF1\u5C31\u662F\u6BCD\u4F53\u961F\u957F\uFF0C\u538B\u4E0D\u4F4F\u65F6\u76F4\u63A5\u95EE\u7528\u6237\u3002" } : {},
       waiting: this.ctx.tasksOf(r.sheetId).filter((t) => t.delivery === "waiting-lock").map((t) => ({ task: t.title, who: named(this.store.nodes.get(t.assignee)?.name ?? "\u4E00\u4F4D\u961F\u5458"), for: t.waitingFor?.holderName ?? "", position: t.waitingFor?.position ?? 0 })),
       locks: [...heldIndex(this.ctx.tasksOf(r.sheetId)).entries()].map(([key, holder]) => ({ lock: key, heldBy: named(this.store.nodes.get(holder.assignee)?.name ?? "\u4E00\u4F4D\u961F\u5458") }))
     }));
@@ -43696,7 +43719,7 @@ function captainTools(kernel, log) {
     }),
     defineTool({
       name: "captain_load",
-      description: "\u770B\u961F\u957F\u7684\u8D1F\u8377\uFF1A\u6BCF\u5F20\u56FE\u7EB8\u7684\u961F\u957F\u538B\u7740\u51E0\u6761\u56DE\u62A5\u6CA1\u8BFB\u3001\u51E0\u4EF6\u6D3B\u6CA1\u6536\u56DE\u3001\u9759\u9ED8\u591A\u4E45\uFF0C\u4EE5\u53CA\u6B64\u523B\u5728\u7B49\u7684\u6D3B\u548C\u6BCF\u628A\u9501\u5728\u8C01\u624B\u91CC\u3002\u6BCD\u4F53\u961F\u957F\u770B\u5168\u8C8C\uFF1B\u522B\u7684\u961F\u957F\u53EA\u770B\u81EA\u5DF1\u90A3\u5F20\u3002\u7763\u5BDF\u9760\u5B83\u62FF\u6570\u5B57\uFF0C\u4E0D\u9760\u8F6C\u8FF0\u3002",
+      description: "\u770B\u961F\u957F\u7684\u8D1F\u8377\uFF1A\u6BCF\u5F20\u56FE\u7EB8\u7684\u961F\u957F\u538B\u7740\u51E0\u6761\u56DE\u62A5\u6CA1\u8BFB\u3001\u51E0\u4EF6\u6D3B\u6CA1\u6536\u56DE\u3001\u9759\u9ED8\u591A\u4E45\uFF0C\u4EE5\u53CA\u6B64\u523B\u5728\u7B49\u7684\u6D3B\u548C\u6BCF\u628A\u9501\u5728\u8C01\u624B\u91CC\u3002\u6BCD\u4F53\u961F\u957F\u770B\u5168\u8C8C\uFF1B\u522B\u7684\u961F\u957F\u53EA\u770B\u81EA\u5DF1\u90A3\u5F20\u3002\u7763\u5BDF\u9760\u5B83\u62FF\u6570\u5B57\uFF0C\u4E0D\u9760\u8F6C\u8FF0\u3002\u4F60\u81EA\u5DF1\u5C31\u662F\u6BCD\u4F53\u961F\u957F\u3001\u81EA\u5DF1\u8FC7\u7EBF\u4E86\u65F6\uFF0C\u4F60\u90A3\u4E00\u884C\u4F1A\u5E26\u4E00\u53E5 note \u63D0\u9192\u4F60\u76F4\u63A5\u95EE\u7528\u6237\u3002",
       parameters: { sheet_id: { type: "string", description: "\u53EF\u9009\uFF1B\u53EA\u770B\u8FD9\u4E00\u5F20\u56FE\u7EB8" } },
       output: output3,
       async execute(args, exec) {
@@ -43710,13 +43733,14 @@ function captainTools(kernel, log) {
     }),
     defineTool({
       name: "escalate_load",
-      description: "\u4F60\u81EA\u5DF1\u538B\u4E0D\u4F4F\u4E86\u7684\u65F6\u5019\u7528\uFF1A\u8BF4\u6E05\u5361\u5728\u54EA\u3002\u5185\u6838\u4F1A\u628A\u4F60\u6B64\u523B\u7684\u8D1F\u8377\u6570\u5B57\u8FDE\u540C\u4F60\u7684\u8BDD\u4E00\u8D77\u9001\u7ED9\u6BCD\u4F53\u961F\u957F\u2014\u2014\u5B83\u62FF\u7740\u6570\u5B57\u51B3\u5B9A\u6D3E\u4EBA\u8FD8\u662F\u6539\u6D3E\u3002\u4E0D\u6539\u4F60\u7684\u8D26\u3002",
+      description: "\u4F60\u81EA\u5DF1\u538B\u4E0D\u4F4F\u4E86\u7684\u65F6\u5019\u7528\uFF1A\u8BF4\u6E05\u5361\u5728\u54EA\u3002\u5185\u6838\u4F1A\u628A\u4F60\u6B64\u523B\u7684\u8D1F\u8377\u6570\u5B57\u8FDE\u540C\u4F60\u7684\u8BDD\u4E00\u8D77\u9001\u7ED9\u6BCD\u4F53\u961F\u957F\u2014\u2014\u5B83\u62FF\u7740\u6570\u5B57\u51B3\u5B9A\u6D3E\u4EBA\u8FD8\u662F\u6539\u6D3E\u3002\u4E0D\u6539\u4F60\u7684\u8D26\u3002\u4F60\u81EA\u5DF1\u5C31\u662F\u6BCD\u4F53\u961F\u957F\u65F6\u6CA1\u6709\u4EBA\u53EF\u9001\uFF1A\u5185\u6838\u53EA\u8BB0\u8D26\uFF0C\u5E76\u63D0\u9192\u4F60\u76F4\u63A5\u95EE\u7528\u6237\u3002",
       parameters: { reason: { type: "string", required: true, description: "\u5361\u5728\u54EA\uFF0C\u4E00\u53E5\u8BDD" } },
       output: output3,
       async execute(args, exec) {
         try {
           const result = await kernel.escalateLoad(sessionOf(exec), String(args.reason));
-          return result.sent ? "\u5DF2\u7ECF\u628A\u4F60\u7684\u8BDD\u548C\u6B64\u523B\u7684\u6570\u5B57\u9001\u7ED9\u6BCD\u4F53\u961F\u957F\u4E86\u3002" : "\u4F60\u7684\u8BDD\u8BB0\u4E0B\u4E86\uFF0C\u4F46\u73B0\u5728\u627E\u4E0D\u5230\u6BCD\u4F53\u961F\u957F\uFF0C\u6CA1\u9001\u51FA\u53BB\u3002\u7B49\u4E00\u4F1A\u513F\u518D\u8BD5\uFF0C\u6216\u8005\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55\u3002";
+          if (result.sent) return "\u5DF2\u7ECF\u628A\u4F60\u7684\u8BDD\u548C\u6B64\u523B\u7684\u6570\u5B57\u9001\u7ED9\u6BCD\u4F53\u961F\u957F\u4E86\u3002";
+          return result.because ?? "\u4F60\u7684\u8BDD\u8BB0\u4E0B\u4E86\uFF0C\u4F46\u73B0\u5728\u627E\u4E0D\u5230\u6BCD\u4F53\u961F\u957F\uFF0C\u6CA1\u9001\u51FA\u53BB\u3002\u7B49\u4E00\u4F1A\u513F\u518D\u8BD5\uFF0C\u6216\u8005\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55\u3002";
         } catch (error123) {
           log.warn(`pantheon: escalate_load failed: ${String(error123)}`);
           return refusal(error123);
@@ -43746,7 +43770,7 @@ ${briefing.requirements.map((r) => `- ${r}`).join("\n")}`
       "- \u6D3E\u6D3B\u524D\u540E\u7528 task_status \u770B\u9501\u548C\u961F\uFF1A\u8C01\u5360\u7740\u4EC0\u4E48\u3001\u8C01\u5728\u7B49\u3001\u6392\u7B2C\u51E0\u3002",
       "- \u5546\u91CF\u6EE1\u4E86\u6B21\u6570\u4F1A\u5347\u7EA7\u7ED9\u4F60\uFF1A\u80FD\u5B9A\u7684\u7528 decide_negotiation \u5B9A\u4E0B\u6765\uFF08\u4F1A\u5199\u56DE\u8FDE\u7EBF\u3001\u53EF\u64A4\u9500\uFF09\uFF1B\u53EA\u6709\u7528\u6237\u77E5\u9053\u7684\u4E8B\u624D\u7528\u5BBF\u4E3B\u7684 ask_user_question \u53BB\u95EE\uFF0C\u4E0D\u8981\u66FF\u7528\u6237\u62FF\u4E3B\u610F\u3002",
       "- \u7528\u6237\u53EB\u505C\u3001\u6362\u4EBA\u3001\u8BA9\u6D3B\u5148\u653E\u7740\uFF0C\u5185\u6838\u4F1A\u901A\u77E5\u4F60\u3002\u522B\u91CD\u6D3E\u540C\u4E00\u4EF6\u6D3B\uFF0C\u5148 task_status \u770B\u4E00\u773C\u3002",
-      "- \u4F60\u81EA\u5DF1\u538B\u4E0D\u4F4F\u4E86\uFF08\u56DE\u62A5\u5806\u7740\u8BFB\u4E0D\u5B8C\u3001\u6D3B\u6536\u4E0D\u56DE\u3001\u5361\u5728\u67D0\u5904\uFF09\uFF1A\u7528 escalate_load \u8BF4\u6E05\u5361\u5728\u54EA\uFF0C\u6BCD\u4F53\u961F\u957F\u4F1A\u62FF\u5230\u4F60\u7684\u6570\u5B57\u6765\u63A5\u624B\u3002\u60F3\u5148\u770B\u81EA\u5DF1\u7684\u8D1F\u8377\u7528 captain_load\u3002\u522B\u786C\u6491\u7740\u4E0D\u542D\u58F0\u2014\u2014\u5185\u6838\u770B\u89C1\u7684\u53EA\u662F\u6570\u5B57\uFF0C\u5361\u5728\u54EA\u53EA\u6709\u4F60\u81EA\u5DF1\u77E5\u9053\u3002"
+      "- \u4F60\u81EA\u5DF1\u538B\u4E0D\u4F4F\u4E86\uFF08\u56DE\u62A5\u5806\u7740\u8BFB\u4E0D\u5B8C\u3001\u6D3B\u6536\u4E0D\u56DE\u3001\u5361\u5728\u67D0\u5904\uFF09\uFF1A\u7528 escalate_load \u8BF4\u6E05\u5361\u5728\u54EA\uFF0C\u6BCD\u4F53\u961F\u957F\u4F1A\u62FF\u5230\u4F60\u7684\u6570\u5B57\u6765\u63A5\u624B\u3002\u60F3\u5148\u770B\u81EA\u5DF1\u7684\u8D1F\u8377\u7528 captain_load\u3002\u522B\u786C\u6491\u7740\u4E0D\u542D\u58F0\u2014\u2014\u5185\u6838\u770B\u89C1\u7684\u53EA\u662F\u6570\u5B57\uFF0C\u5361\u5728\u54EA\u53EA\u6709\u4F60\u81EA\u5DF1\u77E5\u9053\u3002\u4F60\u81EA\u5DF1\u5C31\u662F\u6BCD\u4F53\u961F\u957F\u65F6\u6CA1\u6709\u4EBA\u53EF\u62A5\uFF1A\u76F4\u63A5\u95EE\u7528\u6237\u3002"
     );
   }
   return lines.filter((line) => line !== "").join("\n");
