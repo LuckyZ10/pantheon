@@ -17,6 +17,7 @@ import type {
   NodeRecord,
   RoleRecord,
   SheetRecord,
+  TaskRecord,
 } from './model.ts'
 
 export interface KvTablePort<K extends string = string, V = unknown> {
@@ -42,6 +43,8 @@ export interface StorePort {
   domains: KvTablePort<string, DomainRecord>
   annotations: KvTablePort<string, AnnotationRecord>
   negotiations: KvTablePort<string, NegotiationRecord>
+  /** 任务与锁（W87）。锁是改动流里的事实；这张表是它落下来的样子，重启从 changes 重建。 */
+  tasks: KvTablePort<string, TaskRecord>
   changes: KvTablePort<string, ChangeRecord>
   mother: KvTablePort<string, MotherRecord>
   meta: KvTablePort<string, MetaRecord>
@@ -74,6 +77,7 @@ export function createMemoryStore(): StorePort {
     domains: table(),
     annotations: table(),
     negotiations: table(),
+    tasks: table(),
     changes: table(),
     mother: table(),
     meta: table(),

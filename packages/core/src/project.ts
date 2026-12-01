@@ -8,19 +8,22 @@ import type {
   AnnotationView,
   DomainView,
   EdgeView,
+  LockView,
   NegotiationView,
   NodeState,
   NodeView,
   SheetStatus,
   SheetSummary,
   SheetView,
+  TaskView,
 } from '../../contract/src/index.ts'
-import type { AnnotationRecord, ChangeRecord, DomainRecord, EdgeRecord, MotherDomain, NegotiationRecord, NodeRecord, SheetRecord } from './model.ts'
+import { AnchorRecordSchema } from './model.ts'
+import type { AnnotationRecord, ChangeRecord, DomainRecord, EdgeRecord, Lease, MotherDomain, NegotiationRecord, NodeRecord, SheetRecord, TaskRecord } from './model.ts'
 import type { StorePort } from './store.ts'
 import type { AgentPort } from './ports.ts'
 import { isUndoableKind } from './changes.ts'
 import { MOTHER_ID } from './mother.ts'
-import { ANNOTATION_STATUS_LABEL, NODE_STATE_LABEL, SHEET_STATUS_LABEL, elapsedText, excerpt, named, toolLabel } from './plain.ts'
+import { ANNOTATION_STATUS_LABEL, LEASE_KIND_LABEL, NODE_STATE_LABEL, SHEET_STATUS_LABEL, elapsedText, excerpt, named, toolLabel } from './plain.ts'
 
 /** 投影要用的东西。内核提供；索引都在内核里，这里只问不扫表。 */
 export interface ViewContext {
@@ -35,6 +38,8 @@ export interface ViewContext {
   domainsOf(sheetId: string): DomainRecord[]
   annotationsOf(sheetId: string): AnnotationRecord[]
   negotiationsOf(sheetId: string): NegotiationRecord[]
+  /** 这张图纸的活（W87）。按数据算，没有就是真的没有。 */
+  tasksOf(sheetId: string): TaskRecord[]
   domainsOfNode(nodeId: string): DomainRecord[]
   motherDomain(id: string): MotherDomain | undefined
   /** 图册里所有图纸，按顺序（母体排最后）。 */
@@ -61,6 +66,12 @@ export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecor
   }
   const fixing = ctx.annotationsOf(sheet.id).find((a) => a.status === 'fixing' && a.anchor.kind === 'node' && a.anchor.id === node.id)
   if (fixing !== undefined) return { state: 'fixing', note: ctx.activityNote(node.id) ?? `正在照批注改：${excerpt(fixing.text)}` }
+  // 在等锁：永远不能画成“空闲”（W87）。要在宿主的 running 之前判——等锁的人宿主那边还没跑，
+  // 只看宿主状态就会落成“等着接活”，正是这一条要消灭的错。
+  const waiting = ctx.tasksOf(sheet.id).find((t) => t.assignee === node.id && t.delivery === 'waiting-lock')
+  if (waiting?.waitingFor !== undefined) {
+    return { state: 'waiting-lock', note: `在等${named(waiting.waitingFor.holderName)}${LEASE_KIND_LABEL[waiting.waitingFor.kind]}，排第 ${waiting.waitingFor.position}` }
+  }
   const status = ctx.agents.status(refOf(node))
   if (status.running) return { state: 'working', note: ctx.activityNote(node.id) ?? '正在干活' }
   // 有上游、但上游的线全断着：等着接活。
@@ -99,6 +110,8 @@ export function projectNode(ctx: ViewContext, sheet: SheetRecord, node: NodeReco
     departed,
     ...(hoarded.length > 0 ? { hoarding: hoarded.length, hoardSummary: `${hoarded.length} 件：${hoarded.slice(0, 2).map((t) => t.what).join('、')}${hoarded.length > 2 ? '…' : ''}` } : {}),
     ...(missing.length > 0 ? { missingTools: missing.map(toolLabel) } : {}),
+    // 这位队员身上的活（W87）。按数据算；没有就是空数组——是真空，不是忘了。
+    tasks: ctx.tasksOf(sheet.id).filter((t) => t.assignee === node.id).map((t) => projectTask(ctx, t)),
     can: {
       talk: !departed && !assembling,
       annotate: !departed,
@@ -106,6 +119,73 @@ export function projectNode(ctx: ViewContext, sheet: SheetRecord, node: NodeReco
       requirements: !departed,
     },
   }
+}
+
+/** 一把锁占的是什么，说成人话：fact 带那样东西的名字，workspace 是共用的树。 */
+function leaseLabel(ctx: ViewContext, lease: { kind: Lease['kind']; target: string }): string {
+  if (lease.kind === 'fact') {
+    // target 是 Anchor 的 JSON；解析不了就说“图上的一样东西”，不把原文漏到界面上。
+    try {
+      const anchor = AnchorRecordSchema.parse(JSON.parse(lease.target))
+      return anchorLabel(ctx, anchor)
+    } catch {
+      return '图上的一样东西'
+    }
+  }
+  if (lease.kind === 'workspace') return '共用的那棵树'
+  if (lease.kind === 'capacity') return '一个在场席位'
+  return ctx.store.nodes.get(lease.target)?.name ?? '这位队员'
+}
+
+/** 一件活怎么画（contracts §1 TaskView）。三个按钮后台算好，界面照抄。 */
+export function projectTask(ctx: ViewContext, task: TaskRecord): TaskView {
+  const open = task.delivery !== 'done'
+  return {
+    id: task.id,
+    title: task.title,
+    delivery: task.delivery,
+    ...(task.outcome === undefined ? {} : { outcome: task.outcome }),
+    ...(task.waitingFor === undefined
+      ? {}
+      : {
+          waitingFor: {
+            kind: task.waitingFor.kind,
+            holderName: task.waitingFor.holderName,
+            position: task.waitingFor.position,
+            since: task.waitingFor.since,
+            label: `在等${named(task.waitingFor.holderName)}${LEASE_KIND_LABEL[task.waitingFor.kind]}，排第 ${task.waitingFor.position}`,
+          },
+        }),
+    // 契约的 locks 只列 fact 和 workspace：teammate / capacity 是内核排队用的，不是“占着图上什么东西”。
+    locks: task.leases
+      .filter((l): l is Lease & { kind: 'fact' | 'workspace' } => l.kind === 'fact' || l.kind === 'workspace')
+      .map((l) => ({ kind: l.kind, label: leaseLabel(ctx, l) })),
+    since: task.since,
+    updatedAt: task.updatedAt,
+    can: { stop: open, reassign: open, shelve: task.delivery === 'waiting-lock' },
+  }
+}
+
+/** 这张图纸此刻的锁（contracts §1 LockView）：每把被谁占着、后面排着几件。 */
+export function projectLocks(ctx: ViewContext, sheetId: string): LockView[] {
+  const tasks = ctx.tasksOf(sheetId)
+  const held = new Map<string, { lease: Lease; task: TaskRecord }>()
+  for (const task of tasks) {
+    for (const lease of task.leases) {
+      const key = `${lease.kind}:${lease.target}`
+      // 同一把锁同一时刻只有一件活持有；真撞上了两件，第一件留着，另一件不出声地丢掉才是错，所以这里不合并。
+      if (!held.has(key)) held.set(key, { lease, task })
+    }
+  }
+  return [...held.entries()].map(([key, { lease, task }]) => ({
+    kind: lease.kind,
+    label: leaseLabel(ctx, lease),
+    holderTaskId: task.id,
+    holderName: ctx.store.nodes.get(task.assignee)?.name ?? '一位队员',
+    since: lease.since,
+    // 排在后面的件数：waitingFor 里直接记着在等哪把锁（kind:target），不用猜。
+    waiting: tasks.filter((t) => t.delivery === 'waiting-lock' && t.waitingFor !== undefined && `${t.waitingFor.kind}:${t.waitingFor.target}` === key).length,
+  }))
 }
 
 // ---------- 图纸的状态（negotiation-runtime §1） ----------
@@ -328,6 +408,7 @@ export function projectSheet(ctx: ViewContext, sheetId: string): SheetView | und
     edges: ctx.edgesOf(sheet.id).map((e) => projectEdge(ctx, sheet, e)),
     annotations: ctx.annotationsOf(sheet.id).map((a) => projectAnnotation(ctx, a)),
     negotiations: negotiations.filter((n) => n.status !== 'cancelled').slice(-8).map((n) => projectNegotiation(ctx, n)),
+    locks: projectLocks(ctx, sheet.id),
     undo: undo === undefined ? { available: false, label: '没有可以撤销的了' } : { available: true, label: `撤销：${undo.note}` },
     canRun: !sheet.assembling && sheet.id !== MOTHER_ID,
     deliveries: [],

@@ -49,8 +49,56 @@ export type Parts = z.infer<typeof PartsSchema>
 export const SheetStatusSchema = z.enum(['idle', 'working', 'negotiating', 'needs-you', 'paused', 'done', 'assembling'])
 export type SheetStatus = z.infer<typeof SheetStatusSchema>
 
-export const NodeStateSchema = z.enum(['idle', 'working', 'negotiating', 'needs-you', 'fixing', 'done', 'paused', 'queued'])
+export const NodeStateSchema = z.enum(['idle', 'working', 'negotiating', 'needs-you', 'fixing', 'done', 'paused', 'queued', 'waiting-lock'])
 export type NodeState = z.infer<typeof NodeStateSchema>
+//   waiting-lock（2026-12-01 加，W87）：在等锁。永远不能画成“空闲”。
+
+/** 一件活的编号。 */
+export const TaskIdSchema = z.string().min(1)
+export type TaskId = z.infer<typeof TaskIdSchema>
+
+/** 锁有四种：这位队员的会话 / 图上的一样东西 / 共用的工作树 / 在场名额（hypergraph-model §2.10）。 */
+export const LeaseKindSchema = z.enum(['teammate', 'fact', 'workspace', 'capacity'])
+export type LeaseKind = z.infer<typeof LeaseKindSchema>
+
+/** 一件活的四种真实样子（contracts §1、negotiation-runtime §2.5）。“派了”和“动了”是两回事。 */
+export const TaskDeliverySchema = z.enum(['waiting-lock', 'delivered', 'running', 'done', 'shelved'])
+export type TaskDelivery = z.infer<typeof TaskDeliverySchema>
+
+export const TaskViewSchema = z.object({
+  id: TaskIdSchema,
+  /** 人话：「重排第 3 页」。 */
+  title: z.string(),
+  delivery: TaskDeliverySchema,
+  /** 只有 done 时有：已交出去 / 叫停了 / 没做成。 */
+  outcome: z.enum(['handed-over', 'stopped', 'failed']).optional(),
+  /** 「在等「会调研」改完那根线 · 排第 2」。label 是整句人话，界面照抄。 */
+  waitingFor: z.object({
+    kind: LeaseKindSchema,
+    holderName: z.string(),
+    position: z.number().int().positive(),
+    since: z.string(),
+    label: z.string(),
+  }).optional(),
+  /** 这件活此刻占着什么。 */
+  locks: z.array(z.object({ kind: z.enum(['fact', 'workspace']), label: z.string() })),
+  since: z.string(),
+  updatedAt: z.string(),
+  /** 后台算，界面不自己判断。 */
+  can: z.object({ stop: z.boolean(), reassign: z.boolean(), shelve: z.boolean() }),
+})
+export type TaskView = z.infer<typeof TaskViewSchema>
+
+/** 这张图纸此刻的一把锁：谁占着、后面排着几件。 */
+export const LockViewSchema = z.object({
+  kind: LeaseKindSchema,
+  label: z.string(),
+  holderTaskId: TaskIdSchema,
+  holderName: z.string(),
+  since: z.string(),
+  waiting: z.number().int().nonnegative(),
+})
+export type LockView = z.infer<typeof LockViewSchema>
 
 /** 色相槽位。后台分配、存在图上；恢复、撤销、重开都不变。 */
 export const AccentSchema = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4)])
@@ -90,6 +138,8 @@ export const SheetViewSchema = z.object({
   annotations: z.array(z.lazy(() => AnnotationViewSchema)),
   /** 进行中的 + 刚结束的。 */
   negotiations: z.array(z.lazy(() => NegotiationViewSchema)),
+  /** 这张图纸此刻的锁：谁占着什么、后面排着几件（W87）。必填：忘了投影要当场暴露，不悄悄显示空闲。 */
+  locks: z.array(LockViewSchema),
   undo: z.object({ available: z.boolean(), label: z.string() }),
   canRun: z.boolean(),
   run: z.object({ id: RunIdSchema, startedAt: z.string(), costSoFar: z.string() }).optional(),
@@ -116,6 +166,8 @@ export const NodeViewSchema = z.object({
   fixingEta: z.number().optional(),
   /** 「缺：会画图」——宿主没有这项本事。 */
   missingTools: z.array(z.string()).optional(),
+  /** 这位队员身上的活（W87）。没有活、也不在等锁才是“空闲”。必填，同 locks。 */
+  tasks: z.array(TaskViewSchema),
   can: z.object({ talk: z.boolean(), annotate: z.boolean(), depart: z.boolean(), requirements: z.boolean() }),
 })
 export type NodeView = z.infer<typeof NodeViewSchema>
@@ -447,6 +499,11 @@ export const CommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('negotiation.grant'), payload: z.object({ id: NegotiationIdSchema, rounds: z.number().int().positive() }) }),
   z.object({ type: z.literal('negotiation.talk'), payload: z.object({ id: NegotiationIdSchema, text: z.string().min(1) }) }),
   z.object({ type: z.literal('negotiation.pause'), payload: z.object({ id: NegotiationIdSchema }) }),
+  // 任务与锁（contracts §3.9，W87）：用户在“在等锁”的活上能按的三下，外加重新排队
+  z.object({ type: z.literal('task.stop'), payload: z.object({ taskId: TaskIdSchema }) }),
+  z.object({ type: z.literal('task.reassign'), payload: z.object({ taskId: TaskIdSchema, to: NodeIdSchema }) }),
+  z.object({ type: z.literal('task.shelve'), payload: z.object({ taskId: TaskIdSchema }) }),
+  z.object({ type: z.literal('task.resume'), payload: z.object({ taskId: TaskIdSchema }) }),
   // 认知与回流
   z.object({ type: z.literal('pit.return'), payload: z.object({ pitId: AnnotationIdSchema }) }),
   z.object({ type: z.literal('pit.keepLocal'), payload: z.object({ pitId: AnnotationIdSchema }) }),

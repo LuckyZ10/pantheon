@@ -239,6 +239,62 @@ export const NegotiationRecordSchema = z.object({
 })
 export type NegotiationRecord = z.infer<typeof NegotiationRecordSchema>
 
+// ---------- 任务与锁（hypergraph-model §2.10，W87） ----------
+/** 锁的四种：这位队员的会话 / 图上的一样东西 / 共用的工作树 / 在场名额。 */
+export const LeaseKindSchema = z.enum(['teammate', 'fact', 'workspace', 'capacity'])
+export type LeaseKind = z.infer<typeof LeaseKindSchema>
+
+/** 一件活的四种真实样子 + 先放着。“派了”和“动了”是两回事，这里分清。 */
+export const TaskDeliverySchema = z.enum(['waiting-lock', 'delivered', 'running', 'done', 'shelved'])
+export type TaskDelivery = z.infer<typeof TaskDeliverySchema>
+
+/** 一把锁 = 一样东西被一件活占着。target 不透明：会话编号 / Anchor 的 JSON / 'shared' / 'capacity'。 */
+export const LeaseSchema = z.object({
+  kind: LeaseKindSchema,
+  target: z.string(),
+  taskId: id(),
+  since: at(),
+})
+export type Lease = z.infer<typeof LeaseSchema>
+
+export const WriteScopeSchema = z.object({
+  /** 图上要改的东西：某根线的约定、某条批注……派活时声明，之后不改。 */
+  facts: z.array(AnchorRecordSchema),
+  /** own = 只写自己的文件夹；shared = 要写队伍共用的那棵树。 */
+  workspace: z.enum(['own', 'shared']),
+})
+export type WriteScope = z.infer<typeof WriteScopeSchema>
+
+export const TaskRecordSchema = z.object({
+  id: id(),
+  sheetId: id(),
+  /** 谁派的：队长，或用户直接派。 */
+  by: id(),
+  /** 干这件活的队员。 */
+  assignee: id(),
+  /** 人话：「重排第 3 页」。 */
+  title: z.string(),
+  /** 做好了沿哪根线交回去。 */
+  edgeId: id().optional(),
+  writeScope: WriteScopeSchema,
+  delivery: TaskDeliverySchema,
+  /** 只有 done 时有。 */
+  outcome: z.enum(['handed-over', 'stopped', 'failed']).optional(),
+  /** 没做成 / 叫停时的人话原因，给用户看。 */
+  note: z.string().optional(),
+  /** 在等哪把锁、谁占着、排第几、等了多久。只在 waiting-lock 时有。target 是那把锁的 target，投影和队首都靠它对上，不反推。 */
+  waitingFor: z
+    .object({ kind: LeaseKindSchema, target: z.string(), holderName: z.string(), position: z.number().int().positive(), since: at() })
+    .optional(),
+  /** 此刻占着的锁。waiting-lock 时为空。 */
+  leases: z.array(LeaseSchema),
+  /** 已投递的那张任务单在队员会话里的编号；没确认收到就不算已投递。 */
+  promptMessageId: id().optional(),
+  since: at(),
+  updatedAt: at(),
+})
+export type TaskRecord = z.infer<typeof TaskRecordSchema>
+
 // ---------- 改动（只追加的流水） ----------
 export const ChangeActorSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('user') }),
@@ -310,12 +366,20 @@ export const ChangeKindSchema = z.enum([
   'flow.user-said',
   'flow.node-said',
   'flow.problem',
+  // 流 · 任务与锁（§2.10 第 6 条：拿锁、放锁、换人都记一条，重启从 changes 重建）
+  'task.assigned',
+  'task.delivered',
+  'task.started',
+  'task.done',
+  'task.reassigned',
+  'task.shelved',
+  'task.resumed',
 ])
 export type ChangeKind = z.infer<typeof ChangeKindSchema>
 
 /** 一笔要落盘的写：放进一条记录，或者删掉一条。 */
 export const WriteSchema = z.object({
-  table: z.enum(['sheets', 'nodes', 'roles', 'edges', 'domains', 'annotations', 'negotiations', 'mother']),
+  table: z.enum(['sheets', 'nodes', 'roles', 'edges', 'domains', 'annotations', 'negotiations', 'tasks', 'mother']),
   key: id(),
   /** 没有就是删。 */
   value: z.unknown().optional(),
@@ -419,6 +483,7 @@ export const PANTHEON_TABLES = {
   domains: DomainRecordSchema,
   annotations: AnnotationRecordSchema,
   negotiations: NegotiationRecordSchema,
+  tasks: TaskRecordSchema,
   changes: ChangeRecordSchema,
   mother: MotherRecordSchema,
   meta: MetaRecordSchema,
