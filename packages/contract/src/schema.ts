@@ -278,6 +278,23 @@ export const NegotiationViewSchema = z.object({
 export type NegotiationView = z.infer<typeof NegotiationViewSchema>
 
 // ---------- 2. 读：界面开口要 ----------
+/**
+ * 一位队长的负荷（negotiation-runtime §3.9，W87）。三个数由内核从活的真相算，不另存：
+ * unreadReports = 收件箱里此刻躺着的；openDelegations = 派出去没完成的活；
+ * silenceSeconds = 距上次干完一轮多久（只在还有没读的回报时才有意义）。
+ */
+export const CaptainLoadSchema = z.object({
+  unreadReports: z.number().int().nonnegative(),
+  openDelegations: z.number().int().nonnegative(),
+  silenceSeconds: z.number().int().nonnegative(),
+  /** ok 正常；watch 留意（“队长有点忙”）；over 过载（“需要母体”，内核已报给母体队长）。 */
+  level: z.enum(['ok', 'watch', 'over']),
+})
+export type CaptainLoad = z.infer<typeof CaptainLoadSchema>
+
+// 第一周的线（§3.9）的数字在内核里判（packages/core/src/captain-load.ts 是唯一出处）；
+// 界面不自己算，照抄 level。这里不放运行时的值——本包只出类型（见 index.ts）。
+
 export const SheetSummarySchema = z.object({
   id: SheetIdSchema,
   name: z.string(),
@@ -296,6 +313,8 @@ export const SheetSummarySchema = z.object({
   inherited: z.number().int().nonnegative(),
   openedAt: z.string(),
   isMother: z.boolean(),
+  /** 这位队长的负荷（W87）。必填：忘了算要当场暴露，不悄悄显示“一切正常”。 */
+  captain: CaptainLoadSchema,
 })
 export type SheetSummary = z.infer<typeof SheetSummarySchema>
 
@@ -369,6 +388,8 @@ export const MotherViewSchema = z.object({
   lessons: z.array(LessonViewSchema),
   newLessonCount: z.number().int().nonnegative(),
   skills: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), source: z.string() })),
+  /** 母体督察各队长的全貌（W87）。必填，同 SheetSummary.captain。 */
+  captains: z.array(CaptainLoadSchema.extend({ sheetId: SheetIdSchema, name: z.string() })),
 })
 export type MotherView = z.infer<typeof MotherViewSchema>
 

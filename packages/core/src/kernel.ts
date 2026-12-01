@@ -11,6 +11,7 @@
  */
 import type {
   AnnotationView,
+  CaptainLoad,
   ChangeId,
   CommandEnvelope,
   CommandReceipt,
@@ -50,6 +51,7 @@ import type {
   Write,
 } from './model.ts'
 import { FLOW, isMajor, isUndoableKind, logKindOf } from './changes.ts'
+import { describeCaptainLoad, judgeCaptainLoad, shouldReport } from './captain-load.ts'
 import { firstBlocked, grant, heldIndex, wantedLeases } from './locks.ts'
 import { MOTHER_ID, initialMotherRecords, motherKey, motherSheet } from './mother.ts'
 import { excerpt, named, say, toolLabel, LEASE_KIND_LABEL, type Said } from './plain.ts'
@@ -182,6 +184,11 @@ export class Kernel implements PantheonBackend {
   private readonly nodeBySession = new Map<string, NodeRecord>()
   /** 队员刚才在干什么（一句话，角标后面跟着）。 */
   private readonly activity = new Map<string, string>()
+  /** 这位队员上次干完一轮（running → idle）的时刻。督察队长的静默用（§3.9）。只在内存里：
+   *  它只在“还有没读的回报”时才有意义，重启后没未读的就不算；有未读的从重启起算，偏保守、不冤枉人。 */
+  private readonly lastTurnEndAt = new Map<string, number>()
+  /** 每张图纸的队长上次报“过载 / 缓解”的级别和时刻（§3.9 不刷屏）。 */
+  private readonly loadReported = new Map<string, { level: CaptainLoad['level']; at: number }>()
   /** 这位队员的会话里，内核加的几句说明（遇到了问题之类）。 */
   private readonly systemNotes = new Map<string, ConversationMessage[]>()
   /** 这位队员的会话里见到过的最大 seq：系统说明拿它加一小步排进对话（契约 §12.2 混排）。 */
@@ -210,6 +217,7 @@ export class Kernel implements PantheonBackend {
       annotationsOf: (sheetId) => self.listIndexed(sheetId, 'annotations') as AnnotationRecord[],
       negotiationsOf: (sheetId) => self.listIndexed(sheetId, 'negotiations') as NegotiationRecord[],
       tasksOf: (sheetId) => self.listIndexed(sheetId, 'tasks') as TaskRecord[],
+      captainLoadOf: (sheetId) => self.captainLoadOf(sheetId),
       domainsOfNode: (nodeId) => (self.nodeDomains.get(nodeId) ?? []).map((id) => self.store.domains.get(id) as DomainRecord),
       motherDomain: (id) => allOf(self.store.mother).find((r): r is Extract<typeof r, { kind: 'domain' }> => r.kind === 'domain' && r.id === id),
       allSheets: () => allOf(self.store.sheets).sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt)),
@@ -576,7 +584,7 @@ export class Kernel implements PantheonBackend {
         lessons.push({ id: record.id, pit: record.pit, fix: record.fix, fromSheetName: this.store.sheets.get(record.fromSheet)?.name ?? '一支队伍', usedBy: record.usedBy.map((u) => ({ sheetName: this.store.sheets.get(u.sheetId)?.name ?? '一支队伍', how: u.how })), version: record.version })
       }
     }
-    return { domains, lessons, newLessonCount: 0, skills }
+    return { domains, lessons, newLessonCount: 0, skills, captains: this.captainLoads() }
   }
 
   private readLog(args: Record<string, string>): LogEntry[] {
@@ -1394,8 +1402,15 @@ export class Kernel implements PantheonBackend {
     if (!status.running) this.activity.delete(node.id)
     // 宿主报这位队员在干活：它身上已投递的活转 running（W87）。
     if (status.running) this.markRunning(node.sheetId, node.id)
+    // 队长干完一轮（running → idle）：记下时刻，督察的“静默”从这儿算（§3.9）。
+    else this.lastTurnEndAt.set(node.id, Date.parse(this.clock.now()))
     this.pushChange(node.sheetId)
     void this.pushConversation(node)
+    // 顺手过一遍督察：几个数、一次比较，便宜。过线才记才报，不刷屏。
+    const sheet = this.store.sheets.get(node.sheetId)
+    if (sheet !== undefined) void this.superviseCaptain(sheet).catch((error: unknown) => {
+      this.log.error(`kernel: could not supervise the captain of ${node.sheetId}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+    })
   }
 
   private onAgentMessage(sessionId: string, message: ConversationMessage): void {
@@ -2079,6 +2094,124 @@ export class Kernel implements PantheonBackend {
         .filter((t) => t.delivery === 'waiting-lock' && t.waitingFor !== undefined)
         .map((t) => ({ waiting: t.title, who: nameOf(t.assignee), waitingFor: `${LEASE_KIND_LABEL[t.waitingFor!.kind]}`, holder: t.waitingFor!.holderName, position: t.waitingFor!.position })),
     ])
+  }
+
+  // ================================================================
+  // 母体督察队长（negotiation-runtime §3.9，W87 第 3 块）
+  // 内核记账、过线自动报；母体队长拿到数字再决定，不靠转述。
+  // ================================================================
+
+  /**
+   * 这张图纸队长的三个数 + 级别。都从活的真相算，不另存：
+   *   unreadReports    收件箱里此刻躺着的（宿主的 Inbox）
+   *   openDelegations  派出去没完成的活（tasks 表）
+   *   silenceSeconds   距上次干完一轮多久；正在跑是 0；读不到是 undefined（不算静默，不拿 0 冒充“刚干完”）
+   */
+  captainLoadOf(sheetId: string): CaptainLoad {
+    const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain')
+    if (captain === undefined) return { unreadReports: 0, openDelegations: 0, silenceSeconds: 0, level: 'ok' }
+    const unread = this.agents.inboxSize === undefined ? 0 : (this.agents.inboxSize(refOf(captain)) ?? 0)
+    const open = this.ctx.tasksOf(sheetId).filter((t) => t.delivery === 'waiting-lock' || t.delivery === 'delivered' || t.delivery === 'running').length
+    let silence: number | undefined
+    if (this.agents.status(refOf(captain)).running) silence = 0
+    else {
+      const last = this.lastTurnEndAt.get(captain.id)
+      // 从没见过它干完一轮（比如刚重启、或它一直是冷的）：读不到就是 undefined，不编。
+      if (last !== undefined) silence = Math.max(0, Math.floor((Date.parse(this.clock.now()) - last) / 1000))
+    }
+    return judgeCaptainLoad({ unreadReports: unread, openDelegations: open, silenceSeconds: silence })
+  }
+
+  /** 每张图纸队长的负荷，给母体（MotherView.captains）。 */
+  captainLoads(): Array<CaptainLoad & { sheetId: string; name: string }> {
+    return this.ctx.allSheets()
+      .filter((s) => s.id !== MOTHER_ID)
+      .map((s) => ({ sheetId: s.id, name: s.name, ...this.captainLoadOf(s.id) }))
+  }
+
+  /**
+   * 队长的负荷变了：过线就记一条 captain.load、给母体队长发一条；不刷屏（§3.9）。
+   * 报的是数字不是评价，怎么处置是母体队长的事。每次图纸有动静时调一遍，便宜的。
+   */
+  private async superviseCaptain(sheet: SheetRecord): Promise<void> {
+    // 整段进图纸的队：判级、记 lastReported、记改动要在同一个队列条目里，
+    // 不然两次状态事件并发会重复报。里面用的是 commitInQueue（已在队里）。
+    await this.enqueue(sheet.id, async () => {
+      const load = this.captainLoadOf(sheet.id)
+      const last = this.loadReported.get(sheet.id)
+      const now = Date.parse(this.clock.now())
+      const verdict = shouldReport(load.level, last, now)
+      if (verdict === 'quiet') return
+      this.loadReported.set(sheet.id, { level: load.level, at: now })
+      const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === 'captain')
+      const said = verdict === 'eased'
+        ? say(named(captain?.name ?? '队长'), '缓过来了', sheet.name, `「${sheet.name}」的队长缓过来了`)
+        : say(named(captain?.name ?? '队长'), '压不住了', sheet.name, describeCaptainLoad(sheet.name, load))
+      // 记改动：流，不可撤销，进过程记录。
+      // 节流靠内存里的 loadReported（上面）：重启后它是空的，仍过载的队长会再报一次——这是有意的，
+      // 重启后母体队长该知道现状；改动流里留着以前报过的记录，但不拿它来去重。
+      await this.commitInQueue(sheet, () => ({ kind: 'captain.load' as const, by: { kind: 'system' as const }, said, writes: [] }), false)
+      // 过载和“缓解了”都要发给母体队长（§3.9“回到线下报一次‘缓解了’”）：它收到过“压不住了”，
+      // 有权知道缓过来了——不然它会一直以为那队长还压着，可能白派个人去。
+      // 给母体队长发一条。它在另一棵树里，宿主的 sendMessage 到不了，内核用自己的端口直接投递到它的会话。
+      const mother = this.tryMotherCaptain()
+      if (mother?.sessionId === undefined) {
+        this.log.error(`kernel: captain of "${sheet.id}" ${verdict === 'eased' ? 'eased' : 'is overloaded'} but the mother has no captain to tell: ${said.text}`)
+        return
+      }
+      const text = verdict === 'eased'
+        ? `${markerText({ kind: 'notice' })} [督察] 「${sheet.name}」的队长缓过来了。`
+        : `${markerText({ kind: 'notice' })} [督察] ${describeCaptainLoad(sheet.name, load)} 可用 captain_load 工具看全貌。`
+      try {
+        await this.agents.send(refOf(mother), text, { kind: 'notice' })
+      } catch (error) {
+        // 账记了、人没通知到：要出声，不悄悄过去。
+        this.log.error(`kernel: could not tell the mother captain about "${sheet.id}" (${verdict}): ${String(error)}`)
+      }
+    })
+  }
+
+  /** 母体图纸的队长是谁；找不到回 undefined、不抛。督察用：找不到母体队长该出声，但不该把状态事件带崩。 */
+  private tryMotherCaptain(): NodeRecord | undefined {
+    try {
+      return this.motherCaptain()
+    } catch {
+      return undefined
+    }
+  }
+
+  /** 队长自己喊“我压不住了，卡在……”（escalate_load 工具）。同一条通道送到母体队长，不改账。 */
+  async escalateLoad(sessionId: string, reason: string): Promise<{ sent: boolean }> {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined || node.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能喊压不住了', '跟队长说'))
+    const sheet = this.store.sheets.get(node.sheetId)
+    if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
+    const load = this.captainLoadOf(sheet.id)
+    const said = say(named(node.name), '喊了压不住了', sheet.name, `${named(node.name)}说压不住了：${excerpt(reason)}`)
+    await this.enqueue(sheet.id, () => this.commitInQueue(sheet, () => ({ kind: 'captain.load' as const, by: { kind: 'node' as const, id: node.id }, said, writes: [] }), false))
+    const mother = this.tryMotherCaptain()
+    if (mother?.sessionId === undefined) {
+      this.log.error(`kernel: ${node.name} escalated load but the mother has no captain to tell: ${reason}`)
+      return { sent: false }
+    }
+    await this.agents.send(refOf(mother), `${markerText({ kind: 'notice' })} [督察] ${named(node.name)}自己喊压不住了：${reason}。此刻${describeCaptainLoad(sheet.name, load)}`, { kind: 'notice' })
+    return { sent: true }
+  }
+
+  /** 母体队长用：每张图纸队长的三个数（captain.load 工具的数据）。督察靠它，不靠转述。 */
+  async captainLoadSheet(sessionId: string, sheetId?: string): Promise<Array<Record<string, unknown>>> {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
+    const isMotherCaptain = this.tryMotherCaptain()?.id === node.id
+    if (!isMotherCaptain && node.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能看负荷', '跟队长说'))
+    // 母体队长看全貌；别的队长只看自己那张。
+    const rows = isMotherCaptain ? this.captainLoads() : this.captainLoads().filter((r) => r.sheetId === node.sheetId)
+    return rows.filter((r) => sheetId === undefined || r.sheetId === sheetId).map((r) => ({
+      sheetId: r.sheetId, name: r.name, unreadReports: r.unreadReports, openDelegations: r.openDelegations,
+      silenceSeconds: r.silenceSeconds, level: r.level,
+      waiting: this.ctx.tasksOf(r.sheetId).filter((t) => t.delivery === 'waiting-lock').map((t) => ({ task: t.title, who: named(this.store.nodes.get(t.assignee)?.name ?? '一位队员'), for: t.waitingFor?.holderName ?? '', position: t.waitingFor?.position ?? 0 })),
+      locks: [...heldIndex(this.ctx.tasksOf(r.sheetId)).entries()].map(([key, holder]) => ({ lock: key, heldBy: named(this.store.nodes.get(holder.assignee)?.name ?? '一位队员') })),
+    }))
   }
 
   private nextAccent(sheetId: string): Accent {

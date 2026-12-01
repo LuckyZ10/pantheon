@@ -24,7 +24,7 @@ function makeBackend(): PantheonBackend & { emit(push: Push): void; commands: un
     commands: [],
     emit(push) { for (const l of [...listeners]) l(push) },
     async read(op) {
-      if (op === 'listSheets') return [{ id: 'pantheon', name: '万神殿', purpose: '造平台、造团队', status: 'idle', statusLabel: '一切正常', counts: { working: 0, negotiating: 0, needsYou: 0, freshLessons: 0, pendingPits: 0 }, members: [], domains: 0, inherited: 3, openedAt: '2026-11-30T00:00:00.000Z', isMother: false }] satisfies SheetSummary[]
+      if (op === 'listSheets') return [{ id: 'pantheon', name: '万神殿', purpose: '造平台、造团队', status: 'idle', statusLabel: '一切正常', counts: { working: 0, negotiating: 0, needsYou: 0, freshLessons: 0, pendingPits: 0 }, members: [], domains: 0, inherited: 3, openedAt: '2026-11-30T00:00:00.000Z', isMother: false, captain: { unreadReports: 0, openDelegations: 0, silenceSeconds: 0, level: 'ok' } }] satisfies SheetSummary[]
       throw new Error(`read ${op} is not part of this test`)
     },
     async command(envelope) {

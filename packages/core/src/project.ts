@@ -6,6 +6,7 @@
  */
 import type {
   AnnotationView,
+  CaptainLoad,
   DomainView,
   EdgeView,
   LockView,
@@ -40,6 +41,8 @@ export interface ViewContext {
   negotiationsOf(sheetId: string): NegotiationRecord[]
   /** 这张图纸的活（W87）。按数据算，没有就是真的没有。 */
   tasksOf(sheetId: string): TaskRecord[]
+  /** 这位队长的负荷（§3.9）：三个数 + 级别，内核判。 */
+  captainLoadOf(sheetId: string): CaptainLoad
   domainsOfNode(nodeId: string): DomainRecord[]
   motherDomain(id: string): MotherDomain | undefined
   /** 图册里所有图纸，按顺序（母体排最后）。 */
@@ -450,5 +453,7 @@ export function projectSummary(ctx: ViewContext, sheet: SheetRecord): SheetSumma
     inherited: domains.filter((d) => d.origin.kind === 'inherited').length,
     openedAt: sheet.openedAt ?? sheet.updatedAt,
     isMother: sheet.id === MOTHER_ID,
+    // 母体没有队长（只有定义表，没有锁、没有活），负荷就是 ok——不是说它没事，是它没这个概念。
+    captain: sheet.id === MOTHER_ID ? { unreadReports: 0, openDelegations: 0, silenceSeconds: 0, level: 'ok' } : ctx.captainLoadOf(sheet.id),
   }
 }

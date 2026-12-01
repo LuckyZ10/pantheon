@@ -85,6 +85,11 @@ export interface AgentPort {
    * 读不到就回 undefined——内核据此不排 capacity 锁，不拿假数字冒充上限。
    */
   capacity?(): number | undefined
+  /**
+   * 这位队员的收件箱里此刻躺着几条没处理的（negotiation-runtime §3.9 的 unreadReports）。
+   * 直接读活的收件箱，不另存、不重放——存一份就会和真相打架。读不到回 undefined。
+   */
+  inboxSize?(node: NodeRef): number | undefined
 }
 
 export interface ClockPort {

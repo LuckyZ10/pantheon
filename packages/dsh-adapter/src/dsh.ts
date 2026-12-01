@@ -44,6 +44,8 @@ export interface DshAgent {
   readonly status: 'idle' | 'running'
   readonly session: DshSession
   readonly ctx: DshContext
+  /** 待处理的输入（dsh-agent Inbox）：nextTurn 等各自一轮、nextStep 等下一个步边界。督察队长时数它（§3.9）。 */
+  readonly inbox?: { readonly nextTurn: readonly unknown[]; readonly nextStep: readonly unknown[] }
   followup(message: DshMessage): void
   steer(message: DshMessage): void
   whenIdle(): Promise<void>
