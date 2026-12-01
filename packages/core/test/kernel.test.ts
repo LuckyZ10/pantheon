@@ -839,6 +839,133 @@ test('只有队长能派活；队员没出生不能派（W87）', async () => {
   await assert.rejects(kernel.assignTask('s-captain', { nodeId: 'nobody', title: '派给不存在的人', brief: { what: '', forWhom: '', caresMost: '' } }), /找不到这位队员/)
 })
 
+test('task.stop：任何没做完的活都能叫停；已收尾的拒绝；锁放掉队首接上；告诉队长（§3.9）', async () => {
+  const { kernel, agents, store, members } = await startedTeam()
+  const jia = members[0]!
+  const yi = members[1]!
+  const fact = { kind: 'edge' as const, id: kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!.id }
+  const held = await kernel.assignTask('s-captain', { nodeId: yi.id, title: '乙的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
+  const queued = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '甲等着的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
+  assert.equal(queued.delivery, 'waiting-lock')
+
+  // 叫停在等锁的那件：没送过任务单，不打扰队员；不占锁，队里没它了。
+  agents.sent.length = 0
+  const stopQueued = await kernel.command({ commandId: 'stop-1', sheetId: 'demo', type: 'task.stop', payload: { taskId: queued.taskId } })
+  assert.equal(stopQueued.ok, true)
+  assert.match(stopQueued.note ?? '', /已叫停/)
+  const t2 = store.tasks.get(queued.taskId)!
+  assert.equal(t2.delivery, 'done')
+  assert.equal(t2.outcome, 'stopped')
+  assert.equal(agents.sent.some((s) => s.marker.kind === 'notice' && s.text.includes('不用做了')), false, '在等锁的活没送过，不发“不用做了”')
+  assert.ok(agents.sent.some((s) => s.node.sessionId === 's-captain' && s.text.includes('叫停了')), '要告诉队长')
+
+  // 叫停已送到手里的那件：队员收到“不用做了”，锁放掉。
+  agents.sent.length = 0
+  const stopHeld = await kernel.command({ commandId: 'stop-2', sheetId: 'demo', type: 'task.stop', payload: { taskId: held.taskId } })
+  assert.equal(stopHeld.ok, true)
+  const t1 = store.tasks.get(held.taskId)!
+  assert.equal(t1.outcome, 'stopped')
+  assert.deepEqual(t1.leases, [], '叫停要放锁')
+  assert.ok(agents.sent.some((s) => s.node.sessionId === `s-${yi.id}` && s.marker.kind === 'notice' && s.text.includes('不用做了')), '已送出的要告诉队员')
+
+  // 收尾的不能再叫停——不装成功。
+  const again = await kernel.command({ commandId: 'stop-3', sheetId: 'demo', type: 'task.stop', payload: { taskId: held.taskId } })
+  assert.equal(again.ok, false)
+  assert.equal(again.error?.code, 'conflict')
+})
+
+test('task.stop 叫停占锁的那件：锁放掉，等着的活自动接上（§3.9“队首接上”）', async () => {
+  const { kernel, agents, store, members } = await startedTeam()
+  const jia = members[0]!
+  const yi = members[1]!
+  const fact = { kind: 'edge' as const, id: kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!.id }
+  await kernel.assignTask('s-captain', { nodeId: yi.id, title: '乙占着的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
+  const waiting = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '甲等着的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
+  assert.equal(waiting.delivery, 'waiting-lock')
+
+  agents.sent.length = 0
+  const heldId = [...store.tasks.entries()].map(([, t]) => t).find((t) => t.title === '乙占着的活')!.id
+  const stop = await kernel.command({ commandId: 'stop-holder', sheetId: 'demo', type: 'task.stop', payload: { taskId: heldId } })
+  assert.equal(stop.ok, true)
+  assert.equal(store.tasks.get(waiting.taskId)!.delivery, 'delivered', '叫停占锁的，等着的要自动接上')
+  assert.ok(agents.sent.some((s) => s.marker.kind === 'task' && s.marker.id === waiting.taskId), '队首的任务单真的发出去了')
+  // 同一把锁此刻只有甲占着。
+  const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.locks.find((l) => l.kind === 'fact')?.holderTaskId, waiting.taskId)
+})
+
+test('task.reassign：换人重新排队，原队员被告知；目标没出生/不在了拒绝（§3.9）', async () => {
+  const { kernel, agents, store, members } = await startedTeam()
+  const jia = members[0]!
+  const yi = members[1]!
+  const held = await kernel.assignTask('s-captain', { nodeId: yi.id, title: '乙的活', brief: { what: '', forWhom: '', caresMost: '' } })
+  assert.equal(held.delivery, 'delivered')
+
+  // 换到甲：活回 waiting-lock（甲的 teammate 锁空着 → 当场又拿齐、投递），乙被告知。
+  agents.sent.length = 0
+  const moved = await kernel.command({ commandId: 'move-1', sheetId: 'demo', type: 'task.reassign', payload: { taskId: held.taskId, to: jia.id } })
+  assert.equal(moved.ok, true)
+  assert.match(moved.note ?? '', /改交给「甲」/)
+  const t = store.tasks.get(held.taskId)!
+  assert.equal(t.assignee, jia.id)
+  assert.equal(t.delivery, 'delivered', '甲空着，换过去当场就拿齐')
+  assert.ok(agents.sent.some((s) => s.node.sessionId === `s-${yi.id}` && s.text.includes('交给别人了')), '原队员要知道')
+  assert.ok(agents.sent.some((s) => s.marker.kind === 'task' && s.marker.id === held.taskId && s.node.sessionId === `s-${jia.id}`), '任务单发给新队员')
+
+  // 目标不在图纸上：拒绝，人话。
+  const ghost = await kernel.command({ commandId: 'move-2', sheetId: 'demo', type: 'task.reassign', payload: { taskId: held.taskId, to: 'nobody' } })
+  assert.equal(ghost.ok, false)
+  assert.equal(ghost.error?.code, 'unknown')
+  // 已收尾的活不能换人。
+  await kernel.command({ commandId: 'stop-before-move', sheetId: 'demo', type: 'task.stop', payload: { taskId: held.taskId } })
+  const late = await kernel.command({ commandId: 'move-3', sheetId: 'demo', type: 'task.reassign', payload: { taskId: held.taskId, to: yi.id } })
+  assert.equal(late.ok, false)
+  assert.equal(late.error?.code, 'conflict')
+})
+
+test('task.shelve 只对在等锁的活有效；task.resume 只对放着的有效；不悄悄改成别的动作（§3.9）', async () => {
+  const { kernel, store, members } = await startedTeam()
+  const jia = members[0]!
+  const yi = members[1]!
+  const fact = { kind: 'edge' as const, id: kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!.id }
+  await kernel.assignTask('s-captain', { nodeId: yi.id, title: '占着的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
+  const waiting = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '在等的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
+  const held = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '送到手里的活', brief: { what: '', forWhom: '', caresMost: '' } })
+
+  // 已送出的不能“先放着”——拒绝，并指路“叫停”。
+  const shelveHeld = await kernel.command({ commandId: 'sh-1', sheetId: 'demo', type: 'task.shelve', payload: { taskId: held.taskId } })
+  assert.equal(shelveHeld.ok, false)
+  assert.equal(shelveHeld.error?.code, 'conflict')
+  assert.match(shelveHeld.error?.whatYouCanDo ?? '', /叫停/)
+
+  // 在等锁的能先放着：离开队列，不再占队位。
+  const shelve = await kernel.command({ commandId: 'sh-2', sheetId: 'demo', type: 'task.shelve', payload: { taskId: waiting.taskId } })
+  assert.equal(shelve.ok, true)
+  assert.equal(store.tasks.get(waiting.taskId)!.delivery, 'shelved')
+  assert.equal(store.tasks.get(waiting.taskId)!.waitingFor, undefined)
+
+  // 放着的不能换人、不能再“先放着”。
+  assert.equal((await kernel.command({ commandId: 'sh-3', sheetId: 'demo', type: 'task.shelve', payload: { taskId: waiting.taskId } })).ok, false)
+  const mv = await kernel.command({ commandId: 'mv', sheetId: 'demo', type: 'task.reassign', payload: { taskId: waiting.taskId, to: yi.id } })
+  assert.equal(mv.ok, false)
+  assert.match(mv.error?.whatYouCanDo ?? '', /重新排队/)
+
+  // 没在放着的不用重新排队。
+  assert.equal((await kernel.command({ commandId: 'rs-0', sheetId: 'demo', type: 'task.resume', payload: { taskId: held.taskId } })).ok, false)
+
+  // 重新排队：回到 waiting-lock（还在等乙放锁）。
+  const resume = await kernel.command({ commandId: 'rs-1', sheetId: 'demo', type: 'task.resume', payload: { taskId: waiting.taskId } })
+  assert.equal(resume.ok, true)
+  assert.match(resume.note ?? '', /重新排队/)
+  assert.equal(store.tasks.get(waiting.taskId)!.delivery, 'waiting-lock')
+
+  // 放着的活能叫停（任何没做完的都能）。
+  await kernel.command({ commandId: 'sh-4', sheetId: 'demo', type: 'task.shelve', payload: { taskId: waiting.taskId } })
+  const stopShelved = await kernel.command({ commandId: 'st-shelved', sheetId: 'demo', type: 'task.stop', payload: { taskId: waiting.taskId } })
+  assert.equal(stopShelved.ok, true)
+  assert.equal(store.tasks.get(waiting.taskId)!.outcome, 'stopped')
+})
+
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {
   assert.equal(say('你', '改了', 'x', '把节点挪了一下').text, '把队员挪了一下')
   assert.equal(say('你', '改了', 'x', '连线数据报错了').text, '连线东西遇到一个问题了')

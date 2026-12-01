@@ -24,6 +24,8 @@ export const SMALL: ReadonlySet<ChangeKind> = new Set<ChangeKind>([
 /** 流：只给过程记录看，不可撤销。 */
 export const FLOW: ReadonlySet<ChangeKind> = new Set<ChangeKind>([
   'flow.handed-over', 'flow.hoarded', 'flow.delivered', 'flow.tokens', 'flow.user-said', 'flow.node-said', 'flow.problem',
+  // 任务与锁（contracts §3.9）：拿锁、放锁、换人都是流。“叫停”不能靠“撤销”变成“没叫停过”，只能重派。
+  'task.assigned', 'task.delivered', 'task.started', 'task.done', 'task.reassigned', 'task.shelved', 'task.resumed',
 ])
 
 /**
@@ -44,6 +46,10 @@ export const isUndoableKind = (kind: ChangeKind): boolean => UNDOABLE.has(kind)
 
 /** 过程记录里一条改动算哪一类（contracts.md LogEntry.kind）。 */
 export function logKindOf(kind: ChangeKind): 'busy' | 'ok' | 'talk' | 'need' {
+  // 任务与锁：一条规则盖住全部 task.*，不逐个点名——漏一种就会悄悄落进“ok”。
+  // task.done 归 ok：它有做完/叫停/没做成三种，这里只拿得到 kind 分不清；
+  // “没做成要你看”由别处出声（内核 log.error + 队员角标），不在这假装分得清。
+  if (kind.startsWith('task.')) return kind === 'task.done' ? 'ok' : 'busy'
   if (kind === 'negotiation.opened' || kind === 'negotiation.round' || kind === 'flow.user-said' || kind === 'flow.node-said') return 'talk'
   if (kind === 'negotiation.escalated' || kind === 'node.timeout' || kind === 'flow.problem') return 'need'
   if (kind === 'annotation.created' || kind === 'annotation.status' || kind === 'run.started' || kind === 'flow.handed-over' || kind === 'flow.delivered' || kind === 'flow.hoarded' || kind === 'edge.disconnected' || kind === 'node.born') return 'busy'
