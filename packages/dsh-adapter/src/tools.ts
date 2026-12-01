@@ -1,8 +1,14 @@
 /**
  * 给每位队员挂上内核给它的几样东西（ADR-008：圈的本事 = 在 agent/created 时给它的 agent.ctx 按成员关系注册）。
  *
- *   - 系统提示里的一节：你是谁、管什么、不管什么、给你的要求、你的连线通到谁；
- *   - 三个工具：交活（hand_over）、接批注（ack_annotation）、改好了（resolve_annotation）。
+ *   - 系统提示里的一节：你是谁、管什么、不管什么、给你的要求、你的连线通到谁（见 briefingText）；
+ *   - 队员那套工具（MEMBER_TOOLS，六个）：交活、发起商量、记约定、看商量、接批注、改好了；
+ *   - 队长多一套（CAPTAIN_TOOLS，五个）：派活、看锁和队、仲裁商量、看负荷、上报压不住。
+ *
+ * 这里的工具定义会被宿主真的 defineTool 核一遍，参数写法有它自己的规矩（对象必须明写
+ * additionalProperties；必填只能写成属性自己的 required: true）。写错了不是类型检查能拦的
+ * （dsh-modules.d.ts 里手抄的声明什么都收）——靠 test/tools-mount.test.ts 用宿主真的工具服务把两套都构造、
+ * 注册、按名核对一遍。改了这里的工具，那份测试的清单（MEMBER_TOOLS / CAPTAIN_TOOLS）要一起改。
  *
  * 第一版不收窄队员手里的宿主工具（read/write/bash……）——收窄要一张“逻辑名 → 实际名”的准表，
  * 表不对会让队员出生失败。这是已知缺口，记在 lessons 里。
@@ -24,6 +30,11 @@ const refusal = (error: unknown): string => {
   if (error instanceof KernelError) return `${error.message}${error.whatYouCanDo === undefined ? '' : `（${error.whatYouCanDo}）`}`
   return '这件事没办成。把情况写进你的结果里，让队长知道。'
 }
+
+/** 队员工具的名字，按挂的顺序。挂载之后按它核对：少一个就是没挂上。 */
+export const MEMBER_TOOLS = ['hand_over', 'raise_issue', 'agree', 'negotiation_status', 'ack_annotation', 'resolve_annotation'] as const
+/** 队长比队员多的那几样，按挂的顺序。 */
+export const CAPTAIN_TOOLS = ['task_assign', 'task_status', 'decide_negotiation', 'captain_load', 'escalate_load'] as const
 
 export function memberTools(kernel: Kernel, log: LoggerPort): DshToolDefinition[] {
   const sessionOf = (exec: DshToolExec): string => {
@@ -170,11 +181,21 @@ export function captainTools(kernel: Kernel, log: LoggerPort): DshToolDefinition
         for_whom: { type: 'string', required: true, description: '给谁做的' },
         cares_most: { type: 'string', required: true, description: '最在乎什么' },
         edge_id: { type: 'string', description: '做好了沿哪根线交回去（从那位队员出发的连线编号）' },
+        // 对象必须明写 additionalProperties（宿主的规矩，不写就构造失败）；必填只能写在每个属性自己身上（required: true）。
         write_scope: {
           type: 'object',
+          additionalProperties: false,
           description: '这件活要占什么。不填就是只写它自己的文件夹、不改图上的东西。',
           properties: {
-            facts: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', description: 'edge / node / domain' }, id: { type: 'string' } }, required: ['kind', 'id'] }, description: '图上要改的东西' },
+            facts: {
+              type: 'array',
+              description: '图上要改的东西',
+              items: {
+                type: 'object',
+                additionalProperties: false,
+                properties: { kind: { type: 'string', required: true, description: 'edge / node / domain' }, id: { type: 'string', required: true } },
+              },
+            },
             workspace: { type: 'string', description: 'own（只写自己的文件夹）或 shared（要写队伍共用的那棵树）' },
           },
         },
@@ -280,7 +301,7 @@ export function briefingText(briefing: Briefing): string {
   lines.push('规矩：收到以「[批注 #编号]」开头的话，先调 ack_annotation 回一句，改完调 resolve_annotation。只有用户知道的事，写进你的结果里，让队长去问，不要自己猜。')
   if (briefing.kind === 'captain') {
     lines.push(
-      '你是队长，多三样本事：',
+      '你是队长，多五样本事：',
       '- 派活用 task_assign：一件活一张任务单，在 write_scope 里说清它要占什么。内核先拿锁、拿齐了才送去；拿不到的会排队，不会悄悄跳过。',
       '- 派活前后用 task_status 看锁和队：谁占着什么、谁在等、排第几。',
       '- 商量满了次数会升级给你：能定的用 decide_negotiation 定下来（会写回连线、可撤销）；只有用户知道的事才用宿主的 ask_user_question 去问，不要替用户拿主意。',
@@ -291,15 +312,132 @@ export function briefingText(briefing: Briefing): string {
   return lines.filter((line) => line !== '').join('\n')
 }
 
+/** 给一位 agent 挂工具要用的东西。工具定义只构造一次（见 buildMemberToolkits），这里只拿现成的。 */
 export interface MemberMountOptions {
   ctx: DshContext
   kernel: Kernel
   log: LoggerPort
   /** 还没来得及写进档案的会话（队员刚出生）：先在这里认。 */
   pending: Map<string, string>
+  /**
+   * 两套工具定义。插件启动时构造一次（buildMemberToolkits）；不传就每次挂载现构造——
+   * 只有测试和“还没接上启动流程”的老调用会走这条，正常启动都传。
+   */
+  toolkits?: MemberToolkits
+  /**
+   * 挂过谁、各挂了哪些的账（MemberMounts）：补挂时先照它卸旧的；挂成功记进去。不传就不记账——
+   * 那就没有“卸载时跟着卸”这回事，只有测试里一次性的挂载可以不传。
+   */
+  mounts?: MemberMountsLike
 }
 
-/** 一位 agent 出生或冷恢复：认出它是哪位队员，挂上工具。 */
+/**
+ * 两套工具的定义：队员那套，队长那套（队长 = 队员那套 + 这套）。
+ */
+export interface MemberToolkits {
+  member: DshToolDefinition[]
+  captain: DshToolDefinition[]
+}
+
+/**
+ * 我们在谁身上挂过东西的账（见 MemberMounts）。插件启动时造一本，整个寿命里用同一本——
+ * 插件卸载时照它全卸。测试里每次 rig 造一本。
+ */
+export interface MemberMountsLike {
+  has(sessionId: string): boolean
+  record(sessionId: string, kind: 'captain' | 'worker', disposers: readonly (() => void)[]): void
+  unmount(sessionId: string): void
+}
+
+/**
+ * 把两套工具定义构造出来——插件启动时做一次。
+ * 构造会真的走宿主的 defineTool（参数写得不合它的规矩，这里就抛），所以这是我们最容易出错、
+ * 也最该在启动时暴露的一步：以前它藏在每位 agent 的出生里，抛了被吞成一行日志，
+ * 队长于是拿不到派活的工具，而简报还叫它用。
+ */
+export function buildMemberToolkits(kernel: Kernel, log: LoggerPort): MemberToolkits {
+  const member = memberTools(kernel, log)
+  const captain = captainTools(kernel, log)
+  assertToolNames('memberTools', member, MEMBER_TOOLS)
+  assertToolNames('captainTools', captain, CAPTAIN_TOOLS)
+  return { member, captain }
+}
+
+/** 两套工具各自该有哪些名字——清单和实际造出来的对不上，就是有人改了工具没改清单（或者反过来）。 */
+const assertToolNames = (label: string, built: readonly DshToolDefinition[], expected: readonly string[]): void => {
+  const got = built.map((tool) => tool.name)
+  if (got.length !== expected.length || got.some((name, index) => name !== expected[index])) {
+    throw new Error(`pantheon: ${label} built [${got.join(', ')}] but the mount checklist says [${expected.join(', ')}]`)
+  }
+}
+
+/** 我们在一位 agent 身上挂过的东西：它的种类（进日志和报错的话）和每一样工具的卸下函数。 */
+interface MountedRecord {
+  readonly kind: 'captain' | 'worker'
+  readonly disposers: readonly (() => void)[]
+}
+
+/**
+ * 我们在谁的身上挂过东西：会话编号 → 挂了哪些。
+ *
+ * 为什么要有这本账：工具是经 agent.ctx 挂的，落在 agent 自己的作用域里，归那位 agent 所有——插件卸载时它们不跟着走
+ * （宿主的规矩：卸下函数是 register 返回的那一个，得由挂的人自己收）。所以这本账要由插件的寿命来收：
+ * 卸载时一位一位卸干净；重载时活着的 agent 身上还留着上一回的工具，补挂之前先卸旧的，不然同一个名字在同一作用域里挂两次，
+ * 宿主直接抛，而旧工具连着的是已经关掉的旧内核。
+ */
+export class MemberMounts {
+  private readonly mounted = new Map<string, MountedRecord>()
+  private readonly log: LoggerPort
+
+  constructor(log: LoggerPort) {
+    this.log = log
+  }
+
+  /** 这位 agent 身上有没有我们挂的东西。 */
+  has(sessionId: string): boolean {
+    return this.mounted.has(sessionId)
+  }
+
+  /** 记下这位 agent 身上挂了哪些（挂载成功的才记）。 */
+  record(sessionId: string, kind: MountedRecord['kind'], disposers: readonly (() => void)[]): void {
+    this.mounted.set(sessionId, { kind, disposers })
+  }
+
+  /**
+   * 把这位 agent 身上我们挂过的东西卸掉。没挂过就什么都不做。
+   * 卸的时候某一样失败了不挡住其余的（每一样都要轮到），但要把话留下——最后一起抛。
+   */
+  unmount(sessionId: string): void {
+    const record = this.mounted.get(sessionId)
+    if (record === undefined) return
+    this.mounted.delete(sessionId)
+    const problems: unknown[] = []
+    for (const dispose of record.disposers) {
+      try {
+        dispose()
+      } catch (error) {
+        problems.push(error)
+      }
+    }
+    if (problems.length > 0) throw new Error(`pantheon: could not unmount ${problems.length} of ${record.disposers.length} tools from ${sessionId} (${record.kind}): ${problems.map((problem) => String(problem)).join(' | ')}`)
+    this.log.info(`pantheon: unmounted ${record.disposers.length} tools from ${sessionId} (${record.kind})`)
+  }
+
+  /** 插件卸载：把所有 agent 身上我们挂过的东西全卸掉。一位都不少，每位都轮到；有失败的留在最后一起抛。 */
+  disposeAll(): void {
+    const problems: unknown[] = []
+    for (const sessionId of [...this.mounted.keys()]) {
+      try {
+        this.unmount(sessionId)
+      } catch (error) {
+        problems.push(error)
+      }
+    }
+    if (problems.length > 0) throw new Error(`pantheon: could not unmount tools from ${problems.length} agent(s): ${problems.map((problem) => String(problem)).join(' | ')}`)
+  }
+}
+
+/** 一位 agent 出生或冷恢复：认出它是哪位队员，挂上工具。挂不上就抛——不悄悄过去。 */
 export function mountMember(options: MemberMountOptions, agent: DshAgent): void {
   // 刚出生的会话还没记进档案，先在 pending 里按会话认出它是哪位队员；认出后再问种类。
   const pendingId = options.pending.get(agent.id)
@@ -307,20 +445,57 @@ export function mountMember(options: MemberMountOptions, agent: DshAgent): void 
   const kind = node?.kind ?? (pendingId === undefined ? undefined : options.kernel.nodeKind(pendingId))
   if (node === undefined && pendingId === undefined) return
   options.pending.delete(agent.id)
+  // 同一位身上已经有我们挂过的东西（插件重载时活着的 agent 就是这样）：先卸旧的，再挂新的。
+  // 不卸就挂，同一个名字在同一作用域里宿主直接抛；就算不抛，旧工具连着的也是已经关掉的旧内核。
+  // 卸旧的失败的，不许带病往下挂——卸不干净说明宿主那边的状态和账对不上，出声比悄悄叠一层好。
+  options.mounts?.unmount(agent.id)
+  const toolkits = options.toolkits ?? buildMemberToolkits(options.kernel, options.log)
+  // 队长 = 队员那套 + 队长那套。队员不挂队长那套——工具看得见就该按得动。
+  const wanted = kind === 'captain' ? [...toolkits.member, ...toolkits.captain] : toolkits.member
+  const checklist = wanted.map((tool) => tool.name)
+  // 这里不再写 ctx.tools?.：宿主没有工具服务（inject 没兑现）就出声，不能悄悄跳过。
+  const tools = agent.ctx.tools
+  if (tools === undefined) throw new Error(`pantheon: cannot mount tools on ${agent.id} (${kind}): this agent's ctx has no tools service`)
+  const disposers: (() => void)[] = []
   try {
-    for (const tool of memberTools(options.kernel, options.log)) agent.ctx.tools?.register(tool)
-    // 队长多几样：派活、查锁和队、仲裁。队员不挂——工具看得见就该按得动。
-    if (kind === 'captain') for (const tool of captainTools(options.kernel, options.log)) agent.ctx.tools?.register(tool)
+    for (const tool of wanted) disposers.push(tools.register(tool))
+    // 挂完按名核对：要挂的每一个都得在“这位 agent 看得见的清单”里。register 回了不算数，看得见才算。
+    // 工具是经 agent.ctx.tools 挂的，落在 agent 自己的作用域里；问它看得见什么，就把 agent 自己当 scope 传
+    // （不带 scope 读到的是全局那一层，我们的工具不在那儿）。
+    const visible = new Set(tools.definitions(agent).map((definition) => definition.name))
+    const missing = checklist.filter((name) => !visible.has(name))
+    if (missing.length > 0) {
+      throw new Error(`pantheon: mounted tools on ${agent.id} (${kind}) but ${missing.length} of ${checklist.length} are not visible there: ${missing.join(', ')}`)
+    }
   } catch (error) {
-    // 没挂上工具，这位队员就交不了活：要出声，不能悄悄过去。
-    options.log.error(`pantheon: could not mount member tools on ${agent.id}: ${String(error)}`)
+    // 挂到一半失败：把这一轮已经挂上的卸回去，别在它身上留半套工具（下回重挂会撞重名，人也看不出是半套）。
+    for (const dispose of disposers) {
+      try {
+        dispose()
+      } catch (cleanupError) {
+        options.log.error(`pantheon: could not unmount a half-mounted tool from ${agent.id} (${kind}): ${cleanupError instanceof Error ? (cleanupError.stack ?? cleanupError.message) : String(cleanupError)}`)
+      }
+    }
+    throw error
   }
+  options.mounts?.record(agent.id, kind === 'captain' ? 'captain' : 'worker', disposers)
+  options.log.info(`pantheon: mounted ${checklist.length} tools on ${agent.id} (${kind})`)
 }
 
 /** 插件一装上就登记：以后每位 agent 出生都走 mountMember；系统提示那一节按会话现查。 */
 export function installMemberSupport(options: MemberMountOptions): void {
   const { ctx, kernel } = options
-  ctx.on('agent/created', (payload: { agent: DshAgent }) => { mountMember(options, payload.agent) })
+  ctx.on('agent/created', (payload: { agent: DshAgent }) => {
+    try {
+      mountMember(options, payload.agent)
+    } catch (error) {
+      // 先在我们自己的日志里留下完整的话，再让它抛出去。宿主对 agent/created 的监听是串行等的，
+      // 监听一抛，这位 agent 的出生就失败——这是有意的：带着残缺工具活着的队长（简报叫它用
+      // task_assign，它手里没有）比出生失败更坏。但失败必须留下能查的话，不能只剩宿主一句“创建失败”。
+      options.log.error(`pantheon: could not mount tools on ${payload.agent.id}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+      throw error
+    }
+  })
   ctx.effect(() => ctx.systemPrompt!.section({
     name: 'pantheon-member',
     order: 10200,

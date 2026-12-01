@@ -18,7 +18,7 @@ import { createPantheonRoutes } from '../../contract/src/host.ts'
 import { createDshAgents } from './agents.ts'
 import type { DshAgentRegistry, DshContext } from './dsh.ts'
 import { openPantheonStore } from './storage.ts'
-import { installMemberSupport, mountMember } from './tools.ts'
+import { buildMemberToolkits, installMemberSupport, MemberMounts, mountMember } from './tools.ts'
 import { bootstrapTeam } from './team.ts'
 
 export const name = 'pantheon'
@@ -78,6 +78,8 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
   /** 通道先挂、内核后起：先来订推送的先记着，内核起来再接上。 */
   const listeners = new Set<(push: Push) => void>()
   let kernel: Kernel | undefined
+  /** 我们在哪些 agent 身上挂过工具的账（启动后才有；卸载时照它全卸）。 */
+  let ledger: MemberMounts | undefined
   let closeStore: (() => Promise<void>) | undefined
 
   const ready: Promise<Kernel> = (async () => {
@@ -96,10 +98,20 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     })
     const started = new Kernel({ store: opened.store, agents, log })
     kernel = started
-    installMemberSupport({ ctx, kernel: started, log, pending })
+    // 两套工具在这里构造一次。参数写得不合宿主的规矩，这一步就抛——进了下面 ready.catch，
+    // 宿主日志里是完整的栈，插件如实起不来；而不是每位 agent 出生时各吞一行日志、队长拿不到派活的工具。
+    const toolkits = buildMemberToolkits(started, log)
+    // 我们在哪些 agent 身上挂过工具的账。工具经 agent.ctx 挂，归 agent 的作用域所有，插件卸载时宿主不会替我们卸——
+    // 所以自己记着，卸载时照账全卸（见下面 'pantheon: lifetime' 那一段）。
+    const mounts = new MemberMounts(log)
+    ledger = mounts
+    const mountOptions = { ctx, kernel: started, log, pending, toolkits, mounts }
+    installMemberSupport(mountOptions)
     // 插件重载时宿主里可能已经有活着的 agent：出生事件不会再发一遍，这里补挂一次。
+    // 它们身上可能还留着上一回挂的工具——mountMember 会先照账卸旧的（账是这一回新造的，所以一般没有；
+    // 真正挡住重名的是上一回卸载时卸干净了，见 'pantheon: lifetime'）。
     const agentsService = ctx.get('agents') as DshAgentRegistry | undefined
-    for (const agent of agentsService?.list() ?? []) mountMember({ ctx, kernel: started, log, pending }, agent)
+    for (const agent of agentsService?.list() ?? []) mountMember(mountOptions, agent)
     await started.start()
     for (const listener of listeners) started.subscribe(listener)
     if (config.team !== undefined) {
@@ -112,7 +124,14 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     log.error(`pantheon: could not start: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
   })
 
+  // 卸载时先卸工具、再关内核：工具的卸下函数只是从宿主的登记簿里划掉名字，不碰内核；
+  // 反过来先关内核，一位 agent 正按着的工具会连到一个正在关的内核上。
   ctx.effect(() => () => {
+    try {
+      ledger?.disposeAll()
+    } catch (error) {
+      log.error(`pantheon: could not unmount tools on unload: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+    }
     kernel?.dispose()
     void closeStore?.()
   }, 'pantheon: lifetime')
