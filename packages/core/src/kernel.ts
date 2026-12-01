@@ -2147,7 +2147,9 @@ export class Kernel implements PantheonBackend {
       const said = verdict === 'eased'
         ? say(named(captain?.name ?? '队长'), '缓过来了', sheet.name, `「${sheet.name}」的队长缓过来了`)
         : say(named(captain?.name ?? '队长'), '压不住了', sheet.name, describeCaptainLoad(sheet.name, load))
-      // 记改动：流，不可撤销，进过程记录。重启不重报已记过的那次（按改动序号去重）。
+      // 记改动：流，不可撤销，进过程记录。
+      // 节流靠内存里的 loadReported（上面）：重启后它是空的，仍过载的队长会再报一次——这是有意的，
+      // 重启后母体队长该知道现状；改动流里留着以前报过的记录，但不拿它来去重。
       await this.commitInQueue(sheet, () => ({ kind: 'captain.load' as const, by: { kind: 'system' as const }, said, writes: [] }), false)
       // 过载和“缓解了”都要发给母体队长（§3.9“回到线下报一次‘缓解了’”）：它收到过“压不住了”，
       // 有权知道缓过来了——不然它会一直以为那队长还压着，可能白派个人去。
