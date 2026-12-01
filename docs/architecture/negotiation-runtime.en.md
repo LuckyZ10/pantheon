@@ -20,7 +20,8 @@
 - **There is only one path for a pitfall to flow back to the Mother.** The captain distills it → you take a look → the Mother accepts it → other blueprints receive it the next time they inherit.
 - **Whenever you are asked for a name, there is always one option: “Pick one for me for now”.** If you do not feel like typing, you do not get stuck. (Apollo 4)
 - **Assigned is not the same as moving, and the blueprint tells them apart.** A task has four states: delivered, waiting for a lock, running, done. One waiting for a lock says whose it waits for and in what position; you can stop it, reassign it, or let it do something else first. There is no more false "idle". (Pantheon 2)
-- **When a captain is overwhelmed, the Mother knows.** The kernel keeps books for every captain: how many reports are unread, how many tasks are still out, how long it has been silent. Past the line it reports automatically to the Mother's captain, who sends help or reassigns, without waiting for anyone to notice. (Pantheon 3)
+- **When a captain is overwhelmed, the Mother knows.** The platform looks at three numbers for every captain: how many items in its inbox are unread, how many tasks are still out, how long it has been silent. A number it cannot read says “unknown”, never 0. Past the line it reports automatically to the Mother's captain, who sends help or reassigns, without waiting for anyone to notice. (Pantheon 3)
+- **One blueprint runs one round at a time.** While the previous run is still busy, or after you press “Stop for now”, “Try it” is not enabled and the reason is written beside it. To add a word, just talk to the captain. (Added 2026-12-01)
 
 ---
 
@@ -56,8 +57,8 @@ A blueprint's state is derived: it is worked out from the teammates and the sess
 
 | State | What the interface says | When it is entered |
 |---|---|---|
-| `idle` | Everything is normal · N teammates waiting for work | Nobody is working, nobody is talking things out, nothing needs you |
-| `working` | N teammates are working · Nothing you need to do | At least one teammate is working |
+| `idle` | Everything is normal · N teammates waiting for work | Nobody is working, nobody is talking things out, nothing needs you, and no task is still out (none waiting for a lock, delivered, or running) |
+| `working` | N teammates are working · Nothing you need to do | At least one teammate is working, **or some tasks have been assigned but not started** (waiting for a lock, just delivered). In the second case the status bar says “N tasks not started yet · Nothing you need to do”, not “Everything is normal” (added 2026-12-01, W119) |
 | `negotiating` | Talking out N things · Nothing you need to do | At least one session of talking things out is in progress, and nobody needs you |
 | `needs-you` | There is something you need to decide | A session of talking things out has gone over its rounds and the captain cannot decide; or a question is waiting for you |
 | `paused` | Paused for now | You pressed “Pause for now” |
@@ -90,10 +91,24 @@ Priority: `needs-you` > `paused` > `negotiating` > `working` > `done` > `idle`. 
 ```
 Kernel: run.start(sheetId, { input })
   ├─ Sends the captain one message: “Start a round. The user's request: <original text>. Samples: <...>”
-  └─ The captain decides on its own how to assign the work: for each teammate it calls task.assign(nodeId, { what, forWhom, caresMost, deadline?, budget?, costCap? })
+  └─ The captain decides on its own how to assign the work: for each teammate it calls task_assign(nodeId, { what, forWhom, caresMost, deadline?, budget?, costCap? })
 ```
 
 The kernel **does not assign work on the captain's behalf**. The captain is a real agent: it reads the team's agreements and decides by itself who goes first and who goes next.
+
+**One blueprint runs one round at a time** (added 2026-12-01, W119). When a round starts and when it does not is **derived from the blueprint's status** (§1); there is no second set of rules:
+
+| The blueprint's status right now | Pressing “Try it” | What the kernel does |
+|---|---|---|
+| `idle`, `done` | Starts | Sends the captain “Start a round”. `run.started` is recorded only once the message is delivered; if the previous round went quiet without being closed, a `run.finished` (not completed) is recorded first, then the new one |
+| `working`, `negotiating` | Does not start | Answers `sheet-busy`: “The previous run is still going; wait for it to finish or stop it for now” |
+| `needs-you` | Does not start | Answers `needs-you`: “There is one thing waiting for your decision” |
+| `paused` | Does not start | Answers `sheet-paused`: “This blueprint is stopped for now; press “Continue” and try again” |
+| `assembling` | Does not start | Answers `assembling` (the captain is not born yet, so the message cannot be delivered) |
+
+- Whether “Try it” is enabled in the interface, and why it is not, is **the same judgement** as the receipt here: contracts §1 `canRun` / `cantRun`, §3.1. The interface does not derive it from the status itself.
+- **To add a word, do not use “Try it”**: talk to the captain directly (`node.talk`); it decides how to fit it in. This works while stopped too — “you can talk to any teammate at any time” is not blocked by the table above.
+- A second round is not accepted while one is running because tasks and locks would tangle: task slips from both rounds would queue in the same line with no way to tell which round each belongs to.
 
 ### 2.2 How a piece of work is handed from A to B
 
@@ -117,14 +132,14 @@ A teammate with no outgoing line is an end point. When every end-point teammate 
 
 ### 2.4 Waiting too long
 
-When the `deadline` given by the captain's `task.assign` arrives (if none was given, the Mother's default of 10 minutes applies) and this teammate has neither called `hand_over` nor called `raise_issue` nor said anything → the change `node.timeout` is emitted and the blueprint enters `needs-you`: “‘The illustration teammate’ is taking too long; paused for now. Keep waiting / Have it start over / You take a look”.
+When the `deadline` given by the captain's `task_assign` arrives (if none was given, the Mother's default of 10 minutes applies) and this teammate has neither called `hand_over` nor called `raise_issue` nor said anything → the change `node.timeout` is emitted and the blueprint enters `needs-you`: “‘The illustration teammate’ is taking too long; paused for now. Keep waiting / Have it start over / You take a look”.
 
 ### 2.5 The four states of a task, and locks (added 2026-12-01, Pantheon 2)
 
 The pitfall Pantheon itself hit last night: a task was assigned, the workbench silently skipped it, and the blueprint (and the status) showed "idle". "Assigned" and "moving" are two different things, and the user must tell them apart at a glance. The data is in hypergraph-model §2.10; this section is how it flows.
 
 ```
-Captain: task.assign(nodeId, { what, …, writeScope? })
+Captain: task_assign(nodeId, { what, …, writeScope? })
 Kernel:
   ├─ Create Task{ delivery: 'waiting-lock' }; record change task.assigned (flow)
   ├─ Locks needed = this teammate (teammate) + one per entry of writeScope.facts (fact)
@@ -197,7 +212,7 @@ A round = **the side that raised it says one thing + the other side answers once
 **You can look it up (the second half of Apollo 1)**:
 
 - The user: `NegotiationView.round / budget / elapsed / turns` (already in the contract); clicking the amber bubble on the blueprint shows “Round 2 · Maximum 5 rounds”.
-- **The captain**: it is an agent and does not look at the blueprint. The kernel registers a read-only tool for it, **`negotiation.status(id?)`**, which returns every session of talking things out in progress: who with whom, about which line, which round, what the round limit is, and each side's last sentence. The captain can look it up at any time.
+- **The captain**: it is an agent and does not look at the blueprint. The kernel registers a read-only tool for it, **`negotiation_status(id?)`**, which returns every session of talking things out in progress: who with whom, about which line, which round, what the round limit is, and each side's last sentence. The captain can look it up at any time.
 - Teammates: for the sessions of talking things out they themselves take part in, every forwarded message carries “which round”.
 
 **☆ Must be verified first**: how the kernel reliably obtains “what A answered in this round”. Two routes: read `assistant/message` from the session log (recommended); listen for the `end` frame of `agent/assistant-stream`. Atlas builds a prototype in week 2. If it is not stable, fall back to having both sides use the `reply_negotiation(id, { text })` tool.
@@ -230,7 +245,7 @@ The kernel has recorded round number budget, and neither side has called agree:
 
 The captain has read both sides' ideas:
 
-- **It can decide** (a matter inside the team) → `decide(negotiationId, { decision, reason })`. The kernel records `decided` and writes the agreement back as in 3.4.
+- **It can decide** (a matter inside the team) → `decide_negotiation(negotiationId, { decision, reason })`. The kernel records `decided` and writes the agreement back as in 3.4.
 - **Only the user knows** → `ask_user({ question, options, suggested })`. The kernel turns it into DSH's `ctx.userQuestions.ask()` (the captain is the tree root and has the right), and the blueprint → `needs-you`.
 
 **When the captain is itself one of the sides talking**: the arbitrator is the Mother blueprint's captain (Hermes, captain of the Pantheon team blueprint). The same flow, except that the captain is among the `parties`.
@@ -260,14 +275,20 @@ Item 2 of Apollo's package 1: while the teammates talked things out, the user co
 The escalation chain used to run: teammate → captain → user (ADR-009: only the tree root may ask the user). This section completes the chain in the other direction: **a captain is supervised too, and the supervisor is the Mother's captain** (the captain of the Pantheon team). No supervisor teammate per captain — Pantheon's own Kairos can see but cannot wake anyone, and relying on a person is unreliable. **Supervision relies on data**: the kernel keeps the books, reports automatically past a line, and the Mother's captain decides with the numbers before sending help or reassigning.
 
 ```
-The kernel keeps three numbers for each blueprint's captain (all computed from committed events, replayable after restart; no second copy)
-  unreadReports    reports in this captain's session not yet read
-                   = agent/inbox/inserted − claimed − discarded (the dsh-agent inbox events)
-                   a report = a teammate's hand_over / resolve_annotation / cognition.ack / negotiation reply / task result
+The kernel looks at three numbers for each blueprint's captain. All are computed on every read; nothing is stored separately or expires (corrected 2026-12-01, W123)
+  unreadReports    how many items are lying in this captain's inbox right now — "unread inbox items", not only teammates' reports
+                   reads the host's live inbox directly (the dsh-agent Inbox: nextTurn + nextStep). That is the host's truth; the kernel does not keep a copy or replay it
+                   it holds teammates' hand_over / resolve_annotation / negotiation replies / task results,
+                   and also what you said to the captain directly and notices from the platform. The kernel cannot tell sources apart, so it counts everything and picks none
+                   host cannot read it → null (unknown), never 0
   openDelegations  tasks this captain assigned that have not finished
                    = the count of Tasks with delivery ∈ { waiting-lock, delivered, running }
-  silence          how long since this captain last committed a turn (turn/end)
-                   —— it only counts as "silence" while there are still unread reports; quiet with nothing to do is not a problem
+                   the kernel's own books; rebuilt from the change flow after a restart, so it can always be read
+  silence          = now − the last time the kernel saw this captain finish a turn
+                   —— it only counts as "silence" while there are still unread inbox items; quiet with nothing to do is not a problem
+                   that moment lives only in kernel memory: after a restart it is gone → null, until the captain finishes another turn; 0 never stands in for "just finished"
+What can be replayed after a restart is what was committed: the over-the-line verdicts and notification records (captain.load in the change flow) and the tasks still out.
+The inbox and "last finished at" are not replayed — each has its own source of truth (the host's inbox; the host's agent/status events).
 ```
 
 **The first week's lines** (kept in the `adjustable` settings of the Mother's lead circle `mother/lead`, tunable by the captain and the user; tune from a week of records):
@@ -277,12 +298,15 @@ The kernel keeps three numbers for each blueprint's captain (all computed from c
 | `watch` | `unreadReports ≥ 3`, or `openDelegations ≥ 6` | Records only. The collection card shows a "captain is getting busy" marker. Disturbs nobody |
 | `over` | `unreadReports ≥ 5`, or `openDelegations ≥ 10`, or (`unreadReports ≥ 1` and `silence ≥ 10 minutes`) | Records the change `captain.load` (flow, shown in the activity log). The collection card is marked "needs the Mother". **Sends the Mother's captain one message**: “The captain of ‘Make a PPT’ is sitting on 7 unread reports and 8 tasks not returned, silent for 12 minutes.” |
 
-- **No spam**: report once on crossing the line; while it stays over, at most once more every 30 minutes; once when it drops back. A restart does not re-send a report already recorded (de-duplicated by change sequence).
+- **When a number is unknown** (`null`): that item takes no part in the comparison. If the inbox count is unknown, judge only by the tasks still out; “unknown” is neither a reason to report overload nor a reason to report fine — the level is still given, but the collection card and the message to the Mother's captain carry the “unknown” honestly (“The captain of ‘Make a PPT’ is sitting on an unknown number of unread items and 8 tasks not returned”). The silence rule already presupposes unread inbox items: if the inbox count is unknown, silence is not judged. The message to the Mother's captain still says “N unread reports” today; whether to change it to “inbox items” is wording for Athena and Hermes to settle.
+- **The three numbers are computed on every read**: the `captain_load` tool, the collection index (`SheetSummary.captain`) and the Mother's view (`MotherView.captains`) each compute from their own sources of truth on every read; nothing is cached or expires.
+- **When to check** (decided 2026-12-01, W123): **every change that enters this blueprint's flow checks once, in passing** — a new task assigned, a task starting to wait for a lock, something handed over, a teammate's status changing all count. Checking only on teammate status changes meant nobody noticed silence crossing the line while the whole team was quiet. One clock handles silence: **it runs only while this captain still has unread inbox items or tasks not returned**, and checks once when the silence threshold is reached; with nothing pending there is no clock. This moves into the kernel the principle set for the reminder — do not disturb what is awake; remind only on silence (ADR-016).
+- **No spam**: report once on crossing the line; while it stays over, at most once more every 30 minutes; once when it drops back. “When did we last report” is rebuilt at startup from each blueprint's last `captain.load` in the change flow, so a restart does not re-send a report already sent.
 - **It reports numbers, not judgments**: who, how many, how long. What to do (send help, reassign, let this captain pause) is the Mother's captain's business; the kernel neither decides for it nor assigns work on behalf of the overloaded captain — that is the "leaders only think" rule.
-- **The Mother's captain has a tool for the whole picture**: `captain.load(sheetId?)` returns every captain's three numbers, the waiting tasks and who holds every lock. It decides with the numbers, not from hearsay.
+- **The Mother's captain has a tool for the whole picture**: `captain_load(sheetId?)` returns every captain's three numbers (numbers that cannot be read are `null`; computed on every read), the waiting tasks and who holds every lock. It decides with the numbers, not from hearsay.
 - **A captain can call out too**: `escalate_load(reason)` — the kernel sees only numbers, while the captain itself knows where it is stuck. Same channel to the Mother's captain; the books are not changed.
 - **If the Mother's captain is itself over the line**: Pantheon's own blueprint is marked `needs-you` and asks the user (it is the tree root and may `ask_user`). The chain reaches its end: teammate → captain → the Mother's captain → user.
-- **How it is delivered**: the Mother's captain lives in another tree, out of reach of `subagents.sendMessage` (same tree only). The kernel delivers to its session through its own port (the `[督察 #L]` marker, a standard `UserMessage`, ADR-012); if it is cold, it is woken. Blueprints still never connect directly — this is the kernel's bookkeeping notice, not teammates talking to each other (ADR-013).
+- **How it is delivered**: the Mother's captain lives in another tree, out of reach of `subagents.sendMessage` (same tree only). The kernel delivers to its session through its own port (starting with `[通知] [督察]`, a standard `UserMessage`, ADR-012); if it is cold, it is woken. Blueprints still never connect directly — this is the kernel's bookkeeping notice, not teammates talking to each other (ADR-013).
 
 ---
 
@@ -339,10 +363,10 @@ Leader: “The emphasis is wrong; I care more about B's risk.”
 The user pins a note on the captain → the captain receives it
 
 The captain decides which teammates are concerned (calls trace_downstream(nodeId) to see where this line leads), and for each of them calls:
-   cognition.update(nodeId, { because: 'The leader cares more about B's risk', changed: 'Risk comes first' })
+   cognition_update(nodeId, { because: 'The leader cares more about B's risk', changed: 'Risk comes first' })
 
 Kernel: sends that teammate “Understanding update — because: <because>; what changed: <changed>. Please update your own understanding, then report back.”
-The teammate changes its own understanding and calls cognition.ack(updateId, { myChange: 'what changed in my understanding' })
+The teammate changes its own understanding and calls cognition_ack(updateId, { myChange: 'what changed in my understanding' })
 Kernel: records a CognitionEntry; change cognition.updated (on the blueprint, “Understanding updated — …”, with Undo)
 The captain has collected all the reports and tells you “This time pages 2 and 3 need to be redrawn” → ask_user lets you nod → you nod → work is assigned again, touching only what needs to be touched
 ```
@@ -355,12 +379,12 @@ Two principles: **the captain only sends out update forms and does not change th
 
 ```
 1. When a teammate calls agree with { pit, fix } → Pit{ status: 'filled' }, a green marker on the blueprint
-2. The captain distills it (removing the company name and the project details) and calls pit.propose_return(pitId, { lesson })
+2. The captain distills it (removing the company name and the project details) and calls pit_propose_return(pitId, { lesson })
 3. Kernel: ask_user (sent by the captain) “Send this lesson back to the Mother? Send back / Not now” + detail: <lesson>
    (05 is settled: before it goes back to the Mother, the user takes a look)
 4. The user clicks “Send back” → the Mother creates a Lesson{ fromSheet }; Pit.status = 'returned'
    → change lesson.adopted (Mother) + pit.returned (blueprint)
-   → notifies the captains of all other blueprints “The Mother has just taken in a lesson: <lesson>”; each decides on its own whether to use it (lesson.apply)
+   → notifies the captains of all other blueprints “The Mother has just taken in a lesson: <lesson>”; each decides on its own whether to use it (lesson_apply)
 ```
 
 **Zero direct connections between blueprints.** `Lesson.fromSheet` is for labeling only.
@@ -403,13 +427,15 @@ In the first version, Hermes does this following the incubation brief (Daedalus 
 
 ### 8.4 The platform comes back: a new teammate is born
 
-The user writes on the captain “Add one teammate, to handle the materials for project S” → the captain calls `node.request_birth({ name, duty, charter, bounds, tools, edges })` → it is passed to the Mother → the Mother sends it out with `startActivation` (its parent is this blueprint's captain) → `node.born`.
+The user writes on the captain “Add one teammate, to handle the materials for project S” → the captain calls `node_request_birth({ name, duty, charter, bounds, tools, edges })` → it is passed to the Mother → the Mother sends it out with `startActivation` (its parent is this blueprint's captain) → `node.born`.
 
 ---
 
 ## 9. Tools the kernel registers for agents
 
 They are registered on `agent.ctx.tools` and divided by `kind`. The definitions of the tools are the kernel's entire set of requirements for the agents.
+
+**Tool names are always spelled with underscores** (`hand_over`, `task_assign`, `captain_load`, …), matching the code. Names with a dot are commands the interface sends to the kernel (contracts §3) and change names in the change flow (`task.assigned`, `captain.load`); the three are different things. (Aligned 2026-12-01, W123)
 
 ### 9.1 Teammates' tools
 
@@ -419,30 +445,30 @@ They are registered on `agent.ctx.tools` and divided by `kind`. The definitions 
 | `raise_issue(edgeId, { topic, want })` | | Cannot take it over; start talking it out |
 | `reply_negotiation(id, { text })` | | (☆ fallback) Answer this session of talking things out with one utterance |
 | `agree(negotiationId, { proposal?, pit?, fix? })` | | Agreement reached |
-| `negotiation.status()` | | The sessions of talking things out I am taking part in: which round, what the round limit is |
+| `negotiation_status()` | | The sessions of talking things out I am taking part in: which round, what the round limit is |
 | `ack_annotation(id, { reply, eta? })` | | Note received; answer with one sentence first |
 | `resolve_annotation(id, { summary, changes? })` | | The changes asked for by the note are done |
-| `cognition.ack(updateId, { myChange })` | | What changed in my understanding |
+| `cognition_ack(updateId, { myChange })` | | What changed in my understanding |
 | `handoff_escalate(reason)` | | I cannot decide this piece of work; the user must be asked (written into the result so that the captain asks) |
 
 ### 9.2 The captain's tools (it also has all of the teammates' tools)
 
 | Tool | Parameters | What it does |
 |---|---|---|
-| `task.assign(nodeId, { what, forWhom, caresMost, deadline?, budget?, costCap?, writeScope? })` | | Assign work; one task sheet per teammate. `writeScope` declares what the task occupies (hypergraph §2.10); the kernel takes the locks before sending |
-| `task.status(nodeId?)` | | This blueprint's locks and queues: who holds what, who is waiting, in what position (§2.5) |
-| `task.resume(taskId)` | | Re-queue a task the user set aside |
+| `task_assign(nodeId, { what, forWhom, caresMost, deadline?, budget?, costCap?, writeScope? })` | | Assign work; one task sheet per teammate. `writeScope` declares what the task occupies (hypergraph §2.10); the kernel takes the locks before sending |
+| `task_status(nodeId?)` | | This blueprint's locks and queues: who holds what, who is waiting, in what position (§2.5) |
+| `task_resume(taskId)` | | Re-queue a task the user set aside |
 | `escalate_load(reason)` | | The captain calls out “I can't carry this; I'm stuck on…”, delivered to the Mother's captain (§3.9) |
-| `decide(negotiationId, { decision, reason })` | | Arbitrate a session of talking things out |
+| `decide_negotiation(negotiationId, { decision, reason })` | | Arbitrate a session of talking things out |
 | `ask_user({ question, options, suggested? })` | | Ask the user (turned into DSH's `userQuestions.ask`; the captain is the tree root and has the right) |
-| **`negotiation.status(id?)`** | | **Every session of talking things out in the whole team**: who with whom, about which line, which round, the limit, each side's last sentence. **Apollo 1: where the captain looks up the round count** |
-| `cognition.update(nodeId, { because, changed })` | | Send out an understanding update |
+| **`negotiation_status(id?)`** | | **Every session of talking things out in the whole team**: who with whom, about which line, which round, the limit, each side's last sentence. **Apollo 1: where the captain looks up the round count** |
+| `cognition_update(nodeId, { because, changed })` | | Send out an understanding update |
 | `trace_downstream(nodeId)` | | Where this line leads (to work out who is “concerned”) |
-| `pit.propose_return(pitId, { lesson })` | | After distilling, propose that it flow back |
-| `lesson.apply(lessonId, { how })` | | Apply one of the Mother's lessons to this blueprint |
-| `node.request_birth({ … })` | | Ask for a new teammate to be born (passed to the Mother) |
-| `node.request_depart(nodeId, { handOverTo })` | | Request that one teammate leave |
-| `sheet.handoff_check()` | | Check the directory list before the handoff (8.3) |
+| `pit_propose_return(pitId, { lesson })` | | After distilling, propose that it flow back |
+| `lesson_apply(lessonId, { how })` | | Apply one of the Mother's lessons to this blueprint |
+| `node_request_birth({ … })` | | Ask for a new teammate to be born (passed to the Mother) |
+| `node_request_depart(nodeId, { handOverTo })` | | Request that one teammate leave |
+| `sheet_handoff_check()` | | Check the directory list before the handoff (8.3) |
 
 ### 9.3 The Mother's circle owners' tools
 
@@ -452,7 +478,7 @@ In the first version, the Mother's circle owners are not independent agents; the
 
 | Tool | Parameters | What it does |
 |---|---|---|
-| `captain.load(sheetId?)` | | Every captain's three numbers (unread reports, tasks not returned, how long silent), the waiting tasks, who holds every lock. Supervision relies on it, not on hearsay (§3.9) |
+| `captain_load(sheetId?)` | | Every captain's three numbers (unread inbox items, tasks not returned, how long silent; numbers that cannot be read are null), the waiting tasks, who holds every lock. Computed on every read. Supervision relies on it, not on hearsay (§3.9) |
 
 ---
 
@@ -460,7 +486,7 @@ In the first version, the Mother's circle owners are not independent agents; the
 
 - DSH's `dsh-token-meter` calculates tokens by replaying the session log. At the end of each round, at the end of each session of talking things out, and each time a note has been fixed, the kernel reads the token usage of the teammates concerned once and records it in the change.
 - Converting into money: one “model → unit price” configuration table, empty by default; when it is empty, only tokens are shown (the interface says “Spent N thousand tokens”).
-- Cost ceiling: among the `adjustable` items of the Mother's “AI model management” circle there is one called `costCap` (at `sheet` level). The `costCap` given by the captain's `task.assign` does not exceed it. If it is exceeded → `needs-you`: “Cost has reached the ceiling; continue?”.
+- Cost ceiling: among the `adjustable` items of the Mother's “AI model management” circle there is one called `costCap` (at `sheet` level). The `costCap` given by the captain's `task_assign` does not exceed it. If it is exceeded → `needs-you`: “Cost has reached the ceiling; continue?”.
 
 ---
 
@@ -474,7 +500,7 @@ In the first version, the Mother's circle owners are not independent agents; the
 | `sendMessage` works only within the same tree | `dsh-subagent/src/index.ts:368` | Between blueprints, go through the Mother's data |
 | `startActivation` needs a living parent | `dsh-subagent/src/index.ts:275` | The captain is born first (8.3) |
 | Do not append custom events to the session log | `practices.md` | Everything sent to teammates is a `UserMessage`, with a marker in the text |
-| Depth defaults to 1, and the number present defaults to 8 | `dsh-subagent/src/index.ts:186` | The bundle explicitly configures `maxDepth: 2` and `maxActiveSubagents: 16` |
+| Depth defaults to 1, live slots to 8. **Both are host user settings** (`.volatile()`): the user can change them in the workbench at any time, and user values override what the bundle configures; the host reads the slot limit afresh before every new or cold-resumed activation. Slots have no public reader; depth does (`resolveMaxDepth()`) | `dsh-subagent/src/index.ts:186–198, 239`; README “Activation capacity” | The kernel does not remember “how many slots”; it honours only the host's refusal: a refused task queues on the `capacity` lock (hypergraph-model §2.10 rule 5). Depth is read afresh with `resolveMaxDepth()`. Whether the bundle supplies defaults is the installer's business; the kernel does not depend on it |
 
 ---
 
@@ -482,7 +508,7 @@ In the first version, the Mother's circle owners are not independent agents; the
 
 | Apollo's item | Where it landed | Status |
 |---|---|---|
-| 1 Nowhere to look up the round count | 3.2 The kernel counts; 3.3 the user looks it up + the captain looks it up (`negotiation.status` tool) | ✓ This edition |
+| 1 Nowhere to look up the round count | 3.2 The kernel counts; 3.3 the user looks it up + the captain looks it up (`negotiation_status` tool) | ✓ This edition |
 | 2 The user cannot see the process of talking things out | 3.8 Bubble on the blueprint + panel item by item; data source `Negotiation.rounds` | ✓ This edition; the first version must have it |
 | 3 Files missing at the handoff | 8.3 Check the directory list item by item before `sheet.handoff` | ✓ This edition |
 | 4 When asking for a name, have “Pick one for me for now” ready | 8.1 The description of the `ask_user` tool | ✓ This edition |
@@ -499,6 +525,6 @@ Source: Hermes's architecture notes §1–§3 and the three "to be added" items 
 |---|---|---|
 | 1 With dozens of teammates, how are locks divided | hypergraph §2.10 (tasks, locks, seven rules); this document §2.5 (how it flows); contracts §3.9; ADR-015 | ✓ In this edition. The object of a lock is the task, not the kernel's writes: facts on the blueprint still have exactly one writer |
 | 2 While a teammate waits for a lock, what the user sees and can do | This document §1.1, §2.5 (four states + three actions); contracts §1 `NodeView.tasks`, §3.9; Athena draws the fourth state | ✓ In this edition. "Waiting for a lock" must never be drawn as "idle" |
-| 3 When the captain itself is overloaded, who supervises the captain | This document §3.9 (the Mother supervises captains: three numbers, two lines, `captain.load`), §9.4; contracts §1 `SheetSummary.captain`, §2 `MotherView.captains`; ADR-016 | ✓ In this edition. The chain is completed: teammate → captain → the Mother's captain → user |
+| 3 When the captain itself is overloaded, who supervises the captain | This document §3.9 (the Mother supervises captains: three numbers, two lines, when to check, the `captain_load` tool), §9.4; contracts §1 `SheetSummary.captain`, §2 `MotherView.captains`, §13; ADR-016 | ✓ In this edition. The chain is completed: teammate → captain → the Mother's captain → user |
 
 Like Apollo's four: all three had a place on paper, but **not one did I think of on paper first**.

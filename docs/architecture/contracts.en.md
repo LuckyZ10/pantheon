@@ -32,6 +32,7 @@
 | 6 | **Types are the contract.** Atlas declares and exports every type below with zod; Iris gets them with `import type`. Changing a type = changing the contract = an ADR. | Principle 7. |
 | 7 | **`apiVersion: 1`** is included in every response and push. Incompatible changes increment the version; old fields remain `deprecated` for at least one version. | Principle 7. |
 | 8 | **Placement is decided**: the blueprint page occupies the host's entire `main` area and **has its own conversation panel** (300–380 wide, on the right); the bottom status bar uses the host's `shell.bottom`. It does not use the host's right sidebar. | Athena's `画布在宿主窗口里.html`, recommendation A. |
+| 9 | **Numbers the kernel keeps itself are required; numbers read from the host must be able to say “unknown”**: the type is `number \| null`, and `null` means “not known right now”. When a value cannot be read, write `null`, **never 0** — 0 means “there are none”, which is a false statement. An item that is `null` takes no part in the judgement (the level is still given), and the interface and the backend's sentences say honestly “we don't know”; it is not drawn as fine. (Added 2026-12-01, W119 / W123) | The captain's “unread inbox items” were written as 0 when they could not be read, so an overloaded captain showed “all fine”. A separate `xxxKnown` flag was rejected: two fields get read separately and can contradict each other (“unknown, yet filled in as 0”) |
 
 ---
 
@@ -54,7 +55,12 @@ type SheetView = {
   annotations: AnnotationView[]       // All notes, including pitfalls
   negotiations: NegotiationView[]     // In progress and just ended
   undo: { available: boolean; label: string }   // “Undo: Move ‘the bookkeeping teammate’”
-  canRun: boolean                     // Whether “Try it” is enabled
+  canRun: boolean                     // Whether “Try it” is enabled. Derived from the blueprint's status; the same judgement that admits or refuses run.start (§3.1)
+  cantRun: RunBlocker | null          // Why it is not enabled; null when it can run. Required (added 2026-12-01, W119)
+  //   RunBlocker = 'assembling' | 'is-mother' | 'sheet-busy' | 'sheet-paused' | 'needs-you'
+  //   assembling: the team is still being assembled and the captain is not born yet · is-mother: “Try it” does not run on the Mother
+  //   sheet-busy: the previous run is still going, or some tasks have not come back · sheet-paused: you pressed “Stop for now”; press “Continue” first · needs-you: one thing is waiting for your decision
+  //   When it is not enabled, the interface shows the reason from cantRun and offers the matching action (stop / continue / take a look); it does not derive the reason from status itself
   run?: { id: RunId; startedAt: string; costSoFar: string }   // The current run (Athena's list I.14: live cost)
   deliveries: DeliveryView[]          // Finished results (Athena's list §1)
   locks: LockView[]                   // This blueprint's locks right now: who holds what and how many are queued behind it (added 2026-12-01, W87)
@@ -172,9 +178,14 @@ interface PantheonClient {
   //                  ; members: { name: string; duty: string }[]   // The roster (small). Needed to search by “what it does” (Athena's list §9)
   //                  ; domains: number; inherited: number; openedAt: string; isMother: boolean
   //                  ; captain: CaptainLoad }   // Added 2026-12-01, W87: this captain's load
-  //   CaptainLoad = { unreadReports: number; openDelegations: number; silenceSeconds: number
+  //   CaptainLoad = { unreadReports: number | null; openDelegations: number; silenceSeconds: number | null
   //                 ; level: 'ok' | 'watch' | 'over' }
-  //   The three numbers are computed by the kernel from committed events (negotiation-runtime §3.9). level 'over' marks the collection card “needs the Mother”; 'watch' marks “captain is getting busy”
+  //   null = the kernel does not know this number right now (general rule 9). unreadReports reads the host's inbox and is null when the host does not report it;
+  //   silenceSeconds = now − the last time the kernel saw this captain finish a turn; null after a kernel restart until it finishes another. Neither is ever written as 0.
+  //   openDelegations is the kernel's own bookkeeping and is always a number. The three numbers are computed on every read and are not stored (negotiation-runtime §3.9).
+  //   An item that is null takes no part in the level: the level is still given, but the card must say honestly “we don't know how many it is sitting on” and must not be drawn as fine.
+  //   level 'over' marks the collection card “needs the Mother”; 'watch' marks “captain is getting busy”
+  //   (Changed 2026-12-01, W119 / W123: all three used to be number, and were written as 0 when they could not be read)
   //   pendingPits = pitfalls this team has not finished filling in (the “3 new pitfalls” in scenario k). This differs from freshLessons (new lessons from the Mother) (Athena's list §8).
   //   Both collection-index cards and the previews on the left and right “tabs” come from here (scenarios j/k). Tab previews provide only text summaries, not thumbnails (Athena's decision).
 
@@ -265,8 +276,8 @@ type ErrorCode = 'not-connected' | 'edge-missing' | 'node-busy' | 'budget-exhaus
 | `sheet.rename` | `{ id, name }` | — | Minor change |
 | `sheet.reorder` | `{ id, toIndex }` | — | Minor change |
 | `sheet.create` | `{ brief }` | **Implement in step two**. Create `Sheet{ status: 'assembling' }` and have the Mother's captain clarify the requirements and decide the team |
-| `run.start` | `{ id, input? }` | b5, e1 | negotiation-runtime 2.1 |
-| `run.pause` / `run.resume` | `{ id }` | e4 | |
+| `run.start` | `{ id, input? }` | b5, e1 | The same judgement as `canRun` (negotiation-runtime 2.1): only when it can run does the kernel send the captain “Start a run” and record `run.started` (the run starts only once the message is delivered). Otherwise it refuses, `cantRun` → `error.code`: `sheet-busy` → `sheet-busy`, `sheet-paused` → `sheet-paused`, `needs-you` → `needs-you`, `assembling` → `assembling`, `is-mother` → `locked`. Wording in §7. It does not assign tasks on the captain's behalf |
+| `run.pause` / `run.resume` | `{ id }` | e4 | negotiation-runtime 2.5, 3.7. `run.pause`: records `run.paused`, the blueprint becomes `paused`, negotiations in progress are suspended, and tasks no longer flow down the lines (whatever is handed over is kept, not lost); talking to a teammate is unaffected. `run.resume`: records `run.resumed`, the blueprint returns to the status derived from teammates and negotiations, suspended negotiations continue, and kept tasks flow on. Pressing stop when nothing is running, or continue when it is not paused, answers `conflict` |
 
 ### 3.2 Teammates
 
@@ -449,6 +460,8 @@ Always “first say what they are doing about it, then say whether you need to s
 | `needs-you` | “There is something you need to decide” | “Take a look” |
 | `locked` | “The Mother set this, so it cannot be adjusted” | “To change it, talk to Pantheon” |
 | `assembling` | “The team is still being assembled and is not ready yet” | “Please wait” |
+| `sheet-busy` | “The previous run is still going; wait for it to finish or stop it for now” | “Look at something else; it will tell you when it is done. In a hurry? Stop it for now” |
+| `sheet-paused` | “This blueprint is stopped for now” | “Press “Continue” and try again; or just say something to the captain” |
 | `conflict` | “The captain just changed this line; refresh and try again” | “Refresh” |
 | `unknown` | “They encountered a problem and are sorting it out” | “Check again later; if it is still there, look at the activity log” |
 
@@ -475,7 +488,7 @@ The actual `unknown` error goes into an internal field in the activity log; the 
 | Day 1 | Export zod schemas for all types in sections 1–4 + a sample `SheetView` JSON |
 | Week 1 | ① **Verify desktop SSE** ② Storage-locker domain (nine tables) + initialize the Mother ③ Command stream + snapshots ④ Projection (including all plain-language text: complete sentences + `parts`; **filter prohibited words** from complete sentences against the terminology list, see general principle 4) ⑤ `/api/pantheon/*` |
 | Week 2 | ① `Port` interface + DSH adaptation ② Move Pantheon's seven gods into the kernel (see validate-pantheon section 0) ③ Listen for `agent/created` + register by member ④ **Verify how to retrieve the words spoken while talking things out (☆)** |
-| Week 3 | Full relay flow for talking things out; `negotiation.status` tool |
+| Week 3 | Full relay flow for talking things out; `negotiation_status` tool |
 
 ### Order
 
@@ -506,7 +519,7 @@ When this changes, update the relevant section of the teammates' system prompts 
 | `[对话]` | The user speaks directly | Ordinary reply |
 | `[批注 #A]` | A note | `ack_annotation(A)` / `resolve_annotation(A)` |
 | `[商量 #N 第 k 轮]` | Forwarding while teammates talk it out | Begin the reply with “商量 #N” (or use `reply_negotiation(N)`) |
-| `[理解更新 #U]` | An understanding update | `cognition.ack(U, { myChange })` |
+| `[理解更新 #U]` | An understanding update | `cognition_ack(U, { myChange })` |
 | `[任务单 #T]` | The captain assigns work | Include `T` with `hand_over` |
 
 ---
@@ -540,7 +553,7 @@ Her two lists: `04-界面需要后台提供什么.md` (16 pieces of information 
 | I.8 Summary of held work | `NodeView.hoardSummary` |
 | I.11 Confirm a change that affects every blueprint | `CommandReceipt.confirmAllSheets` |
 | I.14 Live cost | `SheetView.run.costSoFar` |
-| I.15 Backend counts the rounds | negotiation-runtime 3.2, 9.2 (`negotiation.status` tool) |
+| I.15 Backend counts the rounds | negotiation-runtime 3.2, 9.2 (`negotiation_status` tool) |
 | I.16 Incubate a team from one sentence | `sheet.create`, step two |
 | II.12 Go live | Deliberately absent |
 
@@ -683,3 +696,21 @@ This section is only an index; the definitions are in the sections above. All ar
 | The lock rules (seven), how the four states flow, the Mother supervising captains | hypergraph-model §2.10 · negotiation-runtime §2.5, §3.9 · ADR-015, ADR-016 | Atlas implements; Theseus verifies against the three acceptance checks below |
 
 Acceptance (three checks; only a real run counts): ① two teammates are assigned tasks that change the same line; the later one shows “waiting for a lock · waiting for ‘A’ · position 1”, and after A finishes it becomes “delivered” and then “running” on its own; ② the user presses “reassign”, “set aside” and “stop” on it, and the blueprint, the queue and the message the teammate receives agree in all three places, with no lock lost or duplicated; ③ a captain accumulates 5 unread reports, the collection card is marked “needs the Mother”, the Mother's captain receives one message with the three numbers, and it is not repeated within 30 minutes while the line stays crossed.
+
+---
+
+## 13. W119 / W123 reconciliation: “unknown” in captain load, when “Try it” does not start, live slots (2026-12-01)
+
+This section is only an index; the definitions are in the sections above. It is the result of reconciling the documents against the code on the evening of 2026-12-01: where they disagreed, both sides are now aligned. **It does not mean the code already implements this.**
+
+| Matter | What was decided | Where | Who does it |
+|---|---|---|---|
+| Numbers in captain load that cannot be read | `CaptainLoad.unreadReports` and `silenceSeconds` become `number \| null`; `null` = unknown, never 0. `openDelegations` is required. `null` takes no part in the level; the interface says so honestly | General rule 9, §2; negotiation-runtime §3.9; ADR-016 | Atlas changes the contract and the kernel (`captainLoadOf`, `judgeCaptainLoad`, `describeCaptainLoad`; a blueprint without a captain no longer answers “three zeros, fine”); Iris draws “unknown” |
+| When the three numbers are computed | On every read (the tool, the collection index, the Mother's view); nothing is cached or expires | negotiation-runtime §3.9 | Atlas |
+| When the lines are checked | On every change that enters the flow; one clock for silence that runs only while something is pending | negotiation-runtime §3.9; ADR-016 | Atlas |
+| When “Try it” does not start | Derived from the blueprint's status: `idle` / `done` can run; busy, needs-you, paused, assembling and the Mother cannot. New required `SheetView.cantRun` with five reason words | §1, §3.1, §7; negotiation-runtime §1, §2.1 | Atlas (the judgement, the command, the projection); Iris (the reason and action when disabled); Athena glances at the extra sentence in the status bar |
+| New error codes | `ErrorCode` gains `sheet-busy` and `sheet-paused` | §7 | Atlas changes the contract; Iris does not treat them as ordinary notices — it gives the reason and the matching action from `cantRun`, as in §1 |
+| Live slots | A host user setting; the kernel does not remember the number; the `capacity` lock is queued only after the host refuses | hypergraph-model §2.10 rule 5, §5; ADR-015 evolution note | Atlas (the adapter turns the host's refusal into `waiting-lock`); Hestia decides whether the bundle gives defaults |
+| Spelling of tool names | Tool names always use underscores, matching the code (`captain_load`, `task_assign`, `negotiation_status`, …); command names and change names are unchanged | negotiation-runtime §9; throughout | Nobody; documentation only |
+
+Acceptance (only a real run counts): ① when the host does not report the inbox size, the collection card says “we don't know how many it is sitting on”, not “all fine”, and no overload is reported; ② while a run is going, pressing “Try it” answers “The previous run is still going …”, the button is not enabled with a visible reason, and talking to the captain directly still works; after “Stop for now” the reason becomes “stopped for now”, and “Continue” restores it; ③ a captain goes idle with unread inbox items and stays silent for 10 minutes while the whole team is quiet, and the Mother's captain still receives one message; with nothing pending, nothing is said.

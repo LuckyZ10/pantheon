@@ -20,7 +20,8 @@
 - **坑回母体只有一条路。** 队长提炼 → 你看一眼 → 母体收下 → 别的图纸下次继承时收到。
 - **问你名字的时候，总有一条“你先替我起一个”。** 不想打字就不会卡住。（Apollo 4）
 - **派了不等于动了，图上分得清。** 一件活有四种样子：已投递、在等锁、在干、已完成。在等锁的，图上写明在等谁、排第几；你可以叫停、换人，或让它先干别的。不再有假的“空闲”。（万神殿 2）
-- **队长自己压垮了，母体知道。** 内核给每位队长记账：几条回报没读、几件活没收回、静默多久。过线就自动报给母体的队长，由它派人或改派，不用等谁发现。（万神殿 3）
+- **队长自己压垮了，母体知道。** 平台给每位队长看三个数：收件箱里几条没读、几件活没收回、多久没动静。读不到的就说“不知道”，不写 0。过线就自动报给母体的队长，由它派人或改派，不用等谁发现。（万神殿 3）
+- **一张图纸一次只跑一轮。** 上一轮还在忙，或者你按了“先停下”，「试一次」就不亮，旁边写明原因。想嘱咐一句，直接跟队长说。（2026-12-01 加）
 
 ---
 
@@ -56,8 +57,8 @@
 
 | 状态 | 界面上说 | 什么时候进入 |
 |---|---|---|
-| `idle` | 一切正常 · N 位队员等着接活 | 没人在干活，没有商量，没有需要你的 |
-| `working` | N 位队员正在工作 · 不用你管 | 至少一位队员在干活 |
+| `idle` | 一切正常 · N 位队员等着接活 | 没人在干活，没有商量，没有需要你的，也没有没收回的活（在等锁、已投递、在干的都没有） |
+| `working` | N 位队员正在工作 · 不用你管 | 至少一位队员在干活，**或有活派出去还没动手**（在等锁、刚投递）。后一种状态栏说“还有 N 件活没动手 · 不用你管”，不说“一切正常”（2026-12-01 补，W119） |
 | `negotiating` | 正在商量 N 件事 · 不用你管 | 至少一场商量进行中，且没人需要你 |
 | `needs-you` | 需要你定一件事 | 一场商量超了轮数且队长定不了；或有一道题在等你 |
 | `paused` | 先停着 | 你按了“先停下” |
@@ -90,10 +91,24 @@
 ```
 内核：run.start(sheetId, { input })
   ├─ 给队长发一条：「开始一轮。用户的要求：<原文>。样例：<...>」
-  └─ 队长自己决定怎么派活：对每位队员调 task.assign(nodeId, { what, forWhom, caresMost, deadline?, budget?, costCap? })
+  └─ 队长自己决定怎么派活：对每位队员调 task_assign(nodeId, { what, forWhom, caresMost, deadline?, budget?, costCap? })
 ```
 
 内核**不替队长派活**。队长是一位真的 agent，它读了队伍的约定，自己决定谁先谁后。
+
+**一张图纸一次只跑一轮**（2026-12-01 补，W119）。什么时候开始、什么时候不开始，**由图纸的状态推出**（§1），不另立一套判断：
+
+| 此刻图纸的状态 | 按了“试一次” | 内核做什么 |
+|---|---|---|
+| `idle`、`done` | 开始 | 给队长发「开始一轮」。话送到了才记 `run.started`；上一轮没记完就静下来的，先补记一条 `run.finished`（没跑完），再记新的 |
+| `working`、`negotiating` | 不开始 | 回 `sheet-busy`：「上一轮还在跑，等它做完或者先停下」 |
+| `needs-you` | 不开始 | 回 `needs-you`：「有一件事等你定」 |
+| `paused` | 不开始 | 回 `sheet-paused`：「这张图纸先停着，点“继续”再试」 |
+| `assembling` | 不开始 | 回 `assembling`（队长还没出生，话送不到） |
+
+- 界面上「试一次」亮不亮、亮不了的原因，和这里的回执是**同一个判定**：contracts §1 `canRun` / `cantRun`、§3.1。界面不自己从状态推。
+- **想嘱咐一句，不走“试一次”**：直接对队长说（`node.talk`），它自己决定怎么安排。先停着的时候也能说——这是“你随时能对任意队员说话”，不受上面拦。
+- 一轮在跑时不接第二轮，是因为活和锁会串：两轮的任务单排在同一条队里，分不清哪件属于哪一轮。
 
 ### 2.2 一件活怎么从甲交到乙
 
@@ -117,14 +132,14 @@
 
 ### 2.4 等太久了
 
-队长 `task.assign` 给的 `deadline`（没给就用母体默认 10 分钟）到了，这位队员既没 `hand_over` 也没 `raise_issue` 也没回话 → 改动 `node.timeout`，图纸 `needs-you`：“「出图的」等太久了，先停下。继续等 / 让它重来 / 你来看看”。
+队长 `task_assign` 给的 `deadline`（没给就用母体默认 10 分钟）到了，这位队员既没 `hand_over` 也没 `raise_issue` 也没回话 → 改动 `node.timeout`，图纸 `needs-you`：“「出图的」等太久了，先停下。继续等 / 让它重来 / 你来看看”。
 
 ### 2.5 一件活的四种样子，和锁（2026-12-01 加，万神殿 2）
 
 万神殿自己昨晚踩的坑：活派出去了，被工作台悄悄跳过，图上（和状态里）显示“空闲”。“派了”和“动了”是两回事，用户得一眼分清。数据见 hypergraph-model §2.10，这里说怎么走。
 
 ```
-队长：task.assign(nodeId, { what, …, writeScope? })
+队长：task_assign(nodeId, { what, …, writeScope? })
 内核：
   ├─ 新建 Task{ delivery: 'waiting-lock' }；记改动 task.assigned（流）
   ├─ 要占的锁 = 这位队员（teammate）+ writeScope.facts 每样一把（fact）
@@ -197,7 +212,7 @@
 **查得到（Apollo 1 的后半句）**：
 
 - 用户：`NegotiationView.round / budget / elapsed / turns`（契约里已有），图上琥珀气泡点开就是“第 2 轮 · 最多 5 轮”。
-- **队长**：它是 agent，不会看图。内核给它注册一个只读工具 **`negotiation.status(id?)`**，返回所有进行中的商量：谁跟谁、关于哪根线、第几轮、上限几轮、双方最后一句。队长随时能查。
+- **队长**：它是 agent，不会看图。内核给它注册一个只读工具 **`negotiation_status(id?)`**，返回所有进行中的商量：谁跟谁、关于哪根线、第几轮、上限几轮、双方最后一句。队长随时能查。
 - 队员：自己参与的商量，转发消息里每条都带着“第几轮”。
 
 **☆ 必须先验证**：内核怎么可靠地取到“甲这一轮回了一句什么”。两条路：读会话日志的 `assistant/message`（建议）；监听 `agent/assistant-stream` 的 `end` 帧。Atlas 第二周做原型。不稳就退到两边都用 `reply_negotiation(id, { text })` 工具。
@@ -230,7 +245,7 @@
 
 队长读了两边的主意：
 
-- **能定**（队伍内部的事）→ `decide(negotiationId, { decision, reason })`。内核记 `decided`，照 3.4 写回约定。
+- **能定**（队伍内部的事）→ `decide_negotiation(negotiationId, { decision, reason })`。内核记 `decided`，照 3.4 写回约定。
 - **只有用户知道** → `ask_user({ question, options, suggested })`。内核转成 DSH 的 `ctx.userQuestions.ask()`（队长是树根，有权），图纸 → `needs-you`。
 
 **队长也是商量的一方时**：仲裁者是母体图纸的队长（万神殿团队图纸的 Hermes）。同样的流程，只是 `parties` 里有队长。
@@ -260,14 +275,20 @@ Apollo 第 1 包第 2 条：队员商量时，用户只能看事后转述，看�
 升级链原来是：队员 → 队长 → 用户（ADR-009：问用户的题只能树根发）。这一节把链子反过来补上最后一环：**队长自己也是被督察的一方，督察者是母体的队长**（万神殿队伍的队长）。不给每位队长配一位督察队员——万神殿自己的 Kairos 能看不能叫，靠人靠不住。**督察靠数据**：内核记账，过线自动报，母体队长拿到数字再派人或改派。
 
 ```
-内核给每张图纸的队长记三个数（都从已提交的事件算，重启后可重放；不是另存一份）
-  unreadReports    这位队长会话里还没读走的回报数
-                   = agent/inbox/inserted − claimed − discarded（dsh-agent 的收件箱事件）
-                   回报 = 队员的 hand_over / resolve_annotation / cognition.ack / 商量回复 / 任务单结果
+内核给每张图纸的队长看三个数。都是读的时候现算，不另存一份、不过期（2026-12-01 改成实话，W123）
+  unreadReports    这位队长的收件箱里此刻躺着的条数——是“没读的收件”，不只是队员的回报
+                   直接读宿主的活收件箱（dsh-agent 的 Inbox：nextTurn + nextStep）。那是宿主的真相，内核不另记
+                   里面有队员的 hand_over / resolve_annotation / 商量回复 / 任务单结果，
+                   也有你直接对它说的话、平台的通知。内核分不清来源，所以都数，也不挑
+                   宿主读不到 → null（不知道），不写 0
   openDelegations  这位队长派出去、还没完成的活
                    = Task.delivery ∈ { waiting-lock, delivered, running } 的件数
-  silence          距这位队长上一次提交完一轮（turn/end）过了多久
-                   —— 只有还有没读的回报时才算“静默”；没事可做时的安静不是问题
+                   内核自己的账；重启后从改动流重建，永远读得到
+  silence          = 现在 − 内核最后一次看见这位队长干完一轮的时刻
+                   —— 只有还有没读的收件时才算“静默”；没事可做时的安静不是问题
+                   这个时刻只在内核内存里：重启后就没了 → null，直到它再干完一轮；不拿 0 冒充“刚干完”
+重启后能重放的是已提交的东西：过线的判定和通知记录（改动流里的 captain.load）、没收回的活。
+收件箱和“最后一次干完”不重放——它们各有自己的真相来源（宿主的收件箱；宿主的 agent/status 事件）。
 ```
 
 **第一周的线**（放在母体“领袖”圈 `mother/lead` 的 `adjustable` 里，队长和用户能调；跑一周按记录调）：
@@ -277,12 +298,15 @@ Apollo 第 1 包第 2 条：队员商量时，用户只能看事后转述，看�
 | `watch` 留意 | `unreadReports ≥ 3`，或 `openDelegations ≥ 6` | 只记。总目录卡片角标“队长有点忙”。不打扰任何人 |
 | `over` 过载 | `unreadReports ≥ 5`，或 `openDelegations ≥ 10`，或（`unreadReports ≥ 1` 且 `silence ≥ 10 分钟`） | 记改动 `captain.load`（流，进过程记录）。总目录卡片标“需要母体”。**给母体队长发一条**：“「做 PPT」的队长压着 7 条回报没读、8 件活没收回，已静默 12 分钟。” |
 
-- **不刷屏**：过线报一次；一直过线，每 30 分钟最多再报一次；回到线下报一次“缓解了”。重启不重报已经记过的那次（按改动序号去重）。
+- **读到的数里有“不知道”时**（`null`）：那一项不参与比较。不知道收件有几条，就只按没收回的活判；不因为“不知道”报过载，也不因为“不知道”报正常——级别照常给，但总目录卡片和给母体队长的话里要照实带上“不知道”（“「做 PPT」的队长压着几条没读还不知道、8 件活没收回”）。静默那条本来就以“还有没读的收件”为前提：收件数不知道，就不按静默判。给母体队长的话里现在仍说“N 条回报没读”，要不要改成“收件”，措辞归 Athena 和 Hermes 定。
+- **三个数读的时候现算**：`captain_load` 工具、总目录（`SheetSummary.captain`）、母体视图（`MotherView.captains`）每次读都从各自的真相算一遍，不缓存、不过期。
+- **什么时候查**（2026-12-01 定，W123）：**任何改动进这张图纸的流，都顺手查一次**——派了新活、活开始等锁、有人交来东西、队员状态变了，都算。原来只在队员状态变时查，全队安静着的时候静默过了线也没人知道。另有一个钟管静默：**只在这位队长还有没读的收件或没收回的活时才上**，到静默阈值查一次；没有未决就没有钟。这是给提醒者定过的原则搬进内核——醒着不打扰、静默才提醒（ADR-016）。
+- **不刷屏**：过线报一次；一直过线，每 30 分钟最多再报一次；回到线下报一次“缓解了”。“上次什么时候报的”启动时从改动流里每张图纸最后一条 `captain.load` 重建，所以重启不重报已经报过的那次。
 - **报的是数字，不是评价**：谁、几个、多久。怎么处置是母体队长的事（派人、改派、让这位队长先停一停），内核不替它决定，也不替过载的队长派活——那是“领袖只动脑”的规矩。
-- **母体队长有工具看全貌**：`captain.load(sheetId?)` 返回每张图纸队长的三个数、在等的活和每把锁在谁手里。它拿着数字决定，不靠转述。
+- **母体队长有工具看全貌**：`captain_load(sheetId?)` 返回每张图纸队长的三个数（读不到的数是 `null`；每次读现算）、在等的活和每把锁在谁手里。它拿着数字决定，不靠转述。
 - **队长自己也能喊**：`escalate_load(reason)`——内核看到的只是数字，队长自己知道卡在哪。同一条通道送到母体队长，不改账。
 - **母体队长自己也过线**：万神殿那张图纸标 `needs-you`，问用户（它是树根，有权 `ask_user`）。链子走到头：队员 → 队长 → 母体队长 → 用户。
-- **怎么送**：母体队长在另一棵树里，`subagents.sendMessage` 到不了（只同树）。内核用自己的端口直接投递到它的会话（`[督察 #L]` 标记，标准 `UserMessage`，ADR-012）；它是冷的就唤醒。图纸之间仍然零直连——这是内核的记账通知，不是队员互相说话（ADR-013）。
+- **怎么送**：母体队长在另一棵树里，`subagents.sendMessage` 到不了（只同树）。内核用自己的端口直接投递到它的会话（开头是 `[通知] [督察]`，标准 `UserMessage`，ADR-012）；它是冷的就唤醒。图纸之间仍然零直连——这是内核的记账通知，不是队员互相说话（ADR-013）。
 
 ---
 
@@ -339,10 +363,10 @@ annotation.create({ anchor: { kind:'node', id: 出图的 }, text })
 用户在队长身上贴批注 → 队长收到
 
 队长判断哪些队员相关（调 trace_downstream(nodeId) 看这根线通到谁），对每位调：
-   cognition.update(nodeId, { because: '领导更关心 B 的风险', changed: '风险是第一位的' })
+   cognition_update(nodeId, { because: '领导更关心 B 的风险', changed: '风险是第一位的' })
 
 内核：给那位队员发「理解更新单——因为：<because>；变了什么：<changed>。请你更新自己的理解，然后回报。」
-队员自己改自己的认知，调 cognition.ack(updateId, { myChange: '我的理解变了什么' })
+队员自己改自己的认知，调 cognition_ack(updateId, { myChange: '我的理解变了什么' })
 内核：记 CognitionEntry，改动 cognition.updated（图上“理解更新了——……”，带撤销）
 队长收齐回报，告诉你「这一次要重画第 2、3 页」→ ask_user 让你点头 → 你点头 → 重新派活，只动要动的
 ```
@@ -355,12 +379,12 @@ annotation.create({ anchor: { kind:'node', id: 出图的 }, text })
 
 ```
 1. 队员 agree 时带 { pit, fix } → Pit{ status: 'filled' }，图上绿记号
-2. 队长提炼（去掉公司名、项目细节），调 pit.propose_return(pitId, { lesson })
+2. 队长提炼（去掉公司名、项目细节），调 pit_propose_return(pitId, { lesson })
 3. 内核：ask_user（队长发）「把这条经验交回母体？交回 / 先不」+ detail: <lesson>
    （05 已定：回到母体之前，给用户看一眼）
 4. 用户点“交回” → 母体新建 Lesson{ fromSheet }；Pit.status = 'returned'
    → 改动 lesson.adopted（母体）+ pit.returned（图纸）
-   → 通知所有其他图纸的队长「母体新收了一条经验：<lesson>」，每位自己决定用不用（lesson.apply）
+   → 通知所有其他图纸的队长「母体新收了一条经验：<lesson>」，每位自己决定用不用（lesson_apply）
 ```
 
 **图纸之间零直连。** `Lesson.fromSheet` 只是标注。
@@ -403,13 +427,15 @@ Hermes：ask_user 问几个问题（每个带建议答案），复述一遍，�
 
 ### 8.4 平台回来：新生一位
 
-用户在队长身上写“加一位，管 S 项目的资料” → 队长调 `node.request_birth({ name, duty, charter, bounds, tools, edges })` → 转母体 → 母体 `startActivation` 派出（parent 是这张图纸的队长）→ `node.born`。
+用户在队长身上写“加一位，管 S 项目的资料” → 队长调 `node_request_birth({ name, duty, charter, bounds, tools, edges })` → 转母体 → 母体 `startActivation` 派出（parent 是这张图纸的队长）→ `node.born`。
 
 ---
 
 ## 9. 内核给 agent 注册的工具
 
 注册在 `agent.ctx.tools` 上，按 `kind` 分。工具的定义就是内核对 agent 的全部要求。
+
+**工具名一律下划线写法**（`hand_over`、`task_assign`、`captain_load`……），和代码一致；带点号的是界面发给内核的命令（contracts §3）和改动流里的改动名（`task.assigned`、`captain.load`），三者不是一回事。（2026-12-01 对齐，W123）
 
 ### 9.1 队员的
 
@@ -419,30 +445,30 @@ Hermes：ask_user 问几个问题（每个带建议答案），复述一遍，�
 | `raise_issue(edgeId, { topic, want })` | | 接不了，开始商量 |
 | `reply_negotiation(id, { text })` | | （☆ 退路）回这场商量一句 |
 | `agree(negotiationId, { proposal?, pit?, fix? })` | | 谈成了 |
-| `negotiation.status()` | | 我参与的商量：第几轮、上限几轮 |
+| `negotiation_status()` | | 我参与的商量：第几轮、上限几轮 |
 | `ack_annotation(id, { reply, eta? })` | | 收到批注，先回一句 |
 | `resolve_annotation(id, { summary, changes? })` | | 按批注改好了 |
-| `cognition.ack(updateId, { myChange })` | | 我的理解变了什么 |
+| `cognition_ack(updateId, { myChange })` | | 我的理解变了什么 |
 | `handoff_escalate(reason)` | | 这件活我定不了，要问用户（写进结果，让队长去问） |
 
 ### 9.2 队长的（也有队员的全部）
 
 | 工具 | 参数 | 干什么 |
 |---|---|---|
-| `task.assign(nodeId, { what, forWhom, caresMost, deadline?, budget?, costCap?, writeScope? })` | | 派活，一人一张任务单。`writeScope` 声明这件活要占什么（hypergraph §2.10）；内核先拿锁再送 |
-| `task.status(nodeId?)` | | 这张图纸的锁和队：谁占着什么、谁在等、排第几（§2.5） |
-| `task.resume(taskId)` | | 把一件用户先放着的活重新排队 |
+| `task_assign(nodeId, { what, forWhom, caresMost, deadline?, budget?, costCap?, writeScope? })` | | 派活，一人一张任务单。`writeScope` 声明这件活要占什么（hypergraph §2.10）；内核先拿锁再送 |
+| `task_status(nodeId?)` | | 这张图纸的锁和队：谁占着什么、谁在等、排第几（§2.5） |
+| `task_resume(taskId)` | | 把一件用户先放着的活重新排队 |
 | `escalate_load(reason)` | | 队长自己喊“我压不住了，卡在……”，送到母体队长（§3.9） |
-| `decide(negotiationId, { decision, reason })` | | 仲裁一场商量 |
+| `decide_negotiation(negotiationId, { decision, reason })` | | 仲裁一场商量 |
 | `ask_user({ question, options, suggested? })` | | 问用户（转 DSH `userQuestions.ask`；队长是树根，有权） |
-| **`negotiation.status(id?)`** | | **全队的商量**：谁跟谁、关于哪根线、第几轮、上限、双方最后一句。**Apollo 1：队长查轮数的地方** |
-| `cognition.update(nodeId, { because, changed })` | | 发理解更新单 |
+| **`negotiation_status(id?)`** | | **全队的商量**：谁跟谁、关于哪根线、第几轮、上限、双方最后一句。**Apollo 1：队长查轮数的地方** |
+| `cognition_update(nodeId, { because, changed })` | | 发理解更新单 |
 | `trace_downstream(nodeId)` | | 这根线通到谁（算“相关”） |
-| `pit.propose_return(pitId, { lesson })` | | 提炼后提议回流 |
-| `lesson.apply(lessonId, { how })` | | 把母体的一条经验用到本图纸 |
-| `node.request_birth({ … })` | | 要新生一位队员（转母体） |
-| `node.request_depart(nodeId, { handOverTo })` | | 要请走一位 |
-| `sheet.handoff_check()` | | 交接前核对目录清单（8.3） |
+| `pit_propose_return(pitId, { lesson })` | | 提炼后提议回流 |
+| `lesson_apply(lessonId, { how })` | | 把母体的一条经验用到本图纸 |
+| `node_request_birth({ … })` | | 要新生一位队员（转母体） |
+| `node_request_depart(nodeId, { handOverTo })` | | 要请走一位 |
+| `sheet_handoff_check()` | | 交接前核对目录清单（8.3） |
 
 ### 9.3 母体圈主的
 
@@ -452,7 +478,7 @@ Hermes：ask_user 问几个问题（每个带建议答案），复述一遍，�
 
 | 工具 | 参数 | 干什么 |
 |---|---|---|
-| `captain.load(sheetId?)` | | 每张图纸队长的三个数（没读的回报、没收回的活、静默多久）、在等的活、每把锁在谁手里。督察靠它，不靠转述（§3.9） |
+| `captain_load(sheetId?)` | | 每张图纸队长的三个数（没读的收件、没收回的活、静默多久；读不到的数是 null）、在等的活、每把锁在谁手里。每次读现算。督察靠它，不靠转述（§3.9） |
 
 ---
 
@@ -460,7 +486,7 @@ Hermes：ask_user 问几个问题（每个带建议答案），复述一遍，�
 
 - DSH 的 `dsh-token-meter` 从会话日志回放算 token。内核在每轮结束、每场商量结束、每条批注改完时读一次相关队员的 token 用量，记进改动。
 - 钱的换算：一张“模型 → 单价”配置表，默认空；空就只显示 token（界面说“花了 N 千字”）。
-- 花费上限：母体“大模型管理”圈的 `adjustable` 里有一项 `costCap`（`sheet` 级）。队长 `task.assign` 给的 `costCap` 不超过它。超了 → `needs-you`：“花费到上限了，继续吗”。
+- 花费上限：母体“大模型管理”圈的 `adjustable` 里有一项 `costCap`（`sheet` 级）。队长 `task_assign` 给的 `costCap` 不超过它。超了 → `needs-you`：“花费到上限了，继续吗”。
 
 ---
 
@@ -474,7 +500,7 @@ Hermes：ask_user 问几个问题（每个带建议答案），复述一遍，�
 | `sendMessage` 只在同树 | `dsh-subagent/src/index.ts:368` | 图纸之间走母体数据 |
 | `startActivation` 要活的 parent | `dsh-subagent/src/index.ts:275` | 队长先出生（8.3） |
 | 不往会话日志追加自定义事件 | `practices.md` | 所有给队员的都是 `UserMessage`，文本带标记 |
-| 深度默认 1、在场默认 8 | `dsh-subagent/src/index.ts:186` | bundle 显式配 `maxDepth: 2`、`maxActiveSubagents: 16` |
+| 深度默认 1、在场名额默认 8。**都是宿主的用户设置**（`.volatile()`）：用户在工作台上随时能改，用户改的盖过 bundle 配的；宿主每次新派或冷恢复前现读名额。名额没有公开读法，深度有（`resolveMaxDepth()`） | `dsh-subagent/src/index.ts:186–198, 239`；README“Activation capacity” | 内核不记“名额是几”，只认宿主的拒绝：被拒了才排 `capacity` 锁（hypergraph-model §2.10 第 5 条）。深度用 `resolveMaxDepth()` 现读。bundle 给不给默认值是安装包的事，内核不依赖它 |
 
 ---
 
@@ -482,7 +508,7 @@ Hermes：ask_user 问几个问题（每个带建议答案），复述一遍，�
 
 | Apollo 的条 | 落在哪 | 状态 |
 |---|---|---|
-| 1 轮数没地方查 | 3.2 内核数；3.3 用户查 + 队长查（`negotiation.status` 工具） | ✓ 本版 |
+| 1 轮数没地方查 | 3.2 内核数；3.3 用户查 + 队长查（`negotiation_status` 工具） | ✓ 本版 |
 | 2 商量过程用户看不到 | 3.8 图上气泡 + 面板一列一列；数据源 `Negotiation.rounds` | ✓ 本版，第一版就要有 |
 | 3 交接缺文件 | 8.3 `sheet.handoff` 前逐项核对目录清单 | ✓ 本版 |
 | 4 问名字要备“你先替我起一个” | 8.1 `ask_user` 工具的说明 | ✓ 本版 |
@@ -499,6 +525,6 @@ Hermes：ask_user 问几个问题（每个带建议答案），复述一遍，�
 |---|---|---|
 | 1 几十位队员时，锁怎么分 | hypergraph §2.10（任务、锁、七条规则）；本文 §2.5（怎么走）；contracts §3.9；ADR-015 | ✓ 本版。锁的对象是任务，不是内核的写入：图上的事实仍只有一个写者 |
 | 2 队员在等锁时，用户看到什么、能做什么 | 本文 §1.1、§2.5（四种样子 + 三个动作）；contracts §1 `NodeView.tasks`、§3.9；Athena 画第四种状态 | ✓ 本版。“在等锁”永远不能画成“空闲” |
-| 3 队长自己过载，谁督察队长 | 本文 §3.9（母体督察队长：三个数、两条线、`captain.load`）、§9.4；contracts §1 `SheetSummary.captain`、§2 `MotherView.captains`；ADR-016 | ✓ 本版。链子补全：队员 → 队长 → 母体队长 → 用户 |
+| 3 队长自己过载，谁督察队长 | 本文 §3.9（母体督察队长：三个数、两条线、什么时候查、`captain_load` 工具）、§9.4；contracts §1 `SheetSummary.captain`、§2 `MotherView.captains`、§13；ADR-016 | ✓ 本版。链子补全：队员 → 队长 → 母体队长 → 用户 |
 
 和 Apollo 那四条一样：三处纸上都有位置，但**没有一条是纸上先想到的**。
