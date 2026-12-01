@@ -91,6 +91,11 @@ export const newId = (prefix: string): string => `${prefix}-${randomPart()}`
  */
 const RUN_START_GRACE_MS = 10 * 60 * 1000
 
+/**
+ * 图纸记录上每笔改动都会动的两位：记账用（版本、改动的时刻），不是哪条命令改的。撤销、重做不碰它们。
+ */
+const SHEET_BOOKKEEPING: ReadonlySet<string> = new Set(['version', 'updatedAt'])
+
 /** 一条命令办成之后要做的事。 */
 interface Plan {
   kind: ChangeKind
@@ -1457,6 +1462,42 @@ export class Kernel implements PantheonBackend {
     return { delivered, failed }
   }
 
+  /**
+   * 撤销、重做要写回图纸记录的那一条：只带命令自己在图纸记录上改的那几位，值取 side 那一边
+   * （撤销取“改之前”，重做取“改之后”）。没改图纸记录的改动回 undefined。
+   *
+   * 每笔改动落盘都带一整条图纸记录：有命令自己改的（改名 → name），也有不是它改的——记账的两位，
+   * 和正在跑的那一轮这类运行时状态。整条写回去会把这些也倒回改之前的样子，所以以前干脆整张滤掉；
+   * 可这样一来改名那一位也跟着没了：回执说“撤销了”、过程记录也记了，图纸上的名字没变，
+   * 撤销的机会还被用掉（PR #25 上 Theseus 在内存和真宿主两头钉死的）。现在只放行命令自己改的那几位。
+   * 值得是一条完整的图纸记录（在此刻的记录上改那几位）：commit 拿它直接盖上去，半条会把别的抹掉。
+   */
+  private sheetWriteOf(change: ChangeRecord, side: 'before' | 'after', sheet: SheetRecord): Write | undefined {
+    const record = (w: Write | undefined): SheetRecord | undefined => (w === undefined || w.value === undefined ? undefined : w.value as SheetRecord)
+    const before = record(change.before.find((w) => w.table === 'sheets'))
+    const after = record(change.after.find((w) => w.table === 'sheets'))
+    if (before === undefined || after === undefined) return undefined
+    const changed = (Object.keys(after) as Array<keyof SheetRecord>).filter((key) => !SHEET_BOOKKEEPING.has(key) && JSON.stringify(after[key]) !== JSON.stringify(before[key]))
+    if (changed.length === 0) return undefined
+    const source = side === 'before' ? before : after
+    return { table: 'sheets', key: sheet.id, value: { ...sheet, ...Object.fromEntries(changed.map((key) => [key, source[key]])) } satisfies SheetRecord }
+  }
+
+  /**
+   * 撤销、重做要写的东西：别的表照 side 那一边写回去；图纸记录只带命令自己改的那几位（见 sheetWriteOf）。
+   * 一条都没有就如实拒绝（nothingLeft）：不许回“撤销了”“恢复了”——那是报成功；
+   * 也不许把那一笔标成“撤过了”——那会把撤销的机会用掉。抛在记任何东西之前，什么都没动。
+   */
+  private restorableWritesOf(change: ChangeRecord, side: 'before' | 'after', sheet: SheetRecord, nothingLeft: string): Write[] {
+    const sheetWrite = this.sheetWriteOf(change, side, sheet)
+    const writes: Write[] = [
+      ...(sheetWrite === undefined ? [] : [sheetWrite]),
+      ...change[side].filter((w) => w.table !== 'sheets').map((w) => ({ table: w.table, key: w.key, ...(w.value === undefined ? {} : { value: w.value }) })),
+    ]
+    if (writes.length === 0) throw new KernelError('unknown', nothingLeft, '')
+    return writes
+  }
+
   /** 撤销 = 再追加一条反着的：把每条记录写回改之前的样子。历史一笔不删。 */
   private planUndo(sheet: SheetRecord, changeId?: string): ((id: string) => Plan) | undefined {
     let target: ChangeRecord | undefined
@@ -1485,9 +1526,7 @@ export class Kernel implements PantheonBackend {
         throw new KernelError('conflict', `${named(this.store.nodes.get(annotation.anchor.id ?? '')?.name ?? '队员')}已经在改了，撤不了这一条`, '要收就选“算了”')
       }
     }
-    const writes: Write[] = finalTarget.before
-      .filter((w) => w.table !== 'sheets')
-      .map((w) => ({ table: w.table, key: w.key, ...(w.value === undefined ? {} : { value: w.value }) }))
+    const writes = this.restorableWritesOf(finalTarget, 'before', sheet, '这一步没改东西，没什么可撤的')
     const said = say('你', '撤销了一步', '', `撤销了：${finalTarget.note}`)
     return (id) => ({
       kind: finalTarget.kind, by: { kind: 'user' }, said, writes, toast: said.text, undoOf: finalTarget.id,
@@ -1501,7 +1540,7 @@ export class Kernel implements PantheonBackend {
     if (lastUndo === undefined) throw new KernelError('unknown', '没有刚撤销的那一步', '')
     const original = this.store.changes.get(lastUndo.undoOf as string)
     if (original === undefined) throw new KernelError('unknown', '找不到被撤销的那一处了', '刷新一下再试')
-    const writes: Write[] = original.after.filter((w) => w.table !== 'sheets').map((w) => ({ table: w.table, key: w.key, ...(w.value === undefined ? {} : { value: w.value }) }))
+    const writes = this.restorableWritesOf(original, 'after', sheet, '这一步没留下可恢复的东西')
     const said = say('你', '重做了一步', '', `恢复了：${original.note}`)
     return (id) => ({
       kind: original.kind, by: { kind: 'user' }, said, writes, toast: said.text, undoOf: lastUndo.id,

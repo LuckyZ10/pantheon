@@ -1186,6 +1186,104 @@ test('改图纸记录：改名、排序、打开都真的落盘；版本按规�
   assert.ok(store.sheets.get('demo')!.openedAt, '打开的时刻要真的记下来')
 })
 
+// ---------- 撤销改图纸名 ----------
+// 上面那条让改名第一次真的落盘，这个洞才露出来：撤销、重做把图纸表整张滤掉了（怕把运行时状态倒回去），
+// 改名那一位跟着没了——回执说“撤销了”、过程记录也记了，名字没变，撤销的机会还被用掉。
+
+test('撤销改图纸名：带编号（提示条、过程记录里的“撤销”）名字真的回去，重做再变回来；图纸记录上别的没被倒回去', async () => {
+  const { kernel, store } = await startedTeam()
+  const original = store.sheets.get('demo')!
+  const renamed = await kernel.command({ commandId: 'n1', sheetId: 'demo', type: 'sheet.rename', payload: { id: 'demo', name: '季度汇报' } })
+  assert.equal(renamed.ok, true)
+  if (!renamed.ok) return
+  // 改名之后，图纸记录又被别的命令动过，两种都来：打开（添了一位“打开时刻”，改名之前它不存在）、
+  // 排序（改了一位改名之前就有的“顺序”）。撤销改名只放行名字那一位，这两位都不许被倒回去。
+  const opened = await kernel.command({ commandId: 'n2', sheetId: 'demo', type: 'sheet.open', payload: { id: 'demo' } })
+  assert.equal(opened.ok, true)
+  const openedAt = store.sheets.get('demo')!.openedAt
+  assert.ok(openedAt)
+  const reordered = await kernel.command({ commandId: 'n3', sheetId: 'demo', type: 'sheet.reorder', payload: { id: 'demo', toIndex: 1 } })
+  assert.equal(reordered.ok, true)
+  assert.equal(store.sheets.get('demo')!.order, 1, '前提：顺序真的变了（改名之前是另一个数）')
+  assert.notEqual(store.sheets.get('demo')!.order, original.order)
+
+  const undo = await kernel.command({ commandId: 'u1', sheetId: 'demo', type: 'undo', payload: { changeId: renamed.changeId } })
+  assert.equal(undo.ok, true)
+  if (!undo.ok) return
+  assert.match(undo.note, /^撤销了：图纸改名为/)
+  // 那一笔标成“被这一笔撤了”；这一笔自己记着撤的是谁。
+  assert.equal(store.changes.get(renamed.changeId)?.supersededBy, undo.changeId)
+  assert.equal(store.changes.get(undo.changeId)?.undoOf, renamed.changeId)
+  assert.equal(store.sheets.get('demo')!.name, original.name, '名字要真的回去，不是只在回执里说撤了')
+  assert.equal(store.sheets.get('demo')!.openedAt, openedAt, '只放行改名那一位：之后记下的打开时刻不许被倒回去')
+  assert.equal(store.sheets.get('demo')!.order, 1, '只放行改名那一位：之后改过的顺序不许被倒回去')
+  assert.equal(store.sheets.get('demo')!.version, original.version, '改名、撤销改名都是小改，版本不动')
+  // 落盘的那一条图纸写入带着旧名字——重启重放时一位不缺。
+  const sheetWrites = store.changes.get(undo.changeId)!.after.filter((w) => w.table === 'sheets')
+  assert.equal(sheetWrites.length, 1)
+  assert.equal((sheetWrites[0]!.value as SheetRecord).name, original.name)
+
+  const redo = await kernel.command({ commandId: 'r1', sheetId: 'demo', type: 'redo', payload: {} })
+  assert.equal(redo.ok, true)
+  if (!redo.ok) return
+  assert.match(redo.note, /^恢复了：图纸改名为/)
+  assert.equal(store.sheets.get('demo')!.name, '季度汇报', '重做要把名字再改回去')
+  assert.equal(store.sheets.get('demo')!.openedAt, openedAt, '重做也只放行改名那一位')
+  assert.equal(store.sheets.get('demo')!.order, 1, '重做也只放行改名那一位')
+  assert.equal(store.sheets.get('demo')!.version, original.version)
+  assert.equal(store.changes.get(undo.changeId)?.supersededBy, redo.changeId)
+  const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.sheet.name, '季度汇报', '界面读到的也是新名字')
+})
+
+test('撤销改图纸名：不带编号（图纸页的“撤销”按钮）撤的是最近那一条改名；再撤一次是重做', async () => {
+  const { kernel, store } = await startedTeam()
+  const first = await kernel.command({ commandId: 'n1', sheetId: 'demo', type: 'sheet.rename', payload: { id: 'demo', name: '季报' } })
+  assert.equal(first.ok, true)
+  if (!first.ok) return
+  const second = await kernel.command({ commandId: 'n2', sheetId: 'demo', type: 'sheet.rename', payload: { id: 'demo', name: '季度汇报' } })
+  assert.equal(second.ok, true)
+  if (!second.ok) return
+  // 图纸页按钮上的提示说的是最近这一条。
+  const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.deepEqual(view.undo, { available: true, label: `撤销：${second.note}` })
+
+  const undo = await kernel.command({ commandId: 'u1', sheetId: 'demo', type: 'undo', payload: {} })
+  assert.equal(undo.ok, true)
+  if (!undo.ok) return
+  assert.equal(store.sheets.get('demo')!.name, '季报', '撤的是最近那一条：回到上一步的名字，不是最初的名字')
+  assert.equal(store.changes.get(second.changeId)?.supersededBy, undo.changeId)
+  assert.equal(store.changes.get(first.changeId)?.supersededBy, undefined, '上一步的改名没被撤')
+
+  // 最近一条本身是一次撤销：不带编号再撤一次，撤的就是它——重做。
+  const redo = await kernel.command({ commandId: 'u2', sheetId: 'demo', type: 'undo', payload: {} })
+  assert.equal(redo.ok, true)
+  if (!redo.ok) return
+  assert.match(redo.note, /^恢复了：图纸改名为「季度汇报」$/)
+  assert.equal(store.sheets.get('demo')!.name, '季度汇报', '重做把最近那条改名的名字再写回去')
+})
+
+test('撤销：这一步没改东西（改成同一个名字）就如实拒绝——不写“撤销了”，撤销的机会也没被用掉', async () => {
+  const { kernel, store } = await startedTeam()
+  const original = store.sheets.get('demo')!
+  const renamed = await kernel.command({ commandId: 'n1', sheetId: 'demo', type: 'sheet.rename', payload: { id: 'demo', name: original.name } })
+  assert.equal(renamed.ok, true)
+  if (!renamed.ok) return
+
+  const undo = await kernel.command({ commandId: 'u1', sheetId: 'demo', type: 'undo', payload: {} })
+  assert.equal(undo.ok, false)
+  if (undo.ok) return
+  assert.equal(undo.error.message, '这一步没改东西，没什么可撤的')
+  // 什么都没记：没有一笔挂着这条命令号，那一笔改名也没被标成“撤过了”。
+  assert.equal([...store.changes.entries()].some(([, c]) => c.command?.commandId === 'u1'), false)
+  assert.equal(store.changes.get(renamed.changeId)?.supersededBy, undefined)
+  // 机会还在：换带编号的调法再撤一次，还是同一句如实回答——不是“已经撤过了”。
+  const again = await kernel.command({ commandId: 'u2', sheetId: 'demo', type: 'undo', payload: { changeId: renamed.changeId } })
+  assert.equal(again.ok, false)
+  if (again.ok) return
+  assert.equal(again.error.message, '这一步没改东西，没什么可撤的')
+})
+
 // ---------- 试一次（negotiation-runtime §2.1）----------
 
 test('试一次：话真的送到队长才算开始；记 run.started、图纸记下这一轮；不可撤销', async () => {
