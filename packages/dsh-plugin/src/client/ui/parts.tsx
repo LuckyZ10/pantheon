@@ -147,13 +147,15 @@ export function ZoneTag({ d, r, memberCount, owner, sheetName, onTalk }: {
   )
 }
 
-/** 批注纸条：钉在卡片旁。“待改 / 在改 / 已改”三种颜色，处理完也不删（设计决策记录） */
-export function Note({ a, onReply, onCancel, onUndo, onOpenTalk }: {
+/** 批注纸条：钉在卡片旁。“待改 / 在改 / 已改”三种颜色，处理完也不删（设计决策记录）。
+ *  onClose：有它就出“收起”——纸条是从小入口点开浮在最上面时用的 */
+export function Note({ a, onReply, onCancel, onUndo, onOpenTalk, onClose }: {
   a: AnnotationView
   onReply: (text: string) => void
   onCancel: () => void
   onUndo: (changeId: string) => void
   onOpenTalk: () => void
+  onClose?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
@@ -174,6 +176,7 @@ export function Note({ a, onReply, onCancel, onUndo, onOpenTalk }: {
         {live && <button type="button" className="mut" onClick={onCancel}>算了</button>}
         {a.status === 'done' && a.changes.length > 0 && <button type="button" onClick={() => onUndo(a.changes[a.changes.length - 1].id)}>撤销这次改动</button>}
         <button type="button" className="mut" onClick={onOpenTalk}>跟它说话</button>
+        {onClose && <button type="button" className="mut" onClick={onClose}>收起</button>}
       </div>
       {open && (
         <div>
@@ -185,10 +188,15 @@ export function Note({ a, onReply, onCancel, onUndo, onOpenTalk }: {
   )
 }
 
-/** 写批注的小窗：写一句 + 常用的话（原型 f2） */
-export function AnnotatePop({ store, node, onSubmit, onClose }: {
+/**
+ * 写批注的小窗：写一句 + 常用的话（原型 f2）。
+ * 贴在谁身上由调用方说清楚（队员，或者一根线——两头的人都会看到）；at 是图纸坐标，小窗挂在这个点的上方。
+ */
+export function AnnotatePop({ store, title, at, onSubmit, onClose }: {
   store: SheetStore
-  node: NodeView
+  /** 一句说明：贴在谁身上、谁会看到 */
+  title: string
+  at: { x: number; y: number }
   onSubmit: (text: string) => void
   onClose: () => void
 }) {
@@ -196,9 +204,9 @@ export function AnnotatePop({ store, node, onSubmit, onClose }: {
   const [phrases, setPhrases] = useState<string[]>([])
   useEffect(() => { store.client.getPhraseBook('annotate').then(setPhrases, () => {}) }, [store.client])
   return (
-    <div className="pt-pop" style={{ position: 'absolute', left: node.layout.x + 106 - 150, top: node.layout.y - 10, transform: 'translateY(-100%)', zIndex: 50 }} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+    <div className="pt-pop" style={{ position: 'absolute', left: at.x - 150, top: at.y - 10, transform: 'translateY(-100%)', zIndex: 50 }} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
       <h4>写批注</h4>
-      <div className="sub">贴在「{node.name}」上，它马上会看到</div>
+      <div className="sub">{title}</div>
       <textarea autoFocus placeholder="比如：第 3 页字太多，留白多一点。" value={text} onChange={(e) => setText(e.target.value)} />
       <div className="pt-chips">{phrases.map((p) => <button type="button" className="pt-chip" key={p} onClick={() => setText(p)}>{p}</button>)}</div>
       <div className="row"><span className="mut">贴上去，它会看到</span><button type="button" className="pt-btn" disabled={!text.trim()} onClick={() => onSubmit(text.trim())}>贴上去</button></div>

@@ -199,6 +199,14 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-note .acts{display:flex;gap:6px;margin-top:6px}
 .pt-note .acts button{border:0;background:transparent;padding:0;font-size:12px;color:var(--dsw-alias-link);font-weight:600;cursor:pointer;font-family:inherit}
 .pt-note .acts button.mut{color:var(--dsw-alias-label-tertiary);font-weight:500}
+/* 纸条摆位的容器在图纸坐标里定位，纸条自己在容器里正常排 */
+.pt-notewrap .pt-note{position:relative}
+/* 四边都放不下整张纸条时：主人旁边一个带状态的小入口，点开看完整纸条（Athena 走查 W54） */
+.pt-notechip{position:absolute;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px 0 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l4);color:var(--dsw-alias-label-primary);box-shadow:var(--dsw-shadow-1);font-family:inherit;cursor:pointer;pointer-events:all}
+.pt-notechip::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-caption)}
+.pt-notechip.doing{border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-label)}.pt-notechip.doing::before{background:var(--dsw-alias-state-warn-primary)}
+.pt-notechip.done{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}.pt-notechip.done::before{background:var(--dsw-alias-state-success-primary)}
+.pt-notechip:hover{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}
 
 /* ===== 浮层 ===== */
 .pt-pop{position:absolute;width:300px;background:var(--dsw-alias-bg-layer-1);border-radius:12px;box-shadow:var(--dsw-shadow-2);padding:16px;border:.5px solid var(--dsw-alias-border-l3);z-index:50;color:var(--dsw-alias-label-primary)}

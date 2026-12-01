@@ -1034,6 +1034,24 @@ function createFakePantheonClient() {
           toast(s, note, changeId);
           return { ok: true, changeId, note };
         }
+        case "edge.remove": {
+          const e2 = s.edges.find((x) => x.id === cmd.payload.edgeId);
+          if (!e2) return fail("unknown", "\u627E\u4E0D\u5230\u8FD9\u6839\u7EBF\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
+          if (!e2.can.remove) return fail("locked", "\u8FD9\u6839\u7EBF\u62C6\u4E0D\u6389", "\u5B83\u662F\u961F\u957F\u6D3E\u6D3B\u7528\u7684");
+          const at2 = s.edges.indexOf(e2);
+          s.edges.splice(at2, 1);
+          const changeId = commit(
+            s,
+            `\u62C6\u6389\u4E86\uFF1A${e2.label}`,
+            () => s.edges.splice(Math.min(at2, s.edges.length), 0, e2),
+            () => {
+              s.edges = s.edges.filter((x) => x !== e2);
+            }
+          );
+          pushSheet(s, [{ id: changeId, note: `\u62C6\u6389\u4E86\uFF1A${e2.label}`, undoable: true }]);
+          toast(s, `\u62C6\u6389\u4E86\uFF1A${e2.label}`, changeId);
+          return { ok: true, changeId, note: `\u62C6\u6389\u4E86\uFF1A${e2.label}` };
+        }
         case "undo": {
           const h = cmd.payload.changeId ? s.undoStack.find((x) => x.id === cmd.payload.changeId) : s.undoStack[s.undoStack.length - 1];
           if (!h) return fail("unknown", "\u524D\u9762\u6CA1\u6709\u53EF\u4EE5\u64A4\u9500\u7684\u4E86", "");
@@ -1123,7 +1141,7 @@ function createFakePantheonClient() {
 }
 
 // src/client/ui/SheetPage.tsx
-var import_react9 = require("react");
+var import_react10 = require("react");
 
 // node_modules/@xyflow/react/dist/index.js
 var import_react_compiler_runtime = __toESM(require_dist(), 1);
@@ -9792,6 +9810,7 @@ function useSheetStore(client) {
   );
 }
 var badgeClass = (s) => s === "working" ? "working" : s === "negotiating" ? "negotiating" : s === "needs-you" ? "needs-you" : s === "fixing" ? "fixing" : s === "done" ? "done" : s === "paused" ? "paused" : s === "queued" ? "queued" : "idle";
+var noteClass = (a) => a.status === "fixing" ? "doing" : a.status === "done" ? "done" : a.status === "cancelled" ? "cancel" : "wait";
 var hm = (iso) => {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
@@ -9948,7 +9967,7 @@ function ZoneTag({ d, r, memberCount, owner, sheetName, onTalk }) {
     ] })
   ] }) });
 }
-function Note({ a, onReply, onCancel, onUndo, onOpenTalk }) {
+function Note({ a, onReply, onCancel, onUndo, onOpenTalk, onClose }) {
   const [open, setOpen] = (0, import_react4.useState)(false);
   const [text, setText] = (0, import_react4.useState)("");
   const cls = a.status === "fixing" ? "doing" : a.status === "done" ? "done" : a.status === "cancelled" ? "cancel" : "wait";
@@ -9974,7 +9993,8 @@ function Note({ a, onReply, onCancel, onUndo, onOpenTalk }) {
       live && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", onClick: () => setOpen((o) => !o), children: "\u518D\u8BF4\u4E00\u53E5" }),
       live && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "mut", onClick: onCancel, children: "\u7B97\u4E86" }),
       a.status === "done" && a.changes.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", onClick: () => onUndo(a.changes[a.changes.length - 1].id), children: "\u64A4\u9500\u8FD9\u6B21\u6539\u52A8" }),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "mut", onClick: onOpenTalk, children: "\u8DDF\u5B83\u8BF4\u8BDD" })
+      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "mut", onClick: onOpenTalk, children: "\u8DDF\u5B83\u8BF4\u8BDD" }),
+      onClose && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "mut", onClick: onClose, children: "\u6536\u8D77" })
     ] }),
     open && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("textarea", { autoFocus: true, value: text, placeholder: "\u518D\u8BF4\u4E00\u53E5\u2026", onChange: (e2) => setText(e2.target.value), style: { width: "100%", minHeight: 48, marginTop: 6, fontSize: 12.5, fontFamily: "inherit", borderRadius: 8, border: "1px solid var(--dsw-alias-border-l4)", padding: "6px 8px", background: "var(--dsw-alias-bg-layer-1)", color: "inherit" } }),
@@ -9991,20 +10011,16 @@ function Note({ a, onReply, onCancel, onUndo, onOpenTalk }) {
     ] })
   ] });
 }
-function AnnotatePop({ store: store2, node, onSubmit, onClose }) {
+function AnnotatePop({ store: store2, title, at: at2, onSubmit, onClose }) {
   const [text, setText] = (0, import_react4.useState)("");
   const [phrases, setPhrases] = (0, import_react4.useState)([]);
   (0, import_react4.useEffect)(() => {
     store2.client.getPhraseBook("annotate").then(setPhrases, () => {
     });
   }, [store2.client]);
-  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "pt-pop", style: { position: "absolute", left: node.layout.x + 106 - 150, top: node.layout.y - 10, transform: "translateY(-100%)", zIndex: 50 }, onPointerDown: (e2) => e2.stopPropagation(), onClick: (e2) => e2.stopPropagation(), children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "pt-pop", style: { position: "absolute", left: at2.x - 150, top: at2.y - 10, transform: "translateY(-100%)", zIndex: 50 }, onPointerDown: (e2) => e2.stopPropagation(), onClick: (e2) => e2.stopPropagation(), children: [
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("h4", { children: "\u5199\u6279\u6CE8" }),
-    /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "sub", children: [
-      "\u8D34\u5728\u300C",
-      node.name,
-      "\u300D\u4E0A\uFF0C\u5B83\u9A6C\u4E0A\u4F1A\u770B\u5230"
-    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "sub", children: title }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("textarea", { autoFocus: true, placeholder: "\u6BD4\u5982\uFF1A\u7B2C 3 \u9875\u5B57\u592A\u591A\uFF0C\u7559\u767D\u591A\u4E00\u70B9\u3002", value: text, onChange: (e2) => setText(e2.target.value) }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("div", { className: "pt-chips", children: phrases.map((p) => /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "pt-chip", onClick: () => setText(p), children: p }, p)) }),
     /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { className: "row", children: [
@@ -10307,8 +10323,58 @@ function samePerson(view, panel, push) {
 }
 
 // src/client/ui/place.ts
+function textWidth(s) {
+  let w = 0;
+  for (const ch of s) w += ch.charCodeAt(0) > 11903 ? 12.5 : 7;
+  return w;
+}
+var inflate = (r, m) => ({ x: r.x - m, y: r.y - m, w: r.w + 2 * m, h: r.h + 2 * m });
+var overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 var within = (a, b) => a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h;
+function overlapArea(r, obstacles) {
+  let s = 0;
+  for (const o of obstacles) {
+    const w = Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x);
+    const h = Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y);
+    if (w > 0 && h > 0) s += w * h;
+  }
+  return s;
+}
+function placeBeside(anchor, size, obstacles, gap = 12) {
+  const cands = [];
+  const slideY = size.h + 8, slideX = size.w + 8;
+  const signs = (d) => d ? [1, -1] : [0];
+  for (const dy of [0, slideY, slideY - 16]) for (const s of signs(dy)) {
+    cands.push({ x: anchor.x + anchor.w + gap, y: anchor.y + s * dy, w: size.w, h: size.h });
+    cands.push({ x: anchor.x - gap - size.w, y: anchor.y + s * dy, w: size.w, h: size.h });
+  }
+  for (const dx of [0, slideX, slideX - 16]) for (const s of signs(dx)) {
+    cands.push({ x: anchor.x + s * dx, y: anchor.y + anchor.h + gap, w: size.w, h: size.h });
+    cands.push({ x: anchor.x + s * dx, y: anchor.y - gap - size.h, w: size.w, h: size.h });
+  }
+  const cx = anchor.x + anchor.w / 2, cy = anchor.y + anchor.h / 2;
+  const dist = (r) => Math.hypot(r.x + r.w / 2 - cx, r.y + r.h / 2 - cy);
+  cands.sort((a, b) => dist(a) - dist(b));
+  for (const c of cands) if (!obstacles.some((o) => overlaps(c, o))) return c;
+  return null;
+}
 var cardRect = (n) => ({ x: n.layout.x, y: n.layout.y, w: n.layout.w ?? CARD_W, h: n.layout.h ?? CARD_H });
+function tagRect(d, r, ownerName) {
+  if (d.origin === "inherited") return { x: r.x + 16, y: r.y + 2, w: 100 + d.name.length * 12.5 + 46, h: 24 };
+  if (ownerName) {
+    const w = 16 + 12 * 2 + 12 + ownerName.length * 7.5 + 6 + 70 + 22;
+    return { x: r.x + r.w - 16 - w, y: r.y - 13, w, h: 26 };
+  }
+  return { x: r.x + 16, y: r.y - 13, w: 16 + d.name.length * 12.5 + 46 + 22, h: 26 };
+}
+function peopleObstacles(view, frames, extra = []) {
+  const ownerName = (d) => d.ownerId ? view.nodes.find((n) => n.id === d.ownerId)?.name : void 0;
+  return [
+    ...view.nodes.filter((n) => !n.departed).map((n) => inflate(cardRect(n), 6)),
+    ...frames.map(({ d, r }) => inflate(tagRect(d, r, ownerName(d)), 4)),
+    ...extra
+  ];
+}
 function unionRects(rs) {
   let b = null;
   for (const r of rs) {
@@ -10328,6 +10394,36 @@ function fitTransform(b, w, h, pad, minZoom, maxZoom) {
   const bw = Math.max(1, b.w + pad * 2), bh = Math.max(1, b.h + pad * 2);
   const zoom3 = Math.min(maxZoom, Math.max(minZoom, Math.min(w / bw, h / bh)));
   return { x: (w - b.w * zoom3) / 2 - b.x * zoom3, y: (h - b.h * zoom3) / 2 - b.y * zoom3, zoom: zoom3 };
+}
+var NOTE_W = 216;
+function edgeMid(view, edgeId) {
+  const e2 = view.edges.find((x) => x.id === edgeId);
+  const s = e2 && view.nodes.find((n) => n.id === e2.from), t = e2 && view.nodes.find((n) => n.id === e2.to);
+  if (!s || !t) return null;
+  const cx = (n) => n.layout.x + (n.layout.w ?? CARD_W) / 2;
+  return { x: (cx(s) + cx(t)) / 2, y: (s.layout.y + (s.layout.h ?? CARD_H) + t.layout.y) / 2 };
+}
+function anchorRect(view, a) {
+  const node = a.anchor.kind === "captain" ? view.nodes.find((n) => n.kind === "captain") : a.anchor.kind === "node" ? view.nodes.find((n) => n.id === a.anchor.id) : null;
+  if (node) return node.departed ? null : cardRect(node);
+  const m = a.anchor.kind === "edge" && a.anchor.id ? edgeMid(view, a.anchor.id) : null;
+  return m ? { x: m.x - 16, y: m.y - 4, w: 32, h: 8 } : null;
+}
+function layoutNotes(view, frames, heights) {
+  const rank = { fixing: 3, pending: 2, done: 1 };
+  const notes = view.annotations.filter((a) => a.status !== "cancelled" && (a.anchor.kind === "node" || a.anchor.kind === "captain" || a.anchor.kind === "edge")).sort((x, y) => (rank[y.status] ?? 0) - (rank[x.status] ?? 0));
+  const obstacles = peopleObstacles(view, frames);
+  const placed = [], collapsed = [];
+  for (const a of notes) {
+    const anchor = anchorRect(view, a);
+    if (!anchor) continue;
+    const rect = placeBeside(anchor, { w: NOTE_W, h: heights[a.id] ?? 120 }, obstacles);
+    if (rect) {
+      placed.push({ a, rect });
+      obstacles.push(inflate(rect, 4));
+    } else collapsed.push({ a, anchor });
+  }
+  return { placed, collapsed };
 }
 
 // src/client/ui/Toc.tsx
@@ -10412,6 +10508,9 @@ function Row({ s, onOpen }) {
   ] });
 }
 
+// src/client/ui/edges.tsx
+var import_react8 = require("react");
+
 // src/client/ui/flowStore.ts
 var store = null;
 var sheetId = null;
@@ -10442,7 +10541,7 @@ var import_jsx_runtime6 = require("react/jsx-runtime");
 function FlowEdge(props) {
   const e2 = props.data.view;
   const store2 = getFlowStore();
-  const [path, labelX, labelY] = getSmoothStepPath({
+  const [path] = getSmoothStepPath({
     sourceX: props.sourceX,
     sourceY: props.sourceY,
     sourcePosition: props.sourcePosition,
@@ -10454,25 +10553,22 @@ function FlowEdge(props) {
   const cut = e2.state === "disconnected" || e2.state === "cut";
   const cls = cut ? "cut" : e2.flow === "negotiating" ? "talk" : e2.flow === "flowing" ? "busy" : "";
   const arrowId = `pt-arrow-${e2.id}`;
-  const chip = pointAt(path, 0.75);
-  const chipX = chip?.x ?? labelX;
-  const chipY = chip?.y ?? labelY;
-  const chipBody = /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(import_jsx_runtime6.Fragment, { children: [
-    e2.state !== "cut" && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("svg", { viewBox: "0 0 16 16", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("path", { d: "M2 8h3M11 8h3" }),
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("path", { d: "M5 5l-3 3 3 3M11 5l3 3-3 3" })
-    ] }),
-    e2.state === "cut" ? `${e2.departedName ?? "\u5B83"} \u4E0D\u5728\u4E86 \xB7 \u6362\u4E2A\u4EBA\u63A5` : "\u5148\u65AD\u5F00\u4E86 \xB7 \u70B9\u8FD9\u91CC\u63A5\u56DE",
-    e2.hoarded ? ` \xB7 \u6512\u7740 ${e2.hoarded} \u4EF6` : ""
-  ] });
+  const view = store2?.current ?? null;
+  const obstacles = (0, import_react8.useMemo)(() => view ? peopleObstacles(view, projectDomains(view)) : [], [view]);
+  const chipText = e2.state === "cut" ? `${e2.departedName ?? "\u5B83"} \u4E0D\u5728\u4E86 \xB7 \u6362\u4E2A\u4EBA\u63A5` : "\u5148\u65AD\u5F00\u4E86 \xB7 \u70B9\u8FD9\u91CC\u63A5\u56DE";
+  const chipW = textWidth(chipText) + (e2.state === "cut" ? 0 : 18 + (e2.hoarded ? textWidth(` \xB7 \u6512\u7740 ${e2.hoarded} \u4EF6`) : 0)) + 23;
+  const spot = (0, import_react8.useMemo)(() => freeSpot(path, chipW, 28, obstacles), [path, chipW, obstacles]);
+  const bubble = (0, import_react8.useMemo)(() => freeSpot(path, textWidth("\u6B63\u5728\u5546\u91CF") + 44, 26, obstacles), [path, obstacles]);
+  const gap = Math.min(0.14, 34 / Math.max(1, pathLength(path)));
+  const gapFrom = Math.max(0.04, spot.t - gap), gapTo = Math.min(0.96, spot.t + gap);
   return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("g", { className: `pt-edge ${cls}${props.selected ? " sel" : ""}`, children: [
     /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("defs", { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("marker", { id: arrowId, viewBox: "0 0 12 12", refX: "9", refY: "6", markerWidth: "7", markerHeight: "7", orient: "auto-start-reverse", children: /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("path", { d: "M2,2 L10,6 L2,10 Z", className: "arrow" }) }) }),
     cut ? /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(import_jsx_runtime6.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(oi, { id: `${props.id}-a`, path: `${halfPath(path, 0, 0.67)}`, interactionWidth: 18 }),
-      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(oi, { id: `${props.id}-b`, path: `${halfPath(path, 0.83, 1)}`, interactionWidth: 18 })
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(oi, { id: `${props.id}-a`, path: halfPath(path, 0, gapFrom), interactionWidth: 18 }),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(oi, { id: `${props.id}-b`, path: halfPath(path, gapTo, 1), interactionWidth: 18 })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(oi, { id: props.id, path, markerEnd: `url(#${arrowId})`, interactionWidth: 18, className: "ln" }),
     e2.flow === "flowing" && !cut && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(FlowDots, { path }),
-    e2.flow === "negotiating" && !cut && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(va, { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-nb talk", style: { position: "absolute", transform: `translate(-50%,-50%) translate(${labelX}px,${labelY}px)`, pointerEvents: "none" }, children: [
+    e2.flow === "negotiating" && !cut && /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(va, { children: /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-nb talk", style: { position: "absolute", transform: `translate(-50%,-50%) translate(${bubble.x}px,${bubble.y}px)`, pointerEvents: "none" }, children: [
       /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("span", { className: "dots", children: [
         /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("i", {}),
         /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("i", {}),
@@ -10487,43 +10583,82 @@ function FlowEdge(props) {
         {
           type: "button",
           className: "pt-cutchip",
-          style: { position: "absolute", transform: `translate(-50%,-50%) translate(${chipX}px,${chipY}px)`, zIndex: 10 },
+          style: { position: "absolute", transform: `translate(-50%,-50%) translate(${spot.x}px,${spot.y}px)`, zIndex: 10 },
           onPointerDown: (ev) => ev.stopPropagation(),
           onClick: (ev) => {
             ev.stopPropagation();
             if (store2 && e2.can.reconnect) void store2.send({ type: "edge.reconnect", payload: { edgeId: e2.id } });
           },
           title: e2.label,
-          children: chipBody
+          children: chipBody(e2)
         }
       ) : /* @__PURE__ */ (0, import_jsx_runtime6.jsx)(
         "span",
         {
           className: "pt-cutchip dead",
-          style: { position: "absolute", transform: `translate(-50%,-50%) translate(${chipX}px,${chipY}px)`, zIndex: 10 },
+          style: { position: "absolute", transform: `translate(-50%,-50%) translate(${spot.x}px,${spot.y}px)`, zIndex: 10 },
           title: `${e2.label}\u3002${e2.state === "cut" ? "\u5B83\u5DF2\u7ECF\u79BB\u5F00\u4E86\u3002\u7ED9\u8FD9\u6839\u7EBF\u6362\u4E2A\u4EBA\u63A5\uFF0C\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u505A\u597D" : "\u8FD9\u6839\u7EBF\u73B0\u5728\u63A5\u4E0D\u56DE\u6765"}`,
-          children: chipBody
+          children: chipBody(e2)
         }
       )
-    ) : /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-hoard", style: { position: "absolute", transform: `translate(-50%,0) translate(${chipX}px,${chipY + 10}px)`, pointerEvents: "none" }, children: [
+    ) : /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("div", { className: "pt-hoard", style: { position: "absolute", transform: `translate(-50%,0) translate(${spot.x}px,${spot.y + 10}px)`, pointerEvents: "none" }, children: [
       "\u6512\u7740 ",
       e2.hoarded,
       " \u4EF6\u6D3B"
     ] }) })
   ] });
 }
-function pointAt(path, at2) {
+function chipBody(e2) {
+  return /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)(import_jsx_runtime6.Fragment, { children: [
+    e2.state !== "cut" && /* @__PURE__ */ (0, import_jsx_runtime6.jsxs)("svg", { viewBox: "0 0 16 16", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("path", { d: "M2 8h3M11 8h3" }),
+      /* @__PURE__ */ (0, import_jsx_runtime6.jsx)("path", { d: "M5 5l-3 3 3 3M11 5l3 3-3 3" })
+    ] }),
+    e2.state === "cut" ? `${e2.departedName ?? "\u5B83"} \u4E0D\u5728\u4E86 \xB7 \u6362\u4E2A\u4EBA\u63A5` : "\u5148\u65AD\u5F00\u4E86 \xB7 \u70B9\u8FD9\u91CC\u63A5\u56DE",
+    e2.hoarded ? ` \xB7 \u6512\u7740 ${e2.hoarded} \u4EF6` : ""
+  ] });
+}
+var SPOTS = [0.5, 0.44, 0.56, 0.38, 0.62, 0.32, 0.68, 0.26, 0.74, 0.2, 0.8, 0.14, 0.86, 0.1, 0.9];
+function freeSpot(path, w, h, obstacles) {
+  let best = { x: 0, y: 0, t: 0.5 }, bestArea = Infinity;
+  for (const t of SPOTS) {
+    const p = pointAt(path, t);
+    if (!p) continue;
+    const area = overlapArea({ x: p.x - w / 2, y: p.y - h / 2, w, h }, obstacles);
+    if (area <= 0) return { x: p.x, y: p.y, t };
+    if (area < bestArea) {
+      bestArea = area;
+      best = { x: p.x, y: p.y, t };
+    }
+  }
+  return best;
+}
+var probe = null;
+var lenCache = /* @__PURE__ */ new Map();
+function measure(path) {
   if (typeof document === "undefined") return null;
-  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  p.setAttribute("d", path);
-  const len = p.getTotalLength();
-  const pt2 = p.getPointAtLength(len * at2);
+  if (!probe) probe = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  probe.setAttribute("d", path);
+  return probe;
+}
+function pathLength(path) {
+  const c = lenCache.get(path);
+  if (c !== void 0) return c;
+  const p = measure(path);
+  const len = p ? p.getTotalLength() : 0;
+  if (lenCache.size > 400) lenCache.clear();
+  lenCache.set(path, len);
+  return len;
+}
+function pointAt(path, at2) {
+  const p = measure(path);
+  if (!p) return null;
+  const pt2 = p.getPointAtLength(p.getTotalLength() * at2);
   return { x: pt2.x, y: pt2.y };
 }
 function halfPath(path, from, to2) {
-  if (typeof document === "undefined") return path;
-  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  p.setAttribute("d", path);
+  const p = measure(path);
+  if (!p) return path;
   const len = p.getTotalLength();
   const steps = Math.max(2, Math.round(24 * (to2 - from)));
   let d = "";
@@ -10548,12 +10683,12 @@ var nodeTypes = { card: Card, ghost: Ghost };
 var edgeTypes = { float: FlowEdge };
 function SheetPage(props) {
   const store2 = useSheetStore(props.client);
-  (0, import_react9.useEffect)(() => {
+  (0, import_react10.useEffect)(() => {
     setFlowStore(store2);
     return () => setFlowStore(null);
   }, [store2]);
   const sheetId2 = store2.current?.sheet.id ?? null;
-  (0, import_react9.useEffect)(() => {
+  (0, import_react10.useEffect)(() => {
     setBridgeSheet(sheetId2);
   }, [sheetId2]);
   if (!store2.current) return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-page nopanel", children: [
@@ -10567,40 +10702,44 @@ function SheetPage(props) {
 }
 function SheetView({ store: store2 }) {
   const view = store2.current;
-  const [selected, setSelected] = (0, import_react9.useState)(null);
-  const [menu, setMenu] = (0, import_react9.useState)(null);
-  const [edgeMenu, setEdgeMenu] = (0, import_react9.useState)(null);
-  const [annotating, setAnnotating] = (0, import_react9.useState)(null);
-  const [departing, setDeparting] = (0, import_react9.useState)(null);
-  const nodes = (0, import_react9.useMemo)(() => projectNodes(view, selected), [view, selected]);
-  const edges = (0, import_react9.useMemo)(() => projectEdges(view), [view]);
-  const domains = (0, import_react9.useMemo)(() => projectDomains(view), [view]);
+  const [selected, setSelected] = (0, import_react10.useState)(null);
+  const [menu, setMenu] = (0, import_react10.useState)(null);
+  const [edgeMenu, setEdgeMenu] = (0, import_react10.useState)(null);
+  const [annotating, setAnnotating] = (0, import_react10.useState)(null);
+  const [departing, setDeparting] = (0, import_react10.useState)(null);
+  const nodes = (0, import_react10.useMemo)(() => projectNodes(view, selected), [view, selected]);
+  const edges = (0, import_react10.useMemo)(() => projectEdges(view), [view]);
+  const domains = (0, import_react10.useMemo)(() => projectDomains(view), [view]);
+  const [noteH, setNoteH] = (0, import_react10.useState)({});
+  const [openNote, setOpenNote] = (0, import_react10.useState)(null);
+  const noteLayout = (0, import_react10.useMemo)(() => layoutNotes(view, domains, noteH), [view, domains, noteH]);
+  const onNoteHeight = (0, import_react10.useCallback)((id2, h) => setNoteH((m) => m[id2] === h ? m : { ...m, [id2]: h }), []);
   const rf = Sn();
-  const canvasRef = (0, import_react9.useRef)(null);
-  const [box, setBox] = (0, import_react9.useState)(null);
-  (0, import_react9.useLayoutEffect)(() => {
+  const canvasRef = (0, import_react10.useRef)(null);
+  const [box, setBox] = (0, import_react10.useState)(null);
+  (0, import_react10.useLayoutEffect)(() => {
     const el = canvasRef.current;
     if (!el) return;
-    const measure = () => {
+    const measure2 = () => {
       const w = el.clientWidth, h = el.clientHeight;
       if (w && h) setBox((b) => b && b.w === w && b.h === h ? b : { w, h });
     };
-    measure();
-    const ro2 = new ResizeObserver(measure);
+    measure2();
+    const ro2 = new ResizeObserver(measure2);
     ro2.observe(el);
     return () => ro2.disconnect();
   }, []);
-  const bounds = (0, import_react9.useMemo)(
-    () => unionRects([...view.nodes.filter((n) => !n.departed).map(cardRect), ...domains.map(({ r }) => r)]),
-    [view, domains]
+  const bounds = (0, import_react10.useMemo)(
+    () => unionRects([...view.nodes.filter((n) => !n.departed).map(cardRect), ...domains.map(({ r }) => r), ...noteLayout.placed.map((p) => p.rect)]),
+    [view, domains, noteLayout]
   );
-  const boundsRef = (0, import_react9.useRef)(null);
+  const boundsRef = (0, import_react10.useRef)(null);
   boundsRef.current = bounds;
-  const userMoved = (0, import_react9.useRef)(false);
-  const animating = (0, import_react9.useRef)(0);
-  const fittedKey = (0, import_react9.useRef)("");
+  const userMoved = (0, import_react10.useRef)(false);
+  const animating = (0, import_react10.useRef)(0);
+  const fittedKey = (0, import_react10.useRef)("");
   const hasPanel = store2.talking !== null;
-  (0, import_react9.useEffect)(() => {
+  (0, import_react10.useEffect)(() => {
     const b = boundsRef.current;
     if (!box || !b) return;
     const fit = () => fitTransform(b, box.w, box.h, FIT_PAD, FIT_MIN_ZOOM, 1);
@@ -10621,25 +10760,29 @@ function SheetView({ store: store2 }) {
     }
   }, [view, hasPanel, box, rf]);
   const selectedNode = view.nodes.find((n) => n.id === selected && !n.departed) ?? null;
-  (0, import_react9.useEffect)(() => {
+  (0, import_react10.useEffect)(() => {
     const h = (e2) => {
       if (e2.key === "Escape") {
         setMenu(null);
         setEdgeMenu(null);
         setAnnotating(null);
         setDeparting(null);
+        setOpenNote(null);
       }
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, []);
-  async function annotate(nodeId, text) {
-    const n = view.nodes.find((x) => x.id === nodeId);
-    if (!n) return;
-    await store2.send({
-      type: "annotation.create",
-      payload: { anchor: { kind: n.kind === "captain" ? "captain" : "node", id: n.id, label: n.name }, text }
-    });
+  async function annotate(target, text) {
+    if (target.kind === "node") {
+      const n = view.nodes.find((x) => x.id === target.id);
+      if (!n || !n.can.annotate) return;
+      await store2.send({ type: "annotation.create", payload: { anchor: { kind: n.kind === "captain" ? "captain" : "node", id: n.id, label: n.name }, text } });
+    } else {
+      const e2 = view.edges.find((x) => x.id === target.id);
+      if (!e2 || !e2.can.annotate) return;
+      await store2.send({ type: "annotation.create", payload: { anchor: { kind: "edge", id: e2.id, label: e2.label }, text } });
+    }
     setAnnotating(null);
   }
   const pickNode = (id2) => {
@@ -10647,6 +10790,7 @@ function SheetView({ store: store2 }) {
     setMenu(null);
     setAnnotating(null);
     setDeparting(null);
+    setOpenNote(null);
   };
   return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-center", children: [
     /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("header", { className: "pt-head", children: [
@@ -10690,6 +10834,7 @@ function SheetView({ store: store2 }) {
           setAnnotating(null);
           setMenu(null);
           setDeparting(null);
+          setOpenNote(null);
           setEdgeMenu({ x: 0, y: 0, edgeId: e2.id });
         },
         onPaneClick: () => {
@@ -10698,6 +10843,7 @@ function SheetView({ store: store2 }) {
           setEdgeMenu(null);
           setMenu(null);
           setDeparting(null);
+          setOpenNote(null);
         },
         className: "pt-flow",
         proOptions: { hideAttribution: true },
@@ -10719,29 +10865,58 @@ function SheetView({ store: store2 }) {
               d.id
             );
           }) }) }),
-          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: view.annotations.map((a, i) => {
-            if (a.anchor.kind !== "node" && a.anchor.kind !== "captain") return null;
-            const key = a.anchor.kind === "captain" ? "captain" : a.anchor.id;
-            const n = view.nodes.find((x) => a.anchor.kind === "captain" ? x.kind === "captain" : x.id === a.anchor.id);
-            if (!n) return null;
-            const row = view.annotations.slice(0, i).filter((b) => (b.anchor.kind === "captain" ? "captain" : b.anchor.id) === key).length;
-            return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", left: n.layout.x, top: n.layout.y + 94 + 12 + row * 118, zIndex: 5 }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: noteLayout.placed.map(({ a, rect }) => /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "pt-notewrap", style: { position: "absolute", left: rect.x, top: rect.y, zIndex: 5 }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(NoteBox, { onHeight: (h) => onNoteHeight(a.id, h), children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+            Note,
+            {
+              a,
+              onReply: (t) => void store2.send({ type: "annotation.reply", payload: { annotationId: a.id, text: t } }),
+              onCancel: () => void store2.send({ type: "annotation.cancel", payload: { annotationId: a.id } }),
+              onUndo: (cid) => void store2.undo(cid),
+              onOpenTalk: () => store2.talkTo(talkTargetOf(view, a))
+            }
+          ) }) }, a.id)) }),
+          /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: noteLayout.collapsed.map(({ a, anchor }) => /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+            "button",
+            {
+              type: "button",
+              className: `pt-notechip ${noteClass(a)}`,
+              style: { position: "absolute", left: a.anchor.kind === "edge" ? anchor.x + anchor.w / 2 : anchor.x - 6, top: anchor.y + (a.anchor.kind === "edge" ? 4 : 0), transform: "translateY(-50%)", zIndex: 7 },
+              title: `\u6279\u6CE8\uFF08${a.statusLabel}\uFF09\uFF1A${a.text}`,
+              onPointerDown: (e2) => e2.stopPropagation(),
+              onClick: (e2) => {
+                e2.stopPropagation();
+                setOpenNote(a.id);
+              },
+              children: [
+                "\u6279\u6CE8 \xB7 ",
+                a.statusLabel
+              ]
+            },
+            a.id
+          )) }),
+          openNote && (() => {
+            const c = noteLayout.collapsed.find((x) => x.a.id === openNote);
+            const a = c?.a ?? view.annotations.find((x) => x.id === openNote);
+            if (!a) return null;
+            const anchor = c ? c.anchor : anchorRect(view, a);
+            return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", left: (anchor?.x ?? 0) + (anchor?.w ?? 0) + 12, top: anchor?.y ?? 0, zIndex: 30 }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
               Note,
               {
                 a,
+                onClose: () => setOpenNote(null),
                 onReply: (t) => void store2.send({ type: "annotation.reply", payload: { annotationId: a.id, text: t } }),
                 onCancel: () => void store2.send({ type: "annotation.cancel", payload: { annotationId: a.id } }),
                 onUndo: (cid) => void store2.undo(cid),
-                onOpenTalk: () => store2.talkTo({ kind: "node", id: n.id })
+                onOpenTalk: () => store2.talkTo(talkTargetOf(view, a))
               }
-            ) }, a.id);
-          }) }),
+            ) }) });
+          })(),
           selectedNode && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", left: selectedNode.layout.x + 106, top: selectedNode.layout.y - 6, transform: "translate(-50%, -100%)", zIndex: 6 }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
             CardTools,
             {
               v: selectedNode,
               onTalk: () => store2.talkTo({ kind: "node", id: selectedNode.id }),
-              onAnnotate: () => setAnnotating(selectedNode.id),
+              onAnnotate: () => setAnnotating({ kind: "node", id: selectedNode.id }),
               onMore: (e2) => {
                 e2.stopPropagation();
                 const r = e2.currentTarget.getBoundingClientRect();
@@ -10750,9 +10925,15 @@ function SheetView({ store: store2 }) {
             }
           ) }) }),
           annotating && (() => {
-            const n = view.nodes.find((x) => x.id === annotating);
-            if (!n) return null;
-            return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(AnnotatePop, { store: store2, node: n, onSubmit: (t) => void annotate(n.id, t), onClose: () => setAnnotating(null) }) });
+            const target = annotating;
+            if (target.kind === "node") {
+              const n = view.nodes.find((x) => x.id === target.id);
+              if (!n) return null;
+              return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(AnnotatePop, { store: store2, title: `\u8D34\u5728\u300C${n.name}\u300D\u4E0A\uFF0C\u5B83\u9A6C\u4E0A\u4F1A\u770B\u5230`, at: { x: n.layout.x + (n.layout.w ?? 212) / 2, y: n.layout.y }, onSubmit: (t) => void annotate(target, t), onClose: () => setAnnotating(null) }) });
+            }
+            const m = edgeMid(view, target.id);
+            if (!m) return null;
+            return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(AnnotatePop, { store: store2, title: "\u8D34\u5728\u8FD9\u6839\u7EBF\u4E0A\uFF0C\u4E24\u5934\u7684\u4EBA\u90FD\u4F1A\u770B\u5230", at: m, onSubmit: (t) => void annotate(target, t), onClose: () => setAnnotating(null) }) });
           })()
         ]
       }
@@ -10791,13 +10972,39 @@ function SheetView({ store: store2 }) {
           void store2.send({ type: "edge.disconnect", payload: { edgeId: e2.id } });
           setEdgeMenu(null);
         }, children: "\u5148\u65AD\u5F00\uFF08\u6682\u65F6\u505C\u4E00\u505C\uFF0C\u968F\u65F6\u63A5\u56DE\u6765\uFF09" }),
+        e2.state === "connected" && e2.can.annotate && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", onClick: () => {
+          setAnnotating({ kind: "edge", id: e2.id });
+          setEdgeMenu(null);
+        }, children: "\u5199\u6279\u6CE8" }),
         e2.can.remove && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "last", onClick: () => {
+          void store2.send({ type: "edge.remove", payload: { edgeId: e2.id } });
           setEdgeMenu(null);
         }, children: "\u62C6\u6389\u8FD9\u6839\u7EBF" })
       ] });
     })(),
     /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(Toasts, { store: store2 })
   ] });
+}
+function NoteBox({ onHeight, children: children2 }) {
+  const ref = (0, import_react10.useRef)(null);
+  const report = (0, import_react10.useRef)(onHeight);
+  report.current = onHeight;
+  (0, import_react10.useLayoutEffect)(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure2 = () => report.current(el.offsetHeight);
+    measure2();
+    const ro2 = new ResizeObserver(measure2);
+    ro2.observe(el);
+    return () => ro2.disconnect();
+  }, []);
+  return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { ref, children: children2 });
+}
+function talkTargetOf(view, a) {
+  if (a.anchor.kind === "captain") return { kind: "captain" };
+  if (a.anchor.kind === "node") return { kind: "node", id: a.anchor.id ?? "" };
+  const e2 = view.edges.find((x) => x.id === a.anchor.id);
+  return e2 ? { kind: "node", id: e2.to } : { kind: "captain" };
 }
 function Toasts({ store: store2 }) {
   return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "pt-toasts", children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", left: "50%", top: 52, transform: "translateX(-50%)", display: "flex", flexDirection: "column", gap: 6, pointerEvents: "auto", alignItems: "center" }, children: store2.toasts.map((t) => /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-toast", onClick: () => store2.dismissToast(t.id), children: [
@@ -10810,13 +11017,13 @@ function Toasts({ store: store2 }) {
 }
 
 // src/client/ui/StatusRow.tsx
-var import_react11 = require("react");
+var import_react12 = require("react");
 var import_jsx_runtime8 = require("react/jsx-runtime");
 function StatusRow({ client }) {
-  const [sheets, setSheets] = (0, import_react11.useState)([]);
-  const [line, setLine] = (0, import_react11.useState)("");
-  const [status, setStatus] = (0, import_react11.useState)("idle");
-  (0, import_react11.useEffect)(() => {
+  const [sheets, setSheets] = (0, import_react12.useState)([]);
+  const [line, setLine] = (0, import_react12.useState)("");
+  const [status, setStatus] = (0, import_react12.useState)("idle");
+  (0, import_react12.useEffect)(() => {
     let alive = true;
     const pull = () => {
       const id2 = getBridgeSheet();
@@ -10835,7 +11042,7 @@ function StatusRow({ client }) {
     pull();
     return onBridgeSheet(pull);
   }, [client]);
-  (0, import_react11.useEffect)(() => {
+  (0, import_react12.useEffect)(() => {
     let alive = true;
     client.listSheets().then((l) => {
       if (alive) setSheets(l);
@@ -11065,6 +11272,14 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-note .acts{display:flex;gap:6px;margin-top:6px}
 .pt-note .acts button{border:0;background:transparent;padding:0;font-size:12px;color:var(--dsw-alias-link);font-weight:600;cursor:pointer;font-family:inherit}
 .pt-note .acts button.mut{color:var(--dsw-alias-label-tertiary);font-weight:500}
+/* \u7EB8\u6761\u6446\u4F4D\u7684\u5BB9\u5668\u5728\u56FE\u7EB8\u5750\u6807\u91CC\u5B9A\u4F4D\uFF0C\u7EB8\u6761\u81EA\u5DF1\u5728\u5BB9\u5668\u91CC\u6B63\u5E38\u6392 */
+.pt-notewrap .pt-note{position:relative}
+/* \u56DB\u8FB9\u90FD\u653E\u4E0D\u4E0B\u6574\u5F20\u7EB8\u6761\u65F6\uFF1A\u4E3B\u4EBA\u65C1\u8FB9\u4E00\u4E2A\u5E26\u72B6\u6001\u7684\u5C0F\u5165\u53E3\uFF0C\u70B9\u5F00\u770B\u5B8C\u6574\u7EB8\u6761\uFF08Athena \u8D70\u67E5 W54\uFF09 */
+.pt-notechip{position:absolute;display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px 0 8px;border-radius:999px;font-size:12px;font-weight:600;white-space:nowrap;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l4);color:var(--dsw-alias-label-primary);box-shadow:var(--dsw-shadow-1);font-family:inherit;cursor:pointer;pointer-events:all}
+.pt-notechip::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-caption)}
+.pt-notechip.doing{border-color:var(--dsw-alias-state-warn-primary);color:var(--dsw-alias-state-warn-label)}.pt-notechip.doing::before{background:var(--dsw-alias-state-warn-primary)}
+.pt-notechip.done{border-color:var(--dsw-alias-state-success-primary);color:var(--dsw-alias-state-success-primary)}.pt-notechip.done::before{background:var(--dsw-alias-state-success-primary)}
+.pt-notechip:hover{box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 18%,transparent)}
 
 /* ===== \u6D6E\u5C42 ===== */
 .pt-pop{position:absolute;width:300px;background:var(--dsw-alias-bg-layer-1);border-radius:12px;box-shadow:var(--dsw-shadow-2);padding:16px;border:.5px solid var(--dsw-alias-border-l3);z-index:50;color:var(--dsw-alias-label-primary)}

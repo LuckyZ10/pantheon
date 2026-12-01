@@ -7,7 +7,8 @@
  * 坐标系：圈、批注纸条、选中卡片的小工具条，都放进 React Flow 的 ViewportPortal——
  * 和节点在同一个坐标系里，跟着一起缩放平移，不用自己算变换（之前自己算过一次，飘了）。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import {
   Background,
   BackgroundVariant,
@@ -16,14 +17,14 @@ import {
   ViewportPortal,
   useReactFlow,
 } from '@xyflow/react'
-import type { PantheonClient } from '../pantheon/types.ts'
+import type { AnnotationView, ConversationTarget, PantheonClient, SheetView as SheetViewT } from '../pantheon/types.ts'
 import { AnnotatePop, Card, CardTools, Ghost, Note, Zone, ZoneTag } from './parts.tsx'
 import { DepartPop } from './DepartPop.tsx'
 import { Panel } from './Panel.tsx'
 import { projectDomains, projectEdges, projectNodes } from './project.ts'
-import { cardRect, fitTransform, unionRects, within, type Rect } from './place.ts'
+import { anchorRect, cardRect, edgeMid, fitTransform, layoutNotes, unionRects, within, type Rect } from './place.ts'
 import { Toc } from './Toc.tsx'
-import { useSheetStore, type SheetStore } from './store.ts'
+import { noteClass, useSheetStore, type SheetStore } from './store.ts'
 import { FlowEdge } from './edges.tsx'
 import { setBridgeSheet, setFlowStore } from './flowStore.ts'
 
@@ -61,12 +62,19 @@ function SheetView({ store }: { store: SheetStore }) {
   const [selected, setSelected] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null)
   const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; edgeId: string } | null>(null)
-  const [annotating, setAnnotating] = useState<string | null>(null)
+  // 写批注的小窗开在谁身上：一位队员，或者一根线
+  const [annotating, setAnnotating] = useState<{ kind: 'node'; id: string } | { kind: 'edge'; id: string } | null>(null)
   const [departing, setDeparting] = useState<string | null>(null)
 
   const nodes = useMemo(() => projectNodes(view, selected), [view, selected])
   const edges = useMemo(() => projectEdges(view), [view])
   const domains = useMemo(() => projectDomains(view), [view])
+
+  // ===== 批注纸条摆哪：主人旁边不压卡片、不压名牌的空位；都放不下的收成带状态的小入口（见 ui/place.ts） =====
+  const [noteH, setNoteH] = useState<Record<string, number>>({})
+  const [openNote, setOpenNote] = useState<string | null>(null)
+  const noteLayout = useMemo(() => layoutNotes(view, domains, noteH), [view, domains, noteH])
+  const onNoteHeight = useCallback((id: string, h: number) => setNoteH((m) => (m[id] === h ? m : { ...m, [id]: h })), [])
 
   // ===== 视野：让整张图纸落在眼前的画布里 =====
   // 为什么不用 React Flow 自带的 fitView：它只认卡片；圈、批注纸条在它眼里不算数，会被截在画布外
@@ -87,9 +95,10 @@ function SheetView({ store }: { store: SheetStore }) {
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
+  // 图纸的范围 = 卡片 + 圈的框 + 摆好的批注纸条。调视野按这个来，不是只认卡片
   const bounds = useMemo(
-    () => unionRects([...view.nodes.filter((n) => !n.departed).map(cardRect), ...domains.map(({ r }) => r)]),
-    [view, domains],
+    () => unionRects([...view.nodes.filter((n) => !n.departed).map(cardRect), ...domains.map(({ r }) => r), ...noteLayout.placed.map((p) => p.rect)]),
+    [view, domains, noteLayout],
   )
   const boundsRef = useRef<Rect | null>(null)
   boundsRef.current = bounds
@@ -127,22 +136,26 @@ function SheetView({ store }: { store: SheetStore }) {
   // 关菜单：不挂 window 监听（React 的 onEdgeClick 先开菜单，同一次点击再冒泡到 window 就把它关了）；
   // 改成点图纸空白 / 点卡片 / 按 Esc 时关
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') { setMenu(null); setEdgeMenu(null); setAnnotating(null); setDeparting(null) } }
+    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') { setMenu(null); setEdgeMenu(null); setAnnotating(null); setDeparting(null); setOpenNote(null) } }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
   }, [])
 
-  async function annotate(nodeId: string, text: string) {
-    const n = view.nodes.find((x) => x.id === nodeId)
-    if (!n) return
-    await store.send({
-      type: 'annotation.create',
-      payload: { anchor: { kind: n.kind === 'captain' ? 'captain' : 'node', id: n.id, label: n.name }, text },
-    })
+  // 贴批注：钉在一位队员上，或者钉在一根线上（两头的人都会看到，原型 f5）。能不能贴看后台给的 can
+  async function annotate(target: NonNullable<typeof annotating>, text: string) {
+    if (target.kind === 'node') {
+      const n = view.nodes.find((x) => x.id === target.id)
+      if (!n || !n.can.annotate) return
+      await store.send({ type: 'annotation.create', payload: { anchor: { kind: n.kind === 'captain' ? 'captain' : 'node', id: n.id, label: n.name }, text } })
+    } else {
+      const e = view.edges.find((x) => x.id === target.id)
+      if (!e || !e.can.annotate) return
+      await store.send({ type: 'annotation.create', payload: { anchor: { kind: 'edge', id: e.id, label: e.label }, text } })
+    }
     setAnnotating(null)
   }
 
-  const pickNode = (id: string) => { setSelected(id); setMenu(null); setAnnotating(null); setDeparting(null) }
+  const pickNode = (id: string) => { setSelected(id); setMenu(null); setAnnotating(null); setDeparting(null); setOpenNote(null) }
 
   return (
     <div className="pt-center">
@@ -172,8 +185,8 @@ function SheetView({ store }: { store: SheetStore }) {
           nodesConnectable={false}
           elementsSelectable
           onNodeClick={(_, n) => { pickNode(n.id); setEdgeMenu(null) }}
-          onEdgeClick={(ev, e) => { ev.stopPropagation(); setSelected(null); setAnnotating(null); setMenu(null); setDeparting(null); setEdgeMenu({ x: 0, y: 0, edgeId: e.id }) }}
-          onPaneClick={() => { setSelected(null); setAnnotating(null); setEdgeMenu(null); setMenu(null); setDeparting(null) }}
+          onEdgeClick={(ev, e) => { ev.stopPropagation(); setSelected(null); setAnnotating(null); setMenu(null); setDeparting(null); setOpenNote(null); setEdgeMenu({ x: 0, y: 0, edgeId: e.id }) }}
+          onPaneClick={() => { setSelected(null); setAnnotating(null); setEdgeMenu(null); setMenu(null); setDeparting(null); setOpenNote(null) }}
           className="pt-flow"
           proOptions={{ hideAttribution: true }}
         >
@@ -206,29 +219,60 @@ function SheetView({ store }: { store: SheetStore }) {
               })}
             </div>
           </ViewportPortal>
-          {/* 批注纸条：钉在卡片下面（不挡右边的邻居），和节点同一个坐标系 */}
+          {/* 批注纸条：摆在主人旁边找出来的空位上（ui/place.ts 的 layoutNotes），不压卡片、不压圈的名牌。
+              纸条多高要画出来才知道：NoteBox 量到了报上来，重摆一次 */}
           <ViewportPortal>
-            {view.annotations.map((a, i) => {
-              if (a.anchor.kind !== 'node' && a.anchor.kind !== 'captain') return null
-              const key = a.anchor.kind === 'captain' ? 'captain' : a.anchor.id
-              const n = view.nodes.find((x) => (a.anchor.kind === 'captain' ? x.kind === 'captain' : x.id === a.anchor.id))
-              if (!n) return null
-              const row = view.annotations.slice(0, i).filter((b) => (b.anchor.kind === 'captain' ? 'captain' : b.anchor.id) === key).length
-              // 纸条钉在卡片下面（原型 f3：“钉在卡片旁”）。图纸摆满时它会压到下一位，
-              // 这是 Athena 要定的事（钉哪边 / 要不要给图纸留位）；先按下方做，截图给她看
-              return (
-                <div key={a.id} style={{ position: 'absolute', left: n.layout.x, top: n.layout.y + 94 + 12 + row * 118, zIndex: 5 }}>
+            {noteLayout.placed.map(({ a, rect }) => (
+              <div key={a.id} className="pt-notewrap" style={{ position: 'absolute', left: rect.x, top: rect.y, zIndex: 5 }}>
+                <NoteBox onHeight={(h) => onNoteHeight(a.id, h)}>
                   <Note
                     a={a}
                     onReply={(t) => void store.send({ type: 'annotation.reply', payload: { annotationId: a.id, text: t } })}
                     onCancel={() => void store.send({ type: 'annotation.cancel', payload: { annotationId: a.id } })}
                     onUndo={(cid) => void store.undo(cid)}
-                    onOpenTalk={() => store.talkTo({ kind: 'node', id: n.id })}
+                    onOpenTalk={() => store.talkTo(talkTargetOf(view, a))}
+                  />
+                </NoteBox>
+              </div>
+            ))}
+          </ViewportPortal>
+          {/* 四边都放不下的：主人旁边一个带状态的小入口，点开看完整纸条（Athena 走查 W54） */}
+          <ViewportPortal>
+            {noteLayout.collapsed.map(({ a, anchor }) => (
+              <button
+                key={a.id}
+                type="button"
+                className={`pt-notechip ${noteClass(a)}`}
+                style={{ position: 'absolute', left: a.anchor.kind === 'edge' ? anchor.x + anchor.w / 2 : anchor.x - 6, top: anchor.y + (a.anchor.kind === 'edge' ? 4 : 0), transform: 'translateY(-50%)', zIndex: 7 }}
+                title={`批注（${a.statusLabel}）：${a.text}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); setOpenNote(a.id) }}
+              >
+                批注 · {a.statusLabel}
+              </button>
+            ))}
+          </ViewportPortal>
+          {/* 从小入口点开的那张：浮在最上面，旁边的人暂时让一让；“收起”或点别处就回去 */}
+          {openNote && (() => {
+            const c = noteLayout.collapsed.find((x) => x.a.id === openNote)
+            const a = c?.a ?? view.annotations.find((x) => x.id === openNote)
+            if (!a) return null
+            const anchor = c ? c.anchor : anchorRect(view, a)
+            return (
+              <ViewportPortal>
+                <div style={{ position: 'absolute', left: (anchor?.x ?? 0) + (anchor?.w ?? 0) + 12, top: anchor?.y ?? 0, zIndex: 30 }}>
+                  <Note
+                    a={a}
+                    onClose={() => setOpenNote(null)}
+                    onReply={(t) => void store.send({ type: 'annotation.reply', payload: { annotationId: a.id, text: t } })}
+                    onCancel={() => void store.send({ type: 'annotation.cancel', payload: { annotationId: a.id } })}
+                    onUndo={(cid) => void store.undo(cid)}
+                    onOpenTalk={() => store.talkTo(talkTargetOf(view, a))}
                   />
                 </div>
-              )
-            })}
-          </ViewportPortal>
+              </ViewportPortal>
+            )
+          })()}
           {/* 选中卡片上方的小工具条 */}
           {selectedNode && (
             <ViewportPortal>
@@ -236,19 +280,29 @@ function SheetView({ store }: { store: SheetStore }) {
                 <CardTools
                   v={selectedNode}
                   onTalk={() => store.talkTo({ kind: 'node', id: selectedNode.id })}
-                  onAnnotate={() => setAnnotating(selectedNode.id)}
+                  onAnnotate={() => setAnnotating({ kind: 'node', id: selectedNode.id })}
                   onMore={(e: React.MouseEvent) => { e.stopPropagation(); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ x: r.left - 40, y: r.bottom + 4, nodeId: selectedNode.id }) }}
                 />
               </div>
             </ViewportPortal>
           )}
-          {/* 写批注的小窗 */}
+          {/* 写批注的小窗：挂在它要贴的那位队员（或那根线的中点）上方 */}
           {annotating && (() => {
-            const n = view.nodes.find((x) => x.id === annotating)
-            if (!n) return null
+            const target = annotating
+            if (target.kind === 'node') {
+              const n = view.nodes.find((x) => x.id === target.id)
+              if (!n) return null
+              return (
+                <ViewportPortal>
+                  <AnnotatePop store={store} title={`贴在「${n.name}」上，它马上会看到`} at={{ x: n.layout.x + (n.layout.w ?? 212) / 2, y: n.layout.y }} onSubmit={(t) => void annotate(target, t)} onClose={() => setAnnotating(null)} />
+                </ViewportPortal>
+              )
+            }
+            const m = edgeMid(view, target.id)
+            if (!m) return null
             return (
               <ViewportPortal>
-                <AnnotatePop store={store} node={n} onSubmit={(t) => void annotate(n.id, t)} onClose={() => setAnnotating(null)} />
+                <AnnotatePop store={store} title="贴在这根线上，两头的人都会看到" at={m} onSubmit={(t) => void annotate(target, t)} onClose={() => setAnnotating(null)} />
               </ViewportPortal>
             )
           })()}
@@ -281,13 +335,43 @@ function SheetView({ store }: { store: SheetStore }) {
           {e.state === 'disconnected'
             ? <button type="button" onClick={() => { void store.send({ type: 'edge.reconnect', payload: { edgeId: e.id } }); setEdgeMenu(null) }}>接回来{e.hoarded ? `（攒着 ${e.hoarded} 件活一起交过去）` : ''}</button>
             : e.can.disconnect && <button type="button" onClick={() => { void store.send({ type: 'edge.disconnect', payload: { edgeId: e.id } }); setEdgeMenu(null) }}>先断开（暂时停一停，随时接回来）</button>}
-          {e.can.remove && <button type="button" className="last" onClick={() => { setEdgeMenu(null) }}>拆掉这根线</button>}
+          {/* 连线上也能贴批注：两头的人都看得到（原型 f5）。能不能贴看后台给的 can */}
+          {e.state === 'connected' && e.can.annotate && <button type="button" onClick={() => { setAnnotating({ kind: 'edge', id: e.id }); setEdgeMenu(null) }}>写批注</button>}
+          {e.can.remove && <button type="button" className="last" onClick={() => { void store.send({ type: 'edge.remove', payload: { edgeId: e.id } }); setEdgeMenu(null) }}>拆掉这根线</button>}
         </div>
       ) })()}
 
       <Toasts store={store} />
     </div>
   )
+}
+
+/**
+ * 包着一张批注纸条，量它实际多高并报上去：纸条多高要画出来才知道（有几句话、有没有回话），
+ * 而“摆在哪”要先知道多高。量到就报，内容变了（它回了一句话）会再报。
+ */
+function NoteBox({ onHeight, children }: { onHeight: (h: number) => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const report = useRef(onHeight)
+  report.current = onHeight
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () => report.current(el.offsetHeight)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  return <div ref={ref}>{children}</div>
+}
+
+/** 批注上“跟它说话”跟谁说：钉在队员上就跟它；钉在连线上就跟收东西的那位 */
+function talkTargetOf(view: SheetViewT, a: AnnotationView): ConversationTarget {
+  if (a.anchor.kind === 'captain') return { kind: 'captain' }
+  if (a.anchor.kind === 'node') return { kind: 'node', id: a.anchor.id ?? '' }
+  const e = view.edges.find((x) => x.id === a.anchor.id)
+  return e ? { kind: 'node', id: e.to } : { kind: 'captain' }
 }
 
 export function Toasts({ store }: { store: SheetStore }) {

@@ -107,6 +107,8 @@ async function runTheme(theme) {
   const clickBlank = async () => { const p = await ev(`const c=document.querySelector('.pt-canvas').getBoundingClientRect();return {x:c.left+12,y:c.top+c.height/2}`); await click(p.x, p.y) }
   // 关对话面板，并等视野停稳：面板一关画布变宽，图纸会动画着挪回去（220 毫秒），这时候量坐标会量到半路上的
   const closePanel = async () => { const x = await center('.pt-ph .x'); if (x) await click(x.x, x.y); await sleep(400) }
+  // 一类东西压住了哪些卡片、名牌（Athena 走查 W54：“批注挡人”“断线标签挡卡片”）。空串 = 谁都没压
+  const covers = (sel) => ev(`const hit=(a,b)=>a.left<b.right-1.5&&a.right>b.left+1.5&&a.top<b.bottom-1.5&&a.bottom>b.top+1.5;return [...document.querySelectorAll(${JSON.stringify(sel)})].flatMap(e=>{const r=e.getBoundingClientRect();return [...document.querySelectorAll('.pt-card, .pt-tag')].filter(o=>hit(r,o.getBoundingClientRect())).map(o=>(o.classList.contains('pt-card')?'卡片 ':'名牌 ')+(o.querySelector('.nm')?o.querySelector('.nm').textContent:o.textContent))}).join(',')`)
   // 哪些元素露在画布外（“打开面板后图纸右侧被截”——Athena 走查 W54）。空串 = 都在画布里
   const outsideCanvas = (sel) => ev(`const c=document.querySelector('.pt-canvas').getBoundingClientRect();return [...document.querySelectorAll(${JSON.stringify(sel)})].filter(e=>{const r=e.getBoundingClientRect();return r.width&&(r.left<c.left-1||r.right>c.right+1||r.top<c.top-1||r.bottom>c.bottom+1)}).map(e=>e.className.split(' ')[1]||e.className).join(',')`)
   // 圈的嵌套对不对：里层整块在外层里面；空串 = 都对
@@ -254,6 +256,14 @@ async function runTheme(theme) {
     const submit = await ev(`const b=[...document.querySelectorAll('.pt-pop .pt-btn')].find(b=>b.textContent==='贴上去');const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
     await click(submit.x, submit.y)
     check('批注纸条钉在图上', await wait(`return !!document.querySelector('.pt-note')`, 4000))
+    // —— Athena 走查 W54“必须改”：批注要待在主人旁，不能压住别的队员和圈的名牌 ——
+    // 纸条多高要画出来才知道，量到之后会重摆一次，稍等再量
+    await sleep(400)
+    bad = await covers('.pt-note, .pt-notechip')
+    check('批注纸条没压住任何队员和圈的名牌', bad === '', bad)
+    check('原来被盖住的 Hestia 现在点得到', await ev(`const c=document.querySelector('.pt-card[title^="Hestia"]');const r=c.getBoundingClientRect();const h=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return !!h&&h.closest('.pt-card')===c`))
+    bad = await outsideCanvas('.pt-note, .pt-notechip')
+    check('批注纸条整张在眼前（没伸出画布）', bad === '', bad)
     check('状态先是“待改”', (await ev(`return document.querySelector('.pt-note .st')&&document.querySelector('.pt-note .st').textContent`)) === '待改')
     check('toast“已贴上批注”只一条', await ev(`return [...document.querySelectorAll('.pt-toast')].filter(t=>t.textContent.includes(\x27已贴上批注\x27)).length===1`))
     // —— 契约/对账单 §3：批注的 toast 撤销要真撤掉批注（之前指向一笔空改动）——
@@ -282,11 +292,42 @@ async function runTheme(theme) {
         await click(cb.x, cb.y)
         check('线留缺口 + “先断开了 · 点这里接回”', await wait(`return !!document.querySelector('.pt-cutchip') && document.querySelector('.pt-cutchip').textContent.includes('先断开了')`, 4000), await ev(`return document.querySelector('.pt-cutchip')&&document.querySelector('.pt-cutchip').textContent`))
         check('一会儿上游“攒着 2 件活”', await wait(`return document.querySelector('.pt-cutchip')&&document.querySelector('.pt-cutchip').textContent.includes('攒着 2 件')`, 5000), await ev(`return document.querySelector('.pt-cutchip')&&document.querySelector('.pt-cutchip').textContent`))
+        // 标签变长了（多了“攒着 2 件”）要重新找位置：还是不许压卡片、压名牌
+        bad = await covers('.pt-cutchip')
+        check('断线标签没压住任何队员和圈的名牌', bad === '', bad)
+        check('断线标签在眼前', (await outsideCanvas('.pt-cutchip')) === '', await outsideCanvas('.pt-cutchip'))
         await shot('08-cut')
         const chip = await center('.pt-cutchip')
         await click(chip.x, chip.y)
         check('接回来了', await wait(`return !document.querySelector('.pt-cutchip')`, 4000))
         check('提示“攒着的 2 件活交过去了”（只一条，不重复）', await wait(`return [...document.querySelectorAll('.pt-toast')].filter(t=>t.textContent.includes('接回')).length===1`, 3000), await ev(`return [...document.querySelectorAll('.pt-toast')].map(t=>t.textContent).join('|')`))
+      }
+    }
+
+    // 连线上也能贴批注（原型 f5）：两头的人都看得到。线接回来了，先在它上面贴一张
+    if (edgePt) {
+      const notes0 = await ev(`return document.querySelectorAll('.pt-note, .pt-notechip').length`)
+      await clickBlank(); await sleep(200)
+      await click(edgePt.x, edgePt.y)
+      // 等菜单画出来再读（点完立刻读，读到的是上一帧）
+      const hasAnnE = await wait(`return [...document.querySelectorAll('.pt-menu button')].some(b=>b.textContent==='写批注')`, 3000)
+      const annE = hasAnnE ? await ev(`const b=[...document.querySelectorAll('.pt-menu button')].find(b=>b.textContent==='写批注');const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`) : null
+      check('点线的菜单里有“写批注”', hasAnnE)
+      if (annE) {
+        await click(annE.x, annE.y)
+        check('小窗说的是贴在这根线上', await wait(`const s=document.querySelector('.pt-pop .sub');return !!s&&s.textContent.includes('这根线')`, 3000))
+        const taE = await center('.pt-pop textarea'); await click(taE.x, taE.y)
+        await type('这根线上交的东西写清楚一点。')
+        const subE = await ev(`const b=[...document.querySelectorAll('.pt-pop .pt-btn')].find(b=>b.textContent==='贴上去');const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+        await click(subE.x, subE.y)
+        check('连线上的批注钉在图上了', await wait(`return document.querySelectorAll('.pt-note, .pt-notechip').length===${notes0 + 1}`, 4000), 'notes=' + await ev(`return document.querySelectorAll('.pt-note, .pt-notechip').length`))
+        await sleep(400)
+        bad = await covers('.pt-note, .pt-notechip')
+        check('每张批注都没压住队员和圈的名牌', bad === '', bad)
+        bad = await outsideCanvas('.pt-note, .pt-notechip')
+        check('每张批注都整张在眼前', bad === '', bad)
+        check('收东西的那位（Prometheus）一会儿开始改', await wait(`return document.querySelector('.pt-card[title^="Prometheus"]').classList.contains('fixing')`, 3000))
+        await shot('08b-edge-note')
       }
     }
 
@@ -305,17 +346,29 @@ async function runTheme(theme) {
     await click(ann2.x, ann2.y)
     const p2 = await center('.pt-pop textarea'); await click(p2.x, p2.y); await type('这条马上撤掉。')
     const sub2 = await ev(`const b=[...document.querySelectorAll('.pt-pop .pt-btn')].find(b=>b.textContent==='贴上去');const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    // 数批注要连“收成小入口的”一起数（纸条放不下时会变成 .pt-notechip，还是同一条批注）
+    const notesNow = `document.querySelectorAll('.pt-note, .pt-notechip').length`
+    const n0 = await ev(`return ${notesNow}`)
     await click(sub2.x, sub2.y)
-    check('第二条批注钉上', await wait(`return document.querySelectorAll('.pt-note').length===2`, 4000))
-    const undoBtn = await ev(`const t=[...document.querySelectorAll('.pt-toast')].find(t=>t.textContent.includes(\x27已贴上批注\x27));if(!t)return null;const b=t.querySelector(\x27b\x27);const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
-    check('toast 上有“撤销”', !!undoBtn)
-    if (undoBtn) { await click(undoBtn.x, undoBtn.y); check('点 toast 的撤销：这条批注真的没了', await wait(`return document.querySelectorAll('.pt-note').length===1`, 4000), 'notes=' + await ev(`return document.querySelectorAll('.pt-note').length`)) }
+    check('又一张批注钉上', await wait(`return ${notesNow}===${n0 + 1}`, 4000))
+    // 点提示条上的“撤销”。提示条 4.5 秒自己走、整排会上移：量完坐标到点下去的间隙里可能挪了位。
+    // 点不到就重量再点，最多三次
+    let undone = false
+    for (let k = 0; k < 3 && !undone; k++) {
+      const b = await ev(`const t=[...document.querySelectorAll('.pt-toast')].find(t=>t.textContent.includes(\x27已贴上批注\x27));if(!t)return null;const b=t.querySelector(\x27b\x27);if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+      if (k === 0) check('toast 上有“撤销”', !!b)
+      if (!b) break
+      await click(b.x, b.y)
+      undone = await wait(`return ${notesNow}<=${n0}`, 1200)
+    }
+    check('点 toast 的撤销：这条批注真的没了', undone, 'notes=' + await ev(`return ${notesNow}`))
 
     // （假后台的重做是否真重做，由假后台自己的单元测试验；界面第一版没有“恢复”按钮：
     //   契约 SheetView.undo 只给 available/label，没说能不能重做——要问 Daedalus）
 
     // 请走一位：先说后果，再动手；撤销能让人和线一起回来（原型 g）。
-    // 请的是 Prometheus：Iris 的批注纸条钉在她下方，正盖着 Hestia（Athena 走查 W54“批注挡人”，纸条找空位是下一步要修的）
+    // 请的是 Prometheus。（曾经请 Hestia：那时 Iris 的批注纸条钉在她下方、正盖着 Hestia，点 Hestia 点成了 Atlas——
+    // Athena 走查 W54 的“批注挡人”，现在纸条会自己找空位，上面有专门的检查）
     await clickBlank(); await sleep(200)
     const hh = await center('.pt-card[title^="Prometheus"]'); await click(hh.x, hh.y)
     const more2 = await ev(`const b=[...document.querySelectorAll('.pt-ctools button')].find(b=>b.getAttribute('aria-label')==='更多');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)

@@ -651,6 +651,21 @@ export function createFakePantheonClient(): PantheonClient {
           return { ok: true, changeId, note }
         }
 
+        case 'edge.remove': {
+          // 拆掉一根线（和“先断开”是两回事：拆了线就没了）。拆了也能撤销（原型 b6）
+          const e = s.edges.find((x) => x.id === cmd.payload.edgeId)
+          if (!e) return fail('unknown', '找不到这根线了', '回到总目录再点一次')
+          if (!e.can.remove) return fail('locked', '这根线拆不掉', '它是队长派活用的')
+          const at = s.edges.indexOf(e)
+          s.edges.splice(at, 1)
+          const changeId = commit(s, `拆掉了：${e.label}`,
+            () => s.edges.splice(Math.min(at, s.edges.length), 0, e),
+            () => { s.edges = s.edges.filter((x) => x !== e) })
+          pushSheet(s, [{ id: changeId, note: `拆掉了：${e.label}`, undoable: true }])
+          toast(s, `拆掉了：${e.label}`, changeId)
+          return { ok: true, changeId, note: `拆掉了：${e.label}` }
+        }
+
         case 'undo': {
           const h = cmd.payload.changeId ? s.undoStack.find((x) => x.id === cmd.payload.changeId) : s.undoStack[s.undoStack.length - 1]
           if (!h) return fail('unknown', '前面没有可以撤销的了', '')
