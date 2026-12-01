@@ -4,22 +4,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Kernel, createMemoryStore, say, type AgentPort, type ConversationMessage, type NodeRef, type TeamSpec } from '../src/index.ts'
-import type { Push, SheetView } from '../../contract/src/index.ts'
+import type { Push, SheetSummary, SheetView } from '../../contract/src/index.ts'
 import type { Marker } from '../src/ports.ts'
 import type { TaskRecord } from '../src/model.ts'
 
 /** 假的队员口子：记住送来的每句话，想让它回话就回话。 */
-function fakeAgents(): AgentPort & {
-  sent: Array<{ node: NodeRef; text: string; marker: Marker }>
-  reply(sessionId: string, text: string): void
-  fail(sessionId: string, problem: string): void
-  setStatus(sessionId: string, running: boolean): void
-  seedHistory(sessionId: string, count: number): void
-  /** 这位队员的收件箱里躺着几条（督察的 unreadReports 从这儿读）。 */
-  inbox: Map<string, number>
-  failNextSend?: Error
-  running: Set<string>
-} {
+function fakeAgents() {
   const sent: Array<{ node: NodeRef; text: string; marker: Marker }> = []
   const messageListeners = new Set<(sessionId: string, message: ConversationMessage) => void>()
   const statusListeners = new Set<(sessionId: string, status: { live: boolean; running: boolean }) => void>()
@@ -28,48 +18,53 @@ function fakeAgents(): AgentPort & {
   let seq = 0
   const running = new Set<string>()
   const inbox = new Map<string, number>()
+  // 方法参数显式标类型：这个假口子有自己加的字段（sent / inbox / …），
+  // 用 satisfies 或交叉类型都推不出接口方法的参数类型（前者拦多余属性，后者不反向推）。
+  // 老实标最清楚，也让这个文件真正受类型检查——以前它不在检查范围里，全是隐式 any。
   const self = {
     sent,
     running,
     inbox,
     failNextSend: undefined as Error | undefined,
-    reply(sessionId, text) {
+    reply(sessionId: string, text: string) {
       const message = { id: `m${++seq}`, by: 'node' as const, text, at: new Date().toISOString(), seq }
       spoken.set(sessionId, [...(spoken.get(sessionId) ?? []), message])
       for (const l of messageListeners) l(sessionId, message)
     },
-    fail(sessionId, problem) {
+    fail(sessionId: string, problem: string) {
       for (const l of errorListeners) l(sessionId, problem)
     },
-    setStatus(sessionId, value) {
+    setStatus(sessionId: string, value: boolean) {
       if (value) running.add(sessionId); else running.delete(sessionId)
       for (const l of statusListeners) l(sessionId, { live: true, running: value })
     },
-    seedHistory(sessionId, count) {
+    seedHistory(sessionId: string, count: number) {
       spoken.set(sessionId, Array.from({ length: count }, (_, i) => ({ id: `h${i}`, by: 'node' as const, text: `历史 ${i}`, at: new Date(1_700_000_000_000 + i * 1000).toISOString(), seq: i })))
     },
-    async send(node, text, marker) {
+    async send(node: NodeRef, text: string, marker: Marker) {
       if (self.failNextSend !== undefined) { const error = self.failNextSend; self.failNextSend = undefined; throw error }
       sent.push({ node, text, marker })
       const id = `u${++seq}`
       spoken.set(node.sessionId ?? '', [...(spoken.get(node.sessionId ?? '') ?? []), { id, by: 'user', text, at: new Date().toISOString(), seq }])
       return { messageId: id }
     },
-    status(node) { return { live: node.sessionId !== undefined, running: node.sessionId !== undefined && running.has(node.sessionId) } },
-    inboxSize(node) { return node.sessionId === undefined ? undefined : (inbox.get(node.sessionId) ?? 0) },
-    async conversation(node, opts) {
+    status(node: NodeRef) { return { live: node.sessionId !== undefined, running: node.sessionId !== undefined && running.has(node.sessionId) } },
+    inboxSize(node: NodeRef) { return node.sessionId === undefined ? undefined : (inbox.get(node.sessionId) ?? 0) },
+    async conversation(node: NodeRef, opts?: { limit?: number; beforeSeq?: number }) {
       const all = (spoken.get(node.sessionId ?? '') ?? []).filter((m) => opts?.beforeSeq === undefined || (m.seq ?? 0) < opts.beforeSeq)
       return all.slice(-(opts?.limit ?? 50))
     },
     events: {
-      onMessage(listener) { messageListeners.add(listener); return () => messageListeners.delete(listener) },
-      onStatus(listener) { statusListeners.add(listener); return () => statusListeners.delete(listener) },
-      onError(listener) { errorListeners.add(listener); return () => errorListeners.delete(listener) },
+      onMessage(listener: (sessionId: string, message: ConversationMessage) => void) { messageListeners.add(listener); return () => messageListeners.delete(listener) },
+      onStatus(listener: (sessionId: string, status: { live: boolean; running: boolean }) => void) { statusListeners.add(listener); return () => statusListeners.delete(listener) },
+      onError(listener: (sessionId: string, problem: string) => void) { errorListeners.add(listener); return () => errorListeners.delete(listener) },
     },
     async availableTools() { return ['fs.read', 'fs.write', 'web.search'] },
     async listSkills() { return [{ id: 'dsh-doc', name: 'dsh-doc', description: ' Harness docs' }] },
-    async spawn(node) { const sessionId = `s-${node.nodeId}`; spoken.set(sessionId, []); return { sessionId } },
+    async spawn(node: NodeRef) { const sessionId = `s-${node.nodeId}`; spoken.set(sessionId, []); return { sessionId } },
   }
+  // 最后核一遍：这个假口子确实守约（方法齐、签名对），但不被削成 AgentPort。
+  self satisfies AgentPort
   return self
 }
 
@@ -85,9 +80,21 @@ const SPEC: TeamSpec = {
 }
 
 /** 收推送的小本子。 */
-function collector(): { pushes: Push[]; on(p: Push): void; of<K extends Push['kind']>(kind: K): Array<Extract<Push, { kind: K }>> } {
+interface Collector {
+  pushes: Push[]
+  on(p: Push): void
+  of<K extends Push['kind']>(kind: K): Array<Extract<Push, { kind: K }>>
+}
+function collector(): Collector {
   const pushes: Push[] = []
-  return { pushes, on: (p) => { pushes.push(p) }, of: (kind) => pushes.filter((p): p is Extract<Push, { kind: K }> => p.kind === kind) }
+  const collector: Collector = {
+    pushes,
+    on: (p) => { pushes.push(p) },
+    // 类型谓词写成 Extract<Push, { kind: typeof kind }>：K 是 of 的类型参数，
+    // 在箭头函数体里拿不到名字，但 typeof kind 在运行时和它指同一个值。
+    of: (kind) => pushes.filter((p): p is Extract<Push, { kind: typeof kind }> => p.kind === kind),
+  }
+  return collector
 }
 
 async function startedTeam(options: { store?: ReturnType<typeof createMemoryStore>; agents?: ReturnType<typeof fakeAgents> } = {}) {
@@ -394,7 +401,7 @@ test('对话分页：0、49、50、51、121 条与第三页、无效游标都如
 })
 
 test('队长回话推送：以真实 node 目标发出，同时保留 captain 兼容别名', async () => {
-  const { kernel, agents, got, captain } = await startedTeam()
+  const { agents, got, captain } = await startedTeam()
   agents.reply('s-captain', '队长回话')
   await new Promise((r) => setTimeout(r, 20))
   const pushes = got.of('conversation').slice(-2)
@@ -409,10 +416,10 @@ test('商量中继：开场算上半轮，回复计入完整一轮，到预算�
   const { kernel, agents, got, members } = await startedTeam()
   const jia = members[0]!
   const edge = kernel.teamOf('demo')!.members.map((member) => member.id).find((id) => id !== jia.id)
-  const fromCaptain = kernel.ctx.edgesOf('demo').find((item) => item.to === jia.id)!
+  const fromCaptain = kernel.edgesOf('demo').find((item) => item.to === jia.id)!
 
   const opened = await kernel.raiseIssue(`s-${jia.id}`, fromCaptain.id, '缺一份数据', '请补数据', 'call-raise')
-  const record = () => kernel.ctx.negotiationsOf('demo')[0]!
+  const record = () => kernel.negotiationsOf('demo')[0]!
   assert.equal(opened.negotiationId, record().id)
   assert.equal(record().rounds.length, 1)
   assert.deepEqual(record().rounds[0]!.turns.map((turn) => turn.by), [jia.id])
@@ -459,9 +466,9 @@ test('商量中继：开场算上半轮，回复计入完整一轮，到预算�
 test('商量命令：加轮会继续、叫停会停、插话会送达双方', async () => {
   const { kernel, agents, members } = await startedTeam()
   const jia = members[0]!
-  const edge = kernel.ctx.edgesOf('demo').find((item) => item.to === jia.id)!
+  const edge = kernel.edgesOf('demo').find((item) => item.to === jia.id)!
   const opened = await kernel.raiseIssue(`s-${jia.id}`, edge.id, '缺一份数据', '请补数据', 'call-raise-commands')
-  const record = () => kernel.ctx.negotiationsOf('demo')[0]!
+  const record = () => kernel.negotiationsOf('demo')[0]!
   agents.reply('s-captain', `商量 ${opened.negotiationId}：不行`)
   await new Promise((resolve) => setTimeout(resolve, 20))
   for (let round = 2; round <= 5; round += 1) {
@@ -503,11 +510,11 @@ test('商量命令：加轮会继续、叫停会停、插话会送达双方', as
 test('叫停和回话撞车：回话排在叫停后面就丢掉，不把「叫停」写回去', async () => {
   const { kernel, agents, members } = await startedTeam()
   const jia = members[0]!
-  const edge = kernel.ctx.edgesOf('demo').find((item) => item.to === jia.id)!
+  const edge = kernel.edgesOf('demo').find((item) => item.to === jia.id)!
   const opened = await kernel.raiseIssue(`s-${jia.id}`, edge.id, '缺一份数据', '请补数据', 'call-raise-race')
   agents.reply('s-captain', `商量 ${opened.negotiationId}：不行`)
   await new Promise((r) => setTimeout(r, 20))
-  const record = () => kernel.ctx.negotiationsOf('demo')[0]!
+  const record = () => kernel.negotiationsOf('demo')[0]!
   assert.equal(record().awaitingNodeId, jia.id)
   // 叫停的命令先进图纸的队，它的回话跟着到：回话读的时候还是 open，落笔时必须发现已经叫停。
   const pause = kernel.command({ commandId: 'pause-race', sheetId: 'demo', type: 'negotiation.pause', payload: { id: opened.negotiationId } })
@@ -523,7 +530,7 @@ test('叫停和回话撞车：回话排在叫停后面就丢掉，不把「叫�
 test('仲裁和用户决定：都把结果写回连线，并且能撤销', async () => {
   const { kernel, agents, members, store } = await startedTeam()
   const jia = members[0]!
-  const edge = kernel.ctx.edgesOf('demo').find((item) => item.to === jia.id)!
+  const edge = kernel.edgesOf('demo').find((item) => item.to === jia.id)!
   const initialContract = edge.contract.what
   const opened = await kernel.raiseIssue(`s-${jia.id}`, edge.id, '缺一份数据', '请补数据', 'call-raise-decide')
   agents.reply('s-captain', `商量 ${opened.negotiationId}：这版先补一份`)
@@ -565,7 +572,7 @@ test('仲裁和用户决定：都把结果写回连线，并且能撤销', async
 test('队员 agree：默认把最后提议写回连线，且结果可撤销', async () => {
   const { kernel, agents, members, store } = await startedTeam()
   const jia = members[0]!
-  const edge = kernel.ctx.edgesOf('demo').find((item) => item.to === jia.id)!
+  const edge = kernel.edgesOf('demo').find((item) => item.to === jia.id)!
   const original = edge.contract.what
   const opened = await kernel.raiseIssue(`s-${jia.id}`, edge.id, '缺一份数据', '请补数据', 'call-raise-agree')
   agents.reply('s-captain', `商量 ${opened.negotiationId}：改成按清单交`)
@@ -687,17 +694,20 @@ test('任务与锁的投影：没活是真空；在等锁永远不画成空闲�
   assert.equal(empty.nodes.find((n) => n.id === jia.id)?.badge.state, 'idle')
 
   // 2）乙占着一根线上的约定（fact 锁）；甲有一件活要改同一样东西 → 甲在等锁，不是空闲。
-  const edge = kernel.ctx.edgesOf('demo').find((e) => e.to === jia.id)!
+  const edge = kernel.edgesOf('demo').find((e) => e.to === jia.id)!
   const factTarget = JSON.stringify({ kind: 'edge', id: edge.id })
   const now = new Date().toISOString()
+  const brief = { what: '', forWhom: '', caresMost: '' }
+  // satisfies TaskRecord：以后模型再加必填字段，这里当场报错，不靠人记——
+  // 上次加 brief 时这两条就是漏网的（src 全过、测试照过，因为测试不在类型检查范围里）。
   await store.tasks.put('t-held', {
-    id: 't-held', sheetId: 'demo', by: 'demo-lead', assignee: yi.id, title: '改连线的约定', writeScope: { facts: [{ kind: 'edge', id: edge.id }], workspace: 'own' },
+    id: 't-held', sheetId: 'demo', by: 'demo-lead', assignee: yi.id, title: '改连线的约定', brief, writeScope: { facts: [{ kind: 'edge', id: edge.id }], workspace: 'own' },
     delivery: 'delivered', leases: [{ kind: 'fact', target: factTarget, taskId: 't-held', since: now }], since: now, updatedAt: now,
-  })
+  } satisfies TaskRecord)
   await store.tasks.put('t-waiting', {
-    id: 't-waiting', sheetId: 'demo', by: 'demo-lead', assignee: jia.id, title: '重排第 3 页', writeScope: { facts: [{ kind: 'edge', id: edge.id }], workspace: 'own' },
+    id: 't-waiting', sheetId: 'demo', by: 'demo-lead', assignee: jia.id, title: '重排第 3 页', brief, writeScope: { facts: [{ kind: 'edge', id: edge.id }], workspace: 'own' },
     delivery: 'waiting-lock', waitingFor: { kind: 'fact', target: factTarget, holderName: yi.name, position: 1, since: now }, leases: [], since: now, updatedAt: now,
-  })
+  } satisfies TaskRecord)
   ;(kernel as unknown as { rebuildIndexes(): void }).rebuildIndexes()
 
   const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
@@ -733,12 +743,12 @@ test('派活整条链：拿锁 → 投递 → 宿主报在干 → 完工放锁 �
   const jia = members[0]!
   const yi = members[1]!
   // 乙要改的是“交到它手上的那根线”的约定（fact 锁）。
-  const inbound = kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!
+  const inbound = kernel.edgesOf('demo').find((e) => e.to === yi.id)!
   const fact = { kind: 'edge' as const, id: inbound.id }
   // 做好了沿“乙 → 甲”这根线交回去（和要改的线不是同一根——改的是进来的线，交的是出去的线）。
   const wired = await kernel.command({ commandId: 'wire-yi-jia', sheetId: 'demo', type: 'edge.connect', payload: { from: yi.id, to: jia.id, what: '改好的约定' } })
   assert.equal(wired.ok, true)
-  const outbound = kernel.ctx.edgesOf('demo').find((e) => e.from === yi.id && e.to === jia.id)!
+  const outbound = kernel.edgesOf('demo').find((e) => e.from === yi.id && e.to === jia.id)!
 
   // 1）队长给乙派一件要改某根线的活：锁空着，当场拿齐、投递。
   const first = await kernel.assignTask('s-captain', { nodeId: yi.id, title: '改连线的约定', brief: { what: '把约定改成按清单交', forWhom: '甲', caresMost: '别漏项' }, writeScope: { facts: [fact] }, edgeId: outbound.id })
@@ -797,8 +807,8 @@ test('拿不齐就整件等：两把锁只拿到一把也不许开工；任务�
   const { kernel, agents, store, members } = await startedTeam()
   const jia = members[0]!
   const yi = members[1]!
-  const e1 = kernel.ctx.edgesOf('demo').find((e) => e.to === jia.id)!
-  const e2 = kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!
+  const e1 = kernel.edgesOf('demo').find((e) => e.to === jia.id)!
+  const e2 = kernel.edgesOf('demo').find((e) => e.to === yi.id)!
 
   // 乙占着 e2。
   await kernel.assignTask('s-captain', { nodeId: yi.id, title: '占着 e2', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [{ kind: 'edge', id: e2.id }] } })
@@ -824,7 +834,7 @@ test('队员出错：它身上的活标没做成、锁放掉，队首接上（W8
   const { kernel, agents, store, members } = await startedTeam()
   const jia = members[0]!
   const yi = members[1]!
-  const edge = kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!
+  const edge = kernel.edgesOf('demo').find((e) => e.to === yi.id)!
   const fact = { kind: 'edge' as const, id: edge.id }
   await kernel.assignTask('s-captain', { nodeId: yi.id, title: '乙的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
   const queued = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '甲等着的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
@@ -849,7 +859,7 @@ test('task.stop：任何没做完的活都能叫停；已收尾的拒绝；锁�
   const { kernel, agents, store, members } = await startedTeam()
   const jia = members[0]!
   const yi = members[1]!
-  const fact = { kind: 'edge' as const, id: kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!.id }
+  const fact = { kind: 'edge' as const, id: kernel.edgesOf('demo').find((e) => e.to === yi.id)!.id }
   const held = await kernel.assignTask('s-captain', { nodeId: yi.id, title: '乙的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
   const queued = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '甲等着的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
   assert.equal(queued.delivery, 'waiting-lock')
@@ -884,7 +894,7 @@ test('task.stop 叫停占锁的那件：锁放掉，等着的活自动接上（�
   const { kernel, agents, store, members } = await startedTeam()
   const jia = members[0]!
   const yi = members[1]!
-  const fact = { kind: 'edge' as const, id: kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!.id }
+  const fact = { kind: 'edge' as const, id: kernel.edgesOf('demo').find((e) => e.to === yi.id)!.id }
   await kernel.assignTask('s-captain', { nodeId: yi.id, title: '乙占着的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
   const waiting = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '甲等着的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
   assert.equal(waiting.delivery, 'waiting-lock')
@@ -933,7 +943,7 @@ test('task.shelve 只对在等锁的活有效；task.resume 只对放着的有�
   const { kernel, store, members } = await startedTeam()
   const jia = members[0]!
   const yi = members[1]!
-  const fact = { kind: 'edge' as const, id: kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!.id }
+  const fact = { kind: 'edge' as const, id: kernel.edgesOf('demo').find((e) => e.to === yi.id)!.id }
   await kernel.assignTask('s-captain', { nodeId: yi.id, title: '占着的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
   const waiting = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '在等的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
   const held = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '送到手里的活', brief: { what: '', forWhom: '', caresMost: '' } })
@@ -977,7 +987,7 @@ test('重启：记了已投递却没确认送到的活重发；送不到的标�
   const first = await startedTeam({ store })
   const jia = first.members[0]!
   const yi = first.members[1]!
-  const fact = { kind: 'edge' as const, id: first.kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!.id }
+  const fact = { kind: 'edge' as const, id: first.kernel.edgesOf('demo').find((e) => e.to === yi.id)!.id }
   // 正常一件：已投递、有回执。
   const fine = await first.kernel.assignTask('s-captain', { nodeId: yi.id, title: '正常的活', brief: { what: '正常', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
   // 模拟崩在“发和记回执之间”：已投递、锁占着、但没有回执。
@@ -995,7 +1005,9 @@ test('重启：记了已投递却没确认送到的活重发；送不到的标�
   await kernel.start()
 
   // 崩在半路的那件：重发了（新口子的 sent 里有它），回执补上了。正常的没重发。
-  const resent = agents.sent.filter((s) => s.marker.kind === 'task')
+  // 带类型谓词的 filter：把“只留任务单”这个前提写进 resent 的类型，后面取 .id 才是有据的，不是靠运气。
+  // 谓词内联写：参数类型就是 sent 的元素类型，收窄后 node / text 都还在。
+  const resent = agents.sent.filter((s): s is typeof s & { marker: Extract<Marker, { kind: 'task' }> } => s.marker.kind === 'task')
   assert.deepEqual(resent.map((s) => s.marker.id), ['t-stale'], '只重发没确认的，有回执的不动')
   assert.ok(store.tasks.get('t-stale')!.promptMessageId, '重发后回执补上')
   assert.equal(store.tasks.get('t-stale')!.delivery, 'delivered')
@@ -1007,7 +1019,7 @@ test('重启：没确认的活重发还送不到 → 标没做成、放锁、出
   const first = await startedTeam({ store })
   const jia = first.members[0]!
   const yi = first.members[1]!
-  const fact = { kind: 'edge' as const, id: first.kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!.id }
+  const fact = { kind: 'edge' as const, id: first.kernel.edgesOf('demo').find((e) => e.to === yi.id)!.id }
   // 乙的活崩在半路：占着 fact 锁，没回执。
   const now = new Date().toISOString()
   const factTarget = JSON.stringify(fact)
@@ -1050,7 +1062,7 @@ test('母体督察：队长过线就报给母体队长，数字是真的；不�
   await kernel.designateMotherCaptain(pantheon.captain!.id)
 
   // 此刻一切正常：总目录卡片上 level 是 ok。
-  const idle = (await kernel.read('listSheets', {}) as Array<{ id: string; captain: { level: string } }>).find((s) => s.id === 'demo')!
+  const idle = (await kernel.read('listSheets', {}) as SheetSummary[]).find((s) => s.id === 'demo')!
   assert.equal(idle.captain.level, 'ok')
   assert.equal(idle.captain.unreadReports, 0)
 
@@ -1068,7 +1080,7 @@ test('母体督察：队长过线就报给母体队长，数字是真的；不�
   // 账也记了：改动流里有一条 captain.load。
   assert.ok([...store.changes.entries()].some(([, c]) => c.kind === 'captain.load' && c.sheetId === 'demo'))
   // 总目录和母体视图都看得到过载。
-  const over = (await kernel.read('listSheets', {}) as Array<{ id: string; captain: { level: string; unreadReports: number } }>).find((s) => s.id === 'demo')!
+  const over = (await kernel.read('listSheets', {}) as SheetSummary[]).find((s) => s.id === 'demo')!
   assert.equal(over.captain.level, 'over')
   assert.equal(over.captain.unreadReports, 7)
   const mother = await kernel.read('getMother', {}) as { captains: Array<{ sheetId: string; level: string }> }
@@ -1089,7 +1101,7 @@ test('母体督察：队长过线就报给母体队长，数字是真的；不�
   const eased = agents.sent.filter((s) => s.node.sessionId === 's-mother-lead' && s.text.includes('[督察]'))
   assert.equal(eased.length, 1, '缓过来报一次')
   assert.match(eased[0]!.text, /缓过来了/)
-  const back = (await kernel.read('listSheets', {}) as Array<{ id: string; captain: { level: string } }>).find((s) => s.id === 'demo')!
+  const back = (await kernel.read('listSheets', {}) as SheetSummary[]).find((s) => s.id === 'demo')!
   assert.equal(back.captain.level, 'ok')
   // 缓解之后再正常：不再响。
   agents.sent.length = 0
@@ -1111,12 +1123,12 @@ test('母体督察：没读的是 0，静默再久也不算过载——没事可
   agents.setStatus('s-captain', false)
   await new Promise((r) => setTimeout(r, 30))
   assert.equal(agents.sent.filter((s) => s.text.includes('[督察]')).length, 0, '不该报')
-  const load = (await kernel.read('listSheets', {}) as Array<{ id: string; captain: { level: string } }>).find((s) => s.id === 'demo')!
+  const load = (await kernel.read('listSheets', {}) as SheetSummary[]).find((s) => s.id === 'demo')!
   assert.equal(load.captain.level, 'ok')
 })
 
 test('母体督察：找不到母体队长时过载——出声，不炸，账照记（§3.9）', async () => {
-  const { kernel, agents, store } = await startedTeam()
+  const { agents, store } = await startedTeam()
   // 故意不指定母体队长。
   agents.inbox.set('s-captain', 9)
   agents.setStatus('s-captain', true)

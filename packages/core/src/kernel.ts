@@ -1545,6 +1545,18 @@ export class Kernel implements PantheonBackend {
     return this.store.nodes.get(nodeId)?.kind
   }
 
+  // 两个只读查询，给外面（适配层、测试）看图纸上已存的记录。以前测试直接伸进私有的 ctx 拿，
+  // 运行时能跑只是因为 JS 不拦——那样绕过了封装，也让 ctx 的私有性名存实亡。
+  /** 这张图纸的连线，按存的顺序。 */
+  edgesOf(sheetId: string): EdgeRecord[] {
+    return this.ctx.edgesOf(sheetId)
+  }
+
+  /** 这张图纸的商量（含已取消的），按存的顺序。 */
+  negotiationsOf(sheetId: string): NegotiationRecord[] {
+    return this.ctx.negotiationsOf(sheetId)
+  }
+
   /** 给队员写“你是谁、管什么、连线通到谁”的底稿（适配层放进它的系统提示里）。 */
   briefing(sessionId: string): Briefing | undefined {
     const node = this.nodeBySession.get(sessionId)
