@@ -12,6 +12,8 @@
 
 - 仓库骨架：中英双语的首页与社区文件、行为准则、参与指南、安全说明。
 - 自动检查（`scripts/check-repo.mjs`，配合 CI）：双语文件配对、JSON 合法性、包清单字段、更新日志格式、相对链接、占位符提醒。
+- 自动检查加内核/契约测试与类型检查（PR #10）：每次改动在干净环境（Linux、Node 24）跑 `packages/core` 与 `packages/contract` 的测试，再对四个包的源码做类型检查——以前这些只在开发者本机过。
+- 参与指南加分支规矩（PR #10 前后）：分支从最新 `main` 开出；合并请求合并后那条分支就封存，往已合并的分支再推提交不会触发检查和审查。
 - `packages/dsh-plugin/` 插件包骨架：只有身份信息，还没有任何可安装的内容。
 - 后端三个包 + 插件宿主一半（`feat/kernel-and-channel`）：`packages/contract`（前后端契约与 `PantheonClient` 真实现）、`packages/core`（内核：改动流、撤销、投影成人话）、`packages/dsh-adapter`（DSH 适配层）、`packages/dsh-plugin` 的宿主入口与 `/api/pantheon/*` 通道。已带测试并在隔离的真 DSH 宿主上端到端验证过；恢复到这一刻等命令尚未实现。见 `packages/SCAFFOLD.md`。
 - `packages/dsh-plugin/` 界面壳：总目录翻到“万神殿”图纸，七位神的卡片、三个继承圈、队长的框和连线；点卡片跟它说话、写批注、断开/接回连线、看状态随推送变。用内存假后台跑通；真后台到了只换 `PantheonClient` 的实现。React Flow 私有打进界面包，样式只用宿主主题变量。
