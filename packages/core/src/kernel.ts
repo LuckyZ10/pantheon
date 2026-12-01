@@ -237,6 +237,67 @@ export class Kernel implements PantheonBackend {
     for (const edge of allOf(this.store.edges)) {
       if (edge.state === 'connected' && edge.hoarded.length > 0) await this.deliverHoarded(edge)
     }
+    // 上次记了“已投递”、任务单却没确认送到的（崩在发和记回执之间）：重发，不猜它收到了（§2.10 第 6 条）。
+    await this.redeliverUnconfirmed()
+    // 同一把锁两件活都说自己占着：数据坏了。出声、不自动修——挑一个放掉是猜，谁该让得人来看。
+    this.auditLocks()
+  }
+
+  /** 重启时查一遍锁有没有撞车：同一把锁被两件活持有是数据出错。只报，不改（改就是猜）。 */
+  private auditLocks(): void {
+    const byKey = new Map<string, TaskRecord[]>()
+    for (const [, task] of this.store.tasks.entries()) {
+      for (const lease of task.leases) {
+        const key = `${lease.kind}:${lease.target}`
+        byKey.set(key, [...(byKey.get(key) ?? []), task])
+      }
+    }
+    let collisions = 0
+    for (const [key, holders] of byKey) {
+      if (holders.length < 2) continue
+      collisions += 1
+      this.log.error(`kernel: lock ${key} is held by ${holders.length} tasks (${holders.map((t) => `${t.id} → ${t.assignee}`).join(', ')}); data is inconsistent, not auto-fixing`)
+    }
+    if (collisions > 0) this.log.error(`kernel: ${collisions} lock(s) have more than one holder after restart; the sheet shows the first holder only`)
+  }
+
+  /**
+   * 重启时把“拿着锁、却没确认任务单送到”的活重发一遍（hypergraph-model §2.10 第 6 条）。
+   *
+   * 确定的信号：delivery 是 delivered、promptMessageId 是空的——发成功了才会记回执。
+   * 分不清是“没发出去”还是“发出去了但回执没记”，所以不猜：重发。重复一张任务单最坏是队员
+   * 看到两遍；占着锁、人却不知道有活，才是真会卡死队伍的错。
+   * 重发还送不到的：标没做成、放锁、出声，让等着的接上——不悄悄留着。
+   */
+  private async redeliverUnconfirmed(): Promise<void> {
+    const bySheet = new Map<string, TaskRecord[]>()
+    for (const [, task] of this.store.tasks.entries()) {
+      if (task.delivery !== 'delivered' || task.promptMessageId !== undefined) continue
+      bySheet.set(task.sheetId, [...(bySheet.get(task.sheetId) ?? []), task])
+    }
+    for (const [sheetId, tasks] of bySheet) {
+      const sheet = this.store.sheets.get(sheetId)
+      if (sheet === undefined) continue
+      await this.enqueue(sheetId, async () => {
+        for (const stale of tasks) {
+          const task = this.store.tasks.get(stale.id)
+          if (task === undefined || task.delivery !== 'delivered' || task.promptMessageId !== undefined) continue
+          this.log.warn(`kernel: task ${task.id} was marked delivered but its prompt was never confirmed; sending again`)
+          const assignee = this.store.nodes.get(task.assignee)
+          try {
+            if (assignee?.sessionId === undefined) throw new Error('the assignee has no session')
+            const sent = await this.agents.send(refOf(assignee), `${markerText({ kind: 'task', id: task.id })} ${task.title}\n做什么：${task.brief.what}\n给谁：${task.brief.forWhom}\n最在乎：${task.brief.caresMost}`, { kind: 'task', id: task.id })
+            await this.store.tasks.update(task.id, (t) => ({ ...t, promptMessageId: sent.messageId }))
+          } catch (error) {
+            this.log.error(`kernel: task ${task.id} could not be redelivered to ${assignee?.name ?? 'its assignee'}: ${String(error)}`)
+            const failed: TaskRecord = { ...task, delivery: 'done', outcome: 'failed', note: '重启后任务单还是没送到队员手里', leases: [], updatedAt: this.clock.now() }
+            await this.commitFlowInQueue(sheet, { kind: 'system' }, 'task.done', say('万神殿', '一件活没送到', task.title, `${excerpt(task.title)}重启后还是没送到`), [{ table: 'tasks', key: task.id, value: failed }])
+          }
+        }
+        await this.wakeQueue(sheet)
+      })
+    }
+    if (bySheet.size > 0) this.log.info(`kernel: re-sent unconfirmed task prompts on ${bySheet.size} sheet(s)`)
   }
 
   dispose(): void {

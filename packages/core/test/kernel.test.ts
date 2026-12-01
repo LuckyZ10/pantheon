@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { Kernel, createMemoryStore, say, type AgentPort, type ConversationMessage, type NodeRef, type TeamSpec } from '../src/index.ts'
 import type { Push, SheetView } from '../../contract/src/index.ts'
 import type { Marker } from '../src/ports.ts'
+import type { TaskRecord } from '../src/model.ts'
 
 /** 假的队员口子：记住送来的每句话，想让它回话就回话。 */
 function fakeAgents(): AgentPort & {
@@ -964,6 +965,74 @@ test('task.shelve 只对在等锁的活有效；task.resume 只对放着的有�
   const stopShelved = await kernel.command({ commandId: 'st-shelved', sheetId: 'demo', type: 'task.stop', payload: { taskId: waiting.taskId } })
   assert.equal(stopShelved.ok, true)
   assert.equal(store.tasks.get(waiting.taskId)!.outcome, 'stopped')
+})
+
+test('重启：记了已投递却没确认送到的活重发；送不到的标没做成放锁；锁撞车只报不猜（§2.10 第 6 条）', async () => {
+  const store = createMemoryStore()
+  const first = await startedTeam({ store })
+  const jia = first.members[0]!
+  const yi = first.members[1]!
+  const fact = { kind: 'edge' as const, id: first.kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!.id }
+  // 正常一件：已投递、有回执。
+  const fine = await first.kernel.assignTask('s-captain', { nodeId: yi.id, title: '正常的活', brief: { what: '正常', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
+  // 模拟崩在“发和记回执之间”：已投递、锁占着、但没有回执。
+  const now = new Date().toISOString()
+  const stale: TaskRecord = {
+    id: 't-stale', sheetId: 'demo', by: 'demo-lead', assignee: jia.id, title: '崩在半路的活', brief: { what: '半路', forWhom: '', caresMost: '' },
+    writeScope: { facts: [], workspace: 'own' }, delivery: 'delivered', leases: [{ kind: 'teammate', target: `s-${jia.id}`, taskId: 't-stale', since: now }], since: now, updatedAt: now,
+  }
+  await store.tasks.put(stale.id, stale)
+  first.kernel.dispose()
+
+  // 重启：新的内核、同一个储物柜、新的假口子。
+  const agents = fakeAgents()
+  const kernel = new Kernel({ store, agents, log: { info: () => {}, warn: () => {}, error: () => {} } })
+  await kernel.start()
+
+  // 崩在半路的那件：重发了（新口子的 sent 里有它），回执补上了。正常的没重发。
+  const resent = agents.sent.filter((s) => s.marker.kind === 'task')
+  assert.deepEqual(resent.map((s) => s.marker.id), ['t-stale'], '只重发没确认的，有回执的不动')
+  assert.ok(store.tasks.get('t-stale')!.promptMessageId, '重发后回执补上')
+  assert.equal(store.tasks.get('t-stale')!.delivery, 'delivered')
+  assert.equal(store.tasks.get(fine.taskId)!.promptMessageId, 'u1', '正常的活原样不动')
+})
+
+test('重启：没确认的活重发还送不到 → 标没做成、放锁、出声，等着的接上（§2.10 第 6 条）', async () => {
+  const store = createMemoryStore()
+  const first = await startedTeam({ store })
+  const jia = first.members[0]!
+  const yi = first.members[1]!
+  const fact = { kind: 'edge' as const, id: first.kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!.id }
+  // 乙的活崩在半路：占着 fact 锁，没回执。
+  const now = new Date().toISOString()
+  const factTarget = JSON.stringify(fact)
+  await store.tasks.put('t-stale', {
+    id: 't-stale', sheetId: 'demo', by: 'demo-lead', assignee: yi.id, title: '乙崩在半路的活', brief: { what: '半路', forWhom: '', caresMost: '' },
+    writeScope: { facts: [fact], workspace: 'own' }, delivery: 'delivered',
+    leases: [{ kind: 'fact', target: factTarget, taskId: 't-stale', since: now }, { kind: 'teammate', target: `s-${yi.id}`, taskId: 't-stale', since: now }], since: now, updatedAt: now,
+  } satisfies TaskRecord)
+  // 甲在等那把 fact 锁。
+  await store.tasks.put('t-waiting', {
+    id: 't-waiting', sheetId: 'demo', by: 'demo-lead', assignee: jia.id, title: '甲等着的活', brief: { what: '等', forWhom: '', caresMost: '' },
+    writeScope: { facts: [fact], workspace: 'own' }, delivery: 'waiting-lock', waitingFor: { kind: 'fact', target: factTarget, holderName: '「乙」', position: 1, since: now }, leases: [], since: now, updatedAt: now,
+  } satisfies TaskRecord)
+  first.kernel.dispose()
+
+  // 重启，宿主对乙不可达：重发失败。
+  const agents = fakeAgents()
+  agents.failNextSend = new Error('member unreachable')
+  const errors: string[] = []
+  const kernel = new Kernel({ store, agents, log: { info: () => {}, warn: () => {}, error: (m) => errors.push(m) } })
+  await kernel.start()
+
+  const stale = store.tasks.get('t-stale')!
+  assert.equal(stale.delivery, 'done')
+  assert.equal(stale.outcome, 'failed')
+  assert.deepEqual(stale.leases, [], '送不到的不能占着锁')
+  assert.ok(errors.some((e) => /could not be redelivered/.test(e)), '要出声')
+  // 锁放了 → 甲的活自动接上（这次 send 恢复了）。
+  assert.equal(store.tasks.get('t-waiting')!.delivery, 'delivered')
+  assert.ok(agents.sent.some((s) => s.marker.kind === 'task' && s.marker.id === 't-waiting'), '队首的任务单真的发出去')
 })
 
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {
