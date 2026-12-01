@@ -494,6 +494,26 @@ test('商量命令：加轮会继续、叫停会停、插话会送达双方', as
   assert.equal(decide.ok, false)
 })
 
+test('叫停和回话撞车：回话排在叫停后面就丢掉，不把「叫停」写回去', async () => {
+  const { kernel, agents, members } = await startedTeam()
+  const jia = members[0]!
+  const edge = kernel.ctx.edgesOf('demo').find((item) => item.to === jia.id)!
+  const opened = await kernel.raiseIssue(`s-${jia.id}`, edge.id, '缺一份数据', '请补数据', 'call-raise-race')
+  agents.reply('s-captain', `商量 ${opened.negotiationId}：不行`)
+  await new Promise((r) => setTimeout(r, 20))
+  const record = () => kernel.ctx.negotiationsOf('demo')[0]!
+  assert.equal(record().awaitingNodeId, jia.id)
+  // 叫停的命令先进图纸的队，它的回话跟着到：回话读的时候还是 open，落笔时必须发现已经叫停。
+  const pause = kernel.command({ commandId: 'pause-race', sheetId: 'demo', type: 'negotiation.pause', payload: { id: opened.negotiationId } })
+  agents.reply(`s-${jia.id}`, `商量 ${opened.negotiationId}：撞车的一句`)
+  const receipt = await pause
+  assert.equal(receipt.ok, true)
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(record().status, 'cancelled')
+  assert.equal(record().rounds.length, 1)
+  assert.equal(record().rounds.flatMap((round) => round.turns).some((turn) => turn.text.includes('撞车的一句')), false)
+})
+
 test('仲裁和用户决定：都把结果写回连线，并且能撤销', async () => {
   const { kernel, agents, members, store } = await startedTeam()
   const jia = members[0]!

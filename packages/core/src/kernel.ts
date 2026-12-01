@@ -1307,14 +1307,22 @@ export class Kernel implements PantheonBackend {
 
   /** 队员那一侧触发的改动：和用户的是同一条流水、同一套撤销。必须在图纸的队里跑。 */
   private commitAs(sheet: SheetRecord, by: ChangeActor, kind: ChangeKind, said: Said, writes: Write[] | ((changeId: string) => Write[]), withPush = true): Promise<ChangeRecord> {
+    return this.commitPlanAs(sheet, (id) => ({ kind, by, said, writes: typeof writes === 'function' ? writes(id) : writes }), withPush)
+  }
+
+  /**
+   * 和 commitAs 一样，但整份计划（含“现在是什么状态”的核对）都在图纸的队里才做：
+   * 排队期间状态变了（比如用户刚叫停了这场商量），计划当场抛出来，不拿进队前的旧样子写。
+   */
+  private commitPlanAs(sheet: SheetRecord, plan: (changeId: string) => { kind: ChangeKind; by: ChangeActor; said: Said; writes: Write[] }, withPush = true): Promise<ChangeRecord> {
     return this.enqueue(sheet.id, async () => {
       const seq = await this.nextSeq()
       const id = `${sheet.id}_${seq}`
       const at = this.clock.now()
       const current = this.store.sheets.get(sheet.id) as SheetRecord
-      const resolved = typeof writes === 'function' ? writes(id) : writes
-      const suppliedSheet = resolved.find((w) => w.table === 'sheets')?.value as Partial<SheetRecord> | undefined
-      const otherWrites = resolved.filter((w) => w.table !== 'sheets')
+      const { kind, by, said, writes } = plan(id)
+      const suppliedSheet = writes.find((w) => w.table === 'sheets')?.value as Partial<SheetRecord> | undefined
+      const otherWrites = writes.filter((w) => w.table !== 'sheets')
       const all = [...otherWrites, { table: 'sheets' as const, key: sheet.id, value: { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at } }]
       const change: ChangeRecord = { id, sheetId: sheet.id, seq, at, by, kind, before: await this.beforeOf(all), after: all, note: said.text, applied: false }
       await this.store.changes.put(id, change)
@@ -1581,68 +1589,83 @@ export class Kernel implements PantheonBackend {
   /** 队员回话落在会话里时，内核从这边接手记轮（negotiation-runtime §3.3）：
    * 只认 awaitingNodeId 那位、以「商量 #id」开头的话——确定信号，不靠猜。
    * 一轮 = 双方各一句；记满 budget 轮没人 agree → escalated，不再转发，报队长。
+   * 读、核对、记全在图纸的队里做：排队期间用户叫停了，这句迟到的回话就丢掉，
+   * 不拿进队前的旧样子把「叫停」写回去。
    */
   private async onNegotiationReply(node: NodeRecord, message: ConversationMessage): Promise<void> {
     const match = /^\s*商量\s*(n-[0-9a-f]+)/.exec(message.text)
     if (match === null) return
     const id = match[1]
-    const negotiation = this.store.negotiations.get(id)
-    if (negotiation === undefined || negotiation.sheetId !== node.sheetId || negotiation.status !== 'open') return
-    if (negotiation.awaitingNodeId !== node.id) return
-    const sheet = this.store.sheets.get(negotiation.sheetId) as SheetRecord
+    const known = this.store.negotiations.get(id)
+    if (known === undefined || known.sheetId !== node.sheetId) return
     const body = message.text.replace(/^\s*商量\s*n-[0-9a-f]+[:：]?\s*/, '').trim() || message.text
-    const at = this.clock.now()
-    const lastRound = negotiation.rounds.at(-1)
-    let rounds: RoundSchemaShape
-    if (lastRound !== undefined && lastRound.turns.length === 1 && lastRound.turns[0]?.by !== node.id) {
-      // 补上这一轮的下半句。
-      rounds = { ...lastRound, turns: [...lastRound.turns, { by: node.id, text: body, messageId: message.id, at }] }
-      const next = negotiation.rounds.slice(0, -1).concat(rounds)
-      const other = this.store.nodes.get(lastRound.turns[0]?.by ?? '')
-      const current = await this.commitRound(sheet, negotiation, next, `${named(node.name)}回了${other ? named(other.name) : '对方'}一句`)
-      if (current.status !== 'escalated' && other !== undefined && other.sessionId !== undefined) {
-        await this.agents.send(refOf(other), `[商量 #${negotiation.id} 第 ${next.length} 轮] ${body}`, { kind: 'negotiation', id: negotiation.id, round: next.length })
+    const sheet = this.store.sheets.get(known.sheetId) as SheetRecord
+    let recorded: { current: NegotiationRecord; other: NodeRecord | undefined }
+    try {
+      recorded = await this.recordTurn(sheet, node, id, body, message.id)
+    } catch (error) {
+      // 迟到的回话：商量已收尾、轮不到它说、或刚被叫停——不改状态，过程记录里留一句。
+      if (error instanceof KernelError) {
+        this.log.info(`kernel: a late reply to negotiation ${id} was not recorded: ${error.message}`)
+        return
       }
-      await this.pushNegotiation(id)
-      return
+      throw error
     }
-    // 新一轮的上半句（一般只有升级后重启或回复迟到时出现）。
-    rounds = { n: negotiation.rounds.length + 1, turns: [{ by: node.id, text: body, messageId: message.id, at }], at }
-    const next = [...negotiation.rounds, rounds]
-    const said = say(named(node.name), '又开口商量了', negotiation.topic, `${named(node.name)}在商量里说了一句`)
-    const current = await this.commitRound(sheet, negotiation, next, said.text, said)
-    await this.pushNegotiation(id)
-    const other = this.store.nodes.get(negotiation.parties.find((p) => p !== node.id) ?? '')
-    if (current.status !== 'escalated' && other !== undefined && other.sessionId !== undefined) {
-      await this.agents.send(refOf(other), `[商量 #${negotiation.id} 第 ${next.length} 轮] ${body}`, { kind: 'negotiation', id: negotiation.id, round: next.length })
-    }
-  }
-
-  /** 把一轮记进改动流（negotiation.round），并看预算到没到。 */
-  private async commitRound(sheet: SheetRecord, negotiation: NegotiationRecord, rounds: RoundSchemaShape[], note: string, said?: Said): Promise<NegotiationRecord> {
-    const closed = rounds.length >= negotiation.budget && rounds.at(-1)?.turns.length === 2
-    const nextStatus = closed ? 'escalated' as const : 'open' as const
-    const nextAwaiting = closed ? undefined : this.store.nodes.get(negotiation.parties.find((p) => p !== rounds.at(-1)?.turns.at(-1)?.by) ?? '')?.id
-    const writes: Write[] = [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, rounds, status: nextStatus, awaitingNodeId: nextAwaiting } }]
-    const text = closed ? `${note}；商量次数用完了，需要队长定` : note
-    const who: ChangeActor = { kind: 'node', id: negotiation.parties[0]! }
-    await this.commitAs(sheet, who, closed ? 'negotiation.escalated' : 'negotiation.round', said ?? say('它们', '商量了一句', negotiation.topic, text), writes)
-    if (closed) {
+    const { current, other } = recorded
+    if (current.status === 'escalated') {
       const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === 'captain')
-      const parties = negotiation.parties.map((p) => this.store.nodes.get(p)).filter((n): n is NodeRecord => n !== undefined)
-      const summaryFor = (nodeId: string): string => {
-        const turns = rounds.flatMap((r) => r.turns).filter((t) => t.by === nodeId).at(-1)?.text ?? ''
-        return excerpt(turns, 80)
-      }
+      const parties = current.parties.map((p) => this.store.nodes.get(p)).filter((n): n is NodeRecord => n !== undefined)
+      const summaryFor = (nodeId: string): string => excerpt(current.rounds.flatMap((r) => r.turns).filter((t) => t.by === nodeId).at(-1)?.text ?? '', 80)
       const summary = `${parties.map((p) => `${named(p.name)}的主意：${summaryFor(p.id)}`).join('；')}。你能定吗？定不了，把问题带给用户。`
       if (captain?.sessionId !== undefined) {
-        await this.agents.send(refOf(captain), `${markerText({ kind: 'task', id: negotiation.id })} ${named(parties[0]?.name ?? '')}和${named(parties[1]?.name ?? '')}为${negotiation.about.label}商量了${negotiation.budget}轮没谈拢。${summary} 可用 negotiation_status 工具查详情。`, { kind: 'task', id: negotiation.id })
+        await this.agents.send(refOf(captain), `${markerText({ kind: 'task', id: current.id })} ${named(parties[0]?.name ?? '')}和${named(parties[1]?.name ?? '')}为${current.about.label}商量了${current.budget}轮没谈拢。${summary} 可用 negotiation_status 工具查详情。`, { kind: 'task', id: current.id })
       }
-      await this.pushNegotiation(negotiation.id)
+    } else if (other !== undefined && other.sessionId !== undefined) {
+      await this.agents.send(refOf(other), `[商量 #${current.id} 第 ${current.rounds.length} 轮] ${body}`, { kind: 'negotiation', id: current.id, round: current.rounds.length })
     }
-    const current = this.store.negotiations.get(negotiation.id)
-    if (current === undefined) throw new Error(`negotiation '${negotiation.id}' disappeared after recording a round`)
-    return current
+    await this.pushNegotiation(id)
+  }
+
+  /**
+   * 把一句回话记成一轮（negotiation.round / negotiation.escalated）。
+   * 核对（还在不在、轮到谁）和记都在图纸的队里；过了队这关，状态就是写下时的样子。
+   */
+  private async recordTurn(sheet: SheetRecord, node: NodeRecord, negotiationId: string, body: string, messageId: string): Promise<{ current: NegotiationRecord; other: NodeRecord | undefined }> {
+    let other: NodeRecord | undefined
+    await this.commitPlanAs(sheet, () => {
+      const negotiation = this.store.negotiations.get(negotiationId)
+      if (negotiation === undefined || negotiation.sheetId !== node.sheetId) throw new KernelError('unknown', '这场商量不在了', '回到图纸再点一次')
+      if (negotiation.status !== 'open') throw new KernelError('conflict', '这场商量已经收尾了', '')
+      if (negotiation.awaitingNodeId !== node.id) throw new KernelError('conflict', '这会儿轮不到它说', '')
+      const at = this.clock.now()
+      const lastRound = negotiation.rounds.at(-1)
+      let rounds: RoundSchemaShape[]
+      let base: Said
+      if (lastRound !== undefined && lastRound.turns.length === 1 && lastRound.turns[0]?.by !== node.id) {
+        // 补上这一轮的下半句。
+        const first = this.store.nodes.get(lastRound.turns[0]?.by ?? '')
+        rounds = negotiation.rounds.slice(0, -1).concat({ ...lastRound, turns: [...lastRound.turns, { by: node.id, text: body, messageId, at }] })
+        base = say('它们', '商量了一句', negotiation.topic, `${named(node.name)}回了${first !== undefined ? named(first.name) : '对方'}一句`)
+      } else {
+        // 新一轮的上半句（一般只有升级后重启或回复迟到时出现）。
+        rounds = [...negotiation.rounds, { n: negotiation.rounds.length + 1, turns: [{ by: node.id, text: body, messageId, at }], at }]
+        base = say(named(node.name), '又开口商量了', negotiation.topic, `${named(node.name)}在商量里说了一句`)
+      }
+      const closed = rounds.length >= negotiation.budget && rounds.at(-1)?.turns.length === 2
+      const nextAwaiting = closed ? undefined : this.store.nodes.get(negotiation.parties.find((p) => p !== node.id) ?? '')?.id
+      // 下一位该说话的人：把它整份记录带上，出去好直接转发（别只带编号——编号上没有会话）。
+      other = nextAwaiting === undefined ? undefined : this.store.nodes.get(nextAwaiting)
+      const said = closed ? say(base.parts.who, base.parts.did, base.parts.what, `${base.text}；商量次数用完了，需要队长定`) : base
+      return {
+        kind: closed ? 'negotiation.escalated' as const : 'negotiation.round' as const,
+        by: { kind: 'node' as const, id: node.id },
+        said,
+        writes: [{ table: 'negotiations' as const, key: negotiation.id, value: { ...negotiation, rounds, status: closed ? 'escalated' as const : 'open' as const, awaitingNodeId: nextAwaiting } }],
+      }
+    })
+    const current = this.store.negotiations.get(negotiationId)
+    if (current === undefined) throw new Error(`negotiation '${negotiationId}' disappeared after recording a round`)
+    return { current, other }
   }
 
   /** 转发一轮的开场话给对方。 */
