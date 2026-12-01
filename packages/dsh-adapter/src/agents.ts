@@ -153,6 +153,14 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
       return { live: agent !== undefined, running: agent?.status === 'running' }
     },
 
+    // 没读走的回报 = 收件箱里此刻躺着的（dsh-agent Inbox：nextTurn + nextStep）。读活的，不另存。
+    inboxSize(node) {
+      if (node.sessionId === undefined) return undefined
+      const agent = registry().get(node.sessionId)
+      if (agent?.inbox === undefined) return undefined
+      return agent.inbox.nextTurn.length + agent.inbox.nextStep.length
+    },
+
     async conversation(node, opts) {
       return last(await eventsOf(node.sessionId), opts)
     },

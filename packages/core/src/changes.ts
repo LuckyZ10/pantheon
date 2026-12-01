@@ -26,6 +26,8 @@ export const FLOW: ReadonlySet<ChangeKind> = new Set<ChangeKind>([
   'flow.handed-over', 'flow.hoarded', 'flow.delivered', 'flow.tokens', 'flow.user-said', 'flow.node-said', 'flow.problem',
   // 任务与锁（contracts §3.9）：拿锁、放锁、换人都是流。“叫停”不能靠“撤销”变成“没叫停过”，只能重派。
   'task.assigned', 'task.delivered', 'task.started', 'task.done', 'task.reassigned', 'task.shelved', 'task.resumed',
+  // 母体督察队长（§3.9）：报的是数字，不是改动；只进过程记录。
+  'captain.load',
 ])
 
 /**
@@ -50,6 +52,8 @@ export function logKindOf(kind: ChangeKind): 'busy' | 'ok' | 'talk' | 'need' {
   // task.done 归 ok：它有做完/叫停/没做成三种，这里只拿得到 kind 分不清；
   // “没做成要你看”由别处出声（内核 log.error + 队员角标），不在这假装分得清。
   if (kind.startsWith('task.')) return kind === 'task.done' ? 'ok' : 'busy'
+  // 队长负荷的报警：要人看见。报和“缓解了”分不清，都归“要你看”——督察本来就是要人知道。
+  if (kind === 'captain.load') return 'need'
   if (kind === 'negotiation.opened' || kind === 'negotiation.round' || kind === 'flow.user-said' || kind === 'flow.node-said') return 'talk'
   if (kind === 'negotiation.escalated' || kind === 'node.timeout' || kind === 'flow.problem') return 'need'
   if (kind === 'annotation.created' || kind === 'annotation.status' || kind === 'run.started' || kind === 'flow.handed-over' || kind === 'flow.delivered' || kind === 'flow.hoarded' || kind === 'edge.disconnected' || kind === 'node.born') return 'busy'

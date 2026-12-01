@@ -380,6 +380,8 @@ export const ChangeKindSchema = z.enum([
   'task.reassigned',
   'task.shelved',
   'task.resumed',
+  // 流 · 母体督察队长（negotiation-runtime §3.9）
+  'captain.load',
 ])
 export type ChangeKind = z.infer<typeof ChangeKindSchema>
 
