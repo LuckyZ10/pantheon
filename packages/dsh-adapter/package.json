@@ -18,7 +18,7 @@
     "src"
   ],
   "scripts": {
-    "test": "node --test \"test/**/*.test.ts\""
+    "test": "node --test --test-isolation=none \"test/**/*.test.ts\""
   },
   "dependencies": {},
   "peerDependencies": {
