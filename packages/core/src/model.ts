@@ -274,6 +274,12 @@ export const TaskRecordSchema = z.object({
   assignee: id(),
   /** 人话：「重排第 3 页」。 */
   title: z.string(),
+  /** 任务单的正文，派活时队长写的（negotiation-runtime §2.1、§9.1）：做什么、给谁、最在乎什么。 */
+  brief: z.object({ what: z.string(), forWhom: z.string(), caresMost: z.string() }),
+  /** 等多久算太久（毫秒）。没给用母体默认 10 分钟（§2.4）。 */
+  deadlineMs: z.number().int().positive().optional(),
+  /** 花费上限，不超过母体“大模型管理”圈的 costCap（§9.1）。 */
+  costCap: z.number().int().nonnegative().optional(),
   /** 做好了沿哪根线交回去。 */
   edgeId: id().optional(),
   writeScope: WriteScopeSchema,

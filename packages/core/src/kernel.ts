@@ -50,8 +50,9 @@ import type {
   Write,
 } from './model.ts'
 import { FLOW, isMajor, isUndoableKind, logKindOf } from './changes.ts'
+import { firstBlocked, grant, heldIndex, wantedLeases } from './locks.ts'
 import { MOTHER_ID, initialMotherRecords, motherKey, motherSheet } from './mother.ts'
-import { excerpt, named, say, toolLabel, type Said } from './plain.ts'
+import { excerpt, named, say, toolLabel, LEASE_KIND_LABEL, type Said } from './plain.ts'
 import {
   KernelError,
   notDone,
@@ -1248,6 +1249,8 @@ export class Kernel implements PantheonBackend {
     const node = this.nodeBySession.get(sessionId)
     if (node === undefined) return
     if (!status.running) this.activity.delete(node.id)
+    // 宿主报这位队员在干活：它身上已投递的活转 running（W87）。
+    if (status.running) this.markRunning(node.sheetId, node.id)
     this.pushChange(node.sheetId)
     void this.pushConversation(node)
   }
@@ -1278,7 +1281,14 @@ export class Kernel implements PantheonBackend {
       this.systemNotes.set(node.id, notes)
       this.emit({ kind: 'error', sheetId: node.sheetId, error: { code: 'unknown', message: said.text, whatYouCanDo: '过一会儿再看；还在的话，看看过程记录' } })
       const sheet = this.store.sheets.get(node.sheetId)
-      if (sheet !== undefined) void this.commitFlow(sheet, { kind: 'system' }, 'flow.problem', said, [])
+      if (sheet !== undefined) {
+        void this.commitFlow(sheet, { kind: 'system' }, 'flow.problem', said, [])
+        // 这位队员出错了：它身上的活都标没做成、锁放掉（§2.10 第 7 条）。
+        // 放完锁队首能接上。出错时要出声，这件事也不能悄悄不做。
+        void this.enqueue(sheet.id, () => this.finishTasksOf(sheet, node.id, 'failed', { kind: 'system' })).catch((error: unknown) => {
+          this.log.error(`kernel: could not release the locks of ${node.id} after an error: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+        })
+      }
       void this.pushConversation(node)
     }).catch((error: unknown) => {
       this.log.error(`kernel: could not note a problem for ${node.id}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
@@ -1307,7 +1317,12 @@ export class Kernel implements PantheonBackend {
 
   /** 流改动：只给过程记录看，不可撤销。也走图纸的队。 */
   private commitFlow(sheet: SheetRecord, by: ChangeActor, kind: ChangeKind, said: Said, writes: Write[]): Promise<ChangeRecord> {
-    return this.commitAs(sheet, by, kind, said, writes, false)
+    return this.enqueue(sheet.id, () => this.commitInQueue(sheet, () => ({ kind, by, said, writes }), false))
+  }
+
+  /** 和 commitFlow 同形，但**假设已在图纸的队里**（见 commitInQueue）。 */
+  private commitFlowInQueue(sheet: SheetRecord, by: ChangeActor, kind: ChangeKind, said: Said, writes: Write[]): Promise<ChangeRecord> {
+    return this.commitInQueue(sheet, () => ({ kind, by, said, writes }), false)
   }
 
   /** 队员那一侧触发的改动：和用户的是同一条流水、同一套撤销。必须在图纸的队里跑。 */
@@ -1320,7 +1335,16 @@ export class Kernel implements PantheonBackend {
    * 排队期间状态变了（比如用户刚叫停了这场商量），计划当场抛出来，不拿进队前的旧样子写。
    */
   private commitPlanAs(sheet: SheetRecord, plan: (changeId: string) => { kind: ChangeKind; by: ChangeActor; said: Said; writes: Write[] }, withPush = true): Promise<ChangeRecord> {
-    return this.enqueue(sheet.id, async () => {
+    return this.enqueue(sheet.id, () => this.commitInQueue(sheet, plan, withPush))
+  }
+
+  /**
+   * 记一笔、写各表、标做完——**假设此刻已经在图纸的队里**，不再进队。
+   * 给那些自己管 enqueue 的调用方用（任务与锁：拿锁和记账要在同一个队列条目里）。
+   * 在队外调它是错的：会和别人写到一半的改动撞车。
+   */
+  private async commitInQueue(sheet: SheetRecord, plan: (changeId: string) => { kind: ChangeKind; by: ChangeActor; said: Said; writes: Write[] }, withPush = true): Promise<ChangeRecord> {
+    {
       const seq = await this.nextSeq()
       const id = `${sheet.id}_${seq}`
       const at = this.clock.now()
@@ -1336,7 +1360,7 @@ export class Kernel implements PantheonBackend {
       this.rebuildIndexes()
       this.pushChange(sheet.id, undefined, withPush ? [{ id, note: said.text, undoable: isUndoableKind(kind), parts: said.parts }] : [])
       return change
-    })
+    }
   }
 
   /** 队员在宿主里出生了：把它的会话编号记上（适配层调）。这是内部对照，不是队伍的改动，不进改动流。 */
@@ -1452,6 +1476,15 @@ export class Kernel implements PantheonBackend {
     const said = say(named(node.name), '把一件活交了过去', named(to.name), `${named(node.name)}把${excerpt(full.what)}交给了${named(to.name)}`)
     return this.agents.send(refOf(to), `${markerText({ kind: 'handover' })} ${this.handoverText(edge, full)}`, { kind: 'handover' })
       .then(() => this.commitFlow(sheet, { kind: 'node', id: node.id }, 'flow.handed-over', said, []))
+      // 交完放锁（§2.10 第 7 条“完工”）。只收口**声明了沿这根线交回去**的活——
+      // 一件任务可能沿多根线交多件东西，交一件不等于任务完成；没声明这根线的不动。
+      .then(async () => {
+        await this.enqueue(sheet.id, async () => {
+          for (const task of this.ctx.tasksOf(sheet.id).filter((t) => t.assignee === node.id && t.edgeId === edge.id && t.delivery !== 'done' && t.delivery !== 'shelved')) {
+            await this.finishTask(sheet, task.id, 'handed-over', undefined, say(named(node.name), '做完了一件活', task.title, `${excerpt(task.title)}做完了，交给了${named(to.name)}`), { kind: 'node', id: node.id })
+          }
+        })
+      })
       .then(() => ({ hoarded: false }))
   }
 
@@ -1478,6 +1511,8 @@ export class Kernel implements PantheonBackend {
     const said = say(named(node.name), '照批注改好了', excerpt(record.text), `${named(node.name)}改好了：${excerpt(summary)}`)
     await this.commitAs(sheet, { kind: 'node', id: node.id }, 'annotation.resolved', said, [{ table: 'annotations', key: record.id, value: { ...record, status: 'done', fix: summary, changes: [...record.changes, ...changes], replies: [...record.replies, { by: node.id, at: this.clock.now(), text: summary }] } }])
     this.activity.delete(node.id)
+    // 改好了是明确的完工信号：它身上的活收口、锁放掉（§2.10 第 7 条）。
+    await this.enqueue(sheet.id, () => this.finishTasksOf(sheet, node.id, 'handed-over', { kind: 'node', id: node.id }))
     await this.pushConversation(node)
     return this.store.annotations.get(record.id) as AnnotationRecord
   }
@@ -1713,6 +1748,182 @@ export class Kernel implements PantheonBackend {
       status: n.status,
       lastTurns: n.rounds.at(-1)?.turns.map((t) => `${this.store.nodes.get(t.by)?.name ?? '?'}：${excerpt(t.text, 60)}`) ?? [],
     })))
+  }
+
+  // ================================================================
+  // 任务与锁（hypergraph-model §2.10、negotiation-runtime §2.5，W87）
+  // 内核记账、内核拿锁、内核放锁——队员不自己拿锁，同“队员不自己数轮”。
+  // ================================================================
+
+  /** 这把 fact 锁占的是图上哪样东西，说成人话（给界面和队长看）。 */
+  private factLabelOf(anchor: AnchorRecord): string {
+    try {
+      return anchorLabel(this.ctx, anchor)
+    } catch {
+      return '图上的一样东西'
+    }
+  }
+
+  /**
+   * 队长派一件活（task.assign 工具调它）。内核先拿锁、拿齐了再送（§2.10 第 2 条）。
+   * 拿锁和记账都在图纸的队里做——队外读锁的状态再进队写，会把别人刚拿的锁覆盖掉。
+   */
+  assignTask(sessionId: string, input: { nodeId: string; title: string; brief: { what: string; forWhom: string; caresMost: string }; edgeId?: string; writeScope?: { facts?: AnchorRecord[]; workspace?: 'own' | 'shared' }; deadlineMs?: number; costCap?: number }): Promise<{ taskId: string; delivery: TaskRecord['delivery'] }> {
+    const by = this.nodeBySession.get(sessionId)
+    if (by === undefined || by.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能派活', '让队长来派'))
+    const sheet = this.store.sheets.get(by.sheetId)
+    if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
+    return this.enqueue(sheet.id, async () => {
+      const assignee = this.store.nodes.get(input.nodeId)
+      if (assignee === undefined || assignee.sheetId !== sheet.id) throw new KernelError('unknown', '找不到这位队员了', '回到图纸再点一次')
+      if (assignee.departedAt !== undefined) throw new KernelError('node-busy', `${named(assignee.name)}不在了`, '换个人')
+      if (assignee.sessionId === undefined) throw new KernelError('assembling', `${named(assignee.name)}还没出生`, '稍等')
+      const now = this.clock.now()
+      const taskId = newId('t')
+      const task: TaskRecord = {
+        id: taskId,
+        sheetId: sheet.id,
+        by: by.id,
+        assignee: assignee.id,
+        title: input.title,
+        brief: input.brief,
+        ...(input.deadlineMs === undefined ? {} : { deadlineMs: input.deadlineMs }),
+        ...(input.costCap === undefined ? {} : { costCap: input.costCap }),
+        ...(input.edgeId === undefined ? {} : { edgeId: input.edgeId }),
+        // 没声明的默认 facts: []、workspace: 'own'（§2.10 第 2 条）。
+        writeScope: { facts: input.writeScope?.facts ?? [], workspace: input.writeScope?.workspace ?? 'own' },
+        delivery: 'waiting-lock',
+        leases: [],
+        since: now,
+        updatedAt: now,
+      }
+      // 件数不多，按 since 重排一遍就是队；不另存一份队（存了会和真相打架）。
+      await this.commitFlowInQueue(sheet, { kind: 'node', id: by.id }, 'task.assigned', say(named(by.name), '派了一件活', named(assignee.name), `${named(by.name)}给${named(assignee.name)}派了一件活：${excerpt(task.title)}`), [{ table: 'tasks', key: taskId, value: task }])
+      const current = await this.tryLocks(sheet, taskId)
+      return { taskId, delivery: current.delivery }
+    })
+  }
+
+  /**
+   * 试着给一件活拿锁。拿齐 → delivered + 发任务单；拿不齐 → waiting-lock，写明在等谁、排第几。
+   * 必须在图纸的队里调。
+   */
+  private async tryLocks(sheet: SheetRecord, taskId: string): Promise<TaskRecord> {
+    const task = this.store.tasks.get(taskId)
+    if (task === undefined || task.sheetId !== sheet.id) throw new KernelError('unknown', '这件活不在了', '回到图纸再点一次')
+    if (task.delivery !== 'waiting-lock') return task
+    const assignee = this.store.nodes.get(task.assignee)
+    if (assignee?.sessionId === undefined) {
+      // 派活时在、现在没了（被请走了）：如实标没做成，不悄悄留着。
+      const failed: TaskRecord = { ...task, delivery: 'done', outcome: 'failed', note: `${named(assignee?.name ?? '这位队员')}不在了`, updatedAt: this.clock.now() }
+      await this.commitFlowInQueue(sheet, { kind: 'system' }, 'task.done', say('万神殿', '一件活没做成', task.title, `${excerpt(task.title)}没做成：队员不在了`), [{ table: 'tasks', key: task.id, value: failed }])
+      return failed
+    }
+    const tasks = this.ctx.tasksOf(sheet.id)
+    const wanted = wantedLeases(task, {
+      teammateTarget: assignee.sessionId,
+      teammateLabel: named(assignee.name),
+      factLabel: (a) => this.factLabelOf(a),
+      // 名额：只在这位队员是冷的（要唤醒）时才要。上限读不到就不要这把锁（不拿假数字冒充）。
+      wantsCapacity: this.agents.capacity !== undefined && !this.agents.status(refOf(assignee)).live,
+    })
+    const blocked = firstBlocked(wanted, heldIndex(tasks), tasks.filter((t) => t.id !== task.id), task, (id) => named(this.store.nodes.get(id)?.name ?? '一位队员'))
+    if (blocked !== undefined) {
+      const waiting: TaskRecord = {
+        ...task,
+        waitingFor: { kind: blocked.kind, target: blocked.target, holderName: blocked.holderName, position: blocked.position, since: task.updatedAt },
+        updatedAt: task.updatedAt,
+      }
+      // 排队不另记一条改动：task.assigned 已经记过了，waitingFor 是它的样子，不是新事实。
+      await this.store.tasks.put(task.id, waiting)
+      this.pushChange(sheet.id)
+      return waiting
+    }
+    // 一次全拿（§2.5）。此时锁绝不会被别人占着——我们在图纸的队里，held 是刚算的。
+    // delivery 必须显式改：...task 会把 'waiting-lock' 原样抄过来，账上就会写“还在等”而人已经在干。
+    const locked: TaskRecord = { ...task, delivery: 'delivered', leases: grant(wanted, task.id, this.clock.now()), waitingFor: undefined, updatedAt: this.clock.now() }
+    await this.commitFlowInQueue(sheet, { kind: 'system' }, 'task.delivered', say('万神殿', '把一件活送到了', task.title, `${excerpt(task.title)}送到了${named(assignee.name)}手里`), [{ table: 'tasks', key: task.id, value: locked }])
+    // 发任务单。宿主没确认收到就不算已投递（§2.5）：回执丢了，标没做成并写明原因。
+    try {
+      const sent = await this.agents.send(refOf(assignee), `${markerText({ kind: 'task', id: task.id })} ${task.title}\n做什么：${task.brief.what}\n给谁：${task.brief.forWhom}\n最在乎：${task.brief.caresMost}`, { kind: 'task', id: task.id })
+      const delivered = await this.store.tasks.update(task.id, (t) => ({ ...t, promptMessageId: sent.messageId }))
+      this.activity.set(assignee.id, `拿到了活：${excerpt(task.title)}`)
+      this.pushChange(sheet.id)
+      return delivered
+    } catch (error) {
+      this.log.error(`kernel: task ${task.id} was locked but the prompt did not reach ${assignee.name}: ${String(error)}`)
+      const failed: TaskRecord = { ...locked, delivery: 'done', outcome: 'failed', note: '任务单没送到队员手里', leases: [], updatedAt: this.clock.now() }
+      await this.commitFlowInQueue(sheet, { kind: 'system' }, 'task.done', say('万神殿', '一件活没送到', task.title, `${excerpt(task.title)}没送到${named(assignee.name)}手里`), [{ table: 'tasks', key: task.id, value: failed }])
+      // 锁放了，队首可能能接上了。
+      await this.wakeQueue(sheet)
+      return failed
+    }
+  }
+
+  /** 宿主报这位队员在干活：它身上已投递的活转 running（§2.5 最后一行）。 */
+  private markRunning(sheetId: string, assigneeId: string): void {
+    const sheet = this.store.sheets.get(sheetId)
+    if (sheet === undefined) return
+    void this.enqueue(sheetId, async () => {
+      let changed = false
+      for (const task of this.ctx.tasksOf(sheetId)) {
+        if (task.assignee !== assigneeId || task.delivery !== 'delivered') continue
+        const running: TaskRecord = { ...task, delivery: 'running', updatedAt: this.clock.now() }
+        await this.commitFlowInQueue(sheet, { kind: 'node', id: assigneeId }, 'task.started', say(named(this.store.nodes.get(assigneeId)?.name ?? '队员'), '开始干活', task.title, `${named(this.store.nodes.get(assigneeId)?.name ?? '队员')}开始做：${excerpt(task.title)}`), [{ table: 'tasks', key: task.id, value: running }])
+        changed = true
+      }
+      if (changed) this.pushChange(sheetId)
+    }).catch((error) => {
+      this.log.error(`kernel: could not mark tasks of ${assigneeId} as running: ${String(error)}`)
+    })
+  }
+
+  /**
+   * 放锁的四种时候（§2.10 第 7 条）：完工、叫停、换人、出错/被请走。都走这里。
+   * 放完叫醒队首。必须在图纸的队里调。
+   */
+  private async finishTask(sheet: SheetRecord, taskId: string, outcome: 'handed-over' | 'stopped' | 'failed', note: string | undefined, said: Said, by: ChangeActor): Promise<void> {
+    const task = this.store.tasks.get(taskId)
+    if (task === undefined || task.sheetId !== sheet.id || task.delivery === 'done') return
+    const done: TaskRecord = { ...task, delivery: 'done', outcome, ...(note === undefined ? {} : { note }), leases: [], waitingFor: undefined, updatedAt: this.clock.now() }
+    await this.commitFlowInQueue(sheet, by, 'task.done', said, [{ table: 'tasks', key: task.id, value: done }])
+    this.activity.delete(task.assignee)
+    await this.wakeQueue(sheet)
+  }
+
+  /** 这位队员身上的活都收了（完工 / 出错 / 请走）：放掉它的全部锁。 */
+  private async finishTasksOf(sheet: SheetRecord, assigneeId: string, outcome: 'handed-over' | 'stopped' | 'failed', by: ChangeActor): Promise<void> {
+    for (const task of this.ctx.tasksOf(sheet.id).filter((t) => t.assignee === assigneeId && t.delivery !== 'done' && t.delivery !== 'shelved')) {
+      const said = outcome === 'failed'
+        ? say(named(this.store.nodes.get(assigneeId)?.name ?? '队员'), '一件活没做成', task.title, `${excerpt(task.title)}没做成`)
+        : say(named(this.store.nodes.get(assigneeId)?.name ?? '队员'), '做完了一件活', task.title, `${excerpt(task.title)}做完了`)
+      await this.finishTask(sheet, task.id, outcome, undefined, said, by)
+    }
+  }
+
+  /** 有锁放出来了：按先来后到重试在等的活。拿齐的送去，拿不齐的更新排位。必须在图纸的队里调。 */
+  private async wakeQueue(sheet: SheetRecord): Promise<void> {
+    const waiting = this.ctx.tasksOf(sheet.id)
+      .filter((t) => t.delivery === 'waiting-lock')
+      .sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id))
+    for (const task of waiting) await this.tryLocks(sheet, task.id)
+    this.pushChange(sheet.id)
+  }
+
+  /** 队长用：这张图纸的锁和队——谁占着什么、谁在等、排第几（task.status 工具的数据）。 */
+  taskStatus(sessionId: string): Promise<Array<Record<string, unknown>>> {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
+    const sheet = this.store.sheets.get(node.sheetId)
+    if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
+    const tasks = this.ctx.tasksOf(sheet.id)
+    const nameOf = (id: string): string => named(this.store.nodes.get(id)?.name ?? '一位队员')
+    return Promise.resolve([
+      ...[...heldIndex(tasks).entries()].map(([key, holder]) => ({ lock: key, heldBy: nameOf(holder.assignee), task: holder.title })),
+      ...tasks
+        .filter((t) => t.delivery === 'waiting-lock' && t.waitingFor !== undefined)
+        .map((t) => ({ waiting: t.title, who: nameOf(t.assignee), waitingFor: `${LEASE_KIND_LABEL[t.waitingFor!.kind]}`, holder: t.waitingFor!.holderName, position: t.waitingFor!.position })),
+    ])
   }
 
   private nextAccent(sheetId: string): Accent {

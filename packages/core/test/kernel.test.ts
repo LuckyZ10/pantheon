@@ -722,6 +722,123 @@ test('任务与锁的投影：没活是真空；在等锁永远不画成空闲�
   assert.deepEqual(yiTask.can, { stop: true, reassign: true, shelve: false })
 })
 
+test('派活整条链：拿锁 → 投递 → 宿主报在干 → 完工放锁 → 队首自动接上（W87）', async () => {
+  const { kernel, agents, store, members } = await startedTeam()
+  const jia = members[0]!
+  const yi = members[1]!
+  // 乙要改的是“交到它手上的那根线”的约定（fact 锁）。
+  const inbound = kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!
+  const fact = { kind: 'edge' as const, id: inbound.id }
+  // 做好了沿“乙 → 甲”这根线交回去（和要改的线不是同一根——改的是进来的线，交的是出去的线）。
+  const wired = await kernel.command({ commandId: 'wire-yi-jia', sheetId: 'demo', type: 'edge.connect', payload: { from: yi.id, to: jia.id, what: '改好的约定' } })
+  assert.equal(wired.ok, true)
+  const outbound = kernel.ctx.edgesOf('demo').find((e) => e.from === yi.id && e.to === jia.id)!
+
+  // 1）队长给乙派一件要改某根线的活：锁空着，当场拿齐、投递。
+  const first = await kernel.assignTask('s-captain', { nodeId: yi.id, title: '改连线的约定', brief: { what: '把约定改成按清单交', forWhom: '甲', caresMost: '别漏项' }, writeScope: { facts: [fact] }, edgeId: outbound.id })
+  assert.equal(first.delivery, 'delivered')
+  const t1 = () => store.tasks.get(first.taskId)!
+  assert.equal(t1().delivery, 'delivered')
+  assert.deepEqual(t1().leases.map((l) => l.kind).sort(), ['fact', 'teammate'])
+  assert.ok(t1().promptMessageId, '任务单的编号要记下——宿主确认收到才算已投递')
+  // 任务单真的送到乙手里了，带任务单标记和正文。
+  const slip = agents.sent.find((s) => s.marker.kind === 'task' && s.marker.id === first.taskId)!
+  assert.equal(slip.node.sessionId, `s-${yi.id}`)
+  assert.match(slip.text, /改连线的约定/)
+  assert.match(slip.text, /别漏项/)
+  // 改动流里有据可查：派了、送到了。
+  const kinds = [...store.changes.entries()].map(([, c]) => c.kind)
+  assert.ok(kinds.includes('task.assigned'))
+  assert.ok(kinds.includes('task.delivered'))
+
+  // 2）宿主报乙在干活 → delivered 转 running。
+  agents.setStatus(`s-${yi.id}`, true)
+  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(t1().delivery, 'running')
+  assert.ok([...store.changes.entries()].some(([, c]) => c.kind === 'task.started'))
+
+  // 3）队长又给甲派一件要改**同一根线**的活：fact 锁被乙占着 → 甲在等锁，排第 1。
+  const second = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '重排第 3 页', brief: { what: '重排', forWhom: '乙', caresMost: '页码对' }, writeScope: { facts: [fact] } })
+  assert.equal(second.delivery, 'waiting-lock')
+  const t2 = () => store.tasks.get(second.taskId)!
+  assert.equal(t2().waitingFor?.kind, 'fact')
+  // 人名按内核的规矩带书名号（named）。
+  assert.equal(t2().waitingFor?.holderName, `「${yi.name}」`)
+  assert.equal(t2().waitingFor?.position, 1)
+  assert.deepEqual(t2().leases, [], '等锁的活一把锁都不占')
+  // 还没送到甲手里：任务单一条都没发。
+  assert.equal(agents.sent.some((s) => s.marker.kind === 'task' && s.marker.id === second.taskId), false)
+  // 图上：甲在等锁，不是空闲。
+  const waiting = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(waiting.nodes.find((n) => n.id === jia.id)?.badge.state, 'waiting-lock')
+
+  // 4）乙沿“出去的线”交活 → 声明了这根线的任务完工、锁放掉 → 甲的活自动接上、任务单送到甲手里。
+  await kernel.handOver(`s-${yi.id}`, outbound.id, { key: 'k1', what: '约定改好了' })
+  assert.equal(t1().delivery, 'done')
+  assert.equal(t1().outcome, 'handed-over')
+  assert.deepEqual(t1().leases, [], '完工要放锁')
+  assert.equal(t2().delivery, 'delivered', '锁一放，队首要自动接上')
+  assert.deepEqual(t2().leases.map((l) => l.kind).sort(), ['fact', 'teammate'])
+  assert.ok(agents.sent.some((s) => s.marker.kind === 'task' && s.marker.id === second.taskId), '队首的任务单要真的发出去')
+  // 同一把锁此刻只有甲占着。
+  const after = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  const lock = after.locks.find((l) => l.kind === 'fact')!
+  assert.equal(lock.holderTaskId, second.taskId)
+  assert.equal(lock.waiting, 0)
+})
+
+test('拿不齐就整件等：两把锁只拿到一把也不许开工；任务单没送到不算已投递（W87）', async () => {
+  const { kernel, agents, store, members } = await startedTeam()
+  const jia = members[0]!
+  const yi = members[1]!
+  const e1 = kernel.ctx.edgesOf('demo').find((e) => e.to === jia.id)!
+  const e2 = kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!
+
+  // 乙占着 e2。
+  await kernel.assignTask('s-captain', { nodeId: yi.id, title: '占着 e2', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [{ kind: 'edge', id: e2.id }] } })
+  // 甲的活要 e1（空）+ e2（被占）：只拿到一把也不许开工，整件等 e2。
+  const blocked = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '要两根线', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [{ kind: 'edge', id: e1.id }, { kind: 'edge', id: e2.id }] } })
+  assert.equal(blocked.delivery, 'waiting-lock')
+  const t = store.tasks.get(blocked.taskId)!
+  assert.deepEqual(t.leases, [], '一次全拿：绝不拿着 e1 等 e2——那会死锁')
+  assert.equal(t.waitingFor?.kind, 'fact')
+  assert.equal(agents.sent.some((s) => s.marker.kind === 'task' && s.marker.id === blocked.taskId), false)
+
+  // 宿主没确认收到就不算已投递：发送失败 → 标没做成、写明原因、锁放掉。
+  agents.failNextSend = new Error('member unreachable')
+  const doomed = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '送不到的活', brief: { what: '', forWhom: '', caresMost: '' } })
+  const failed = store.tasks.get(doomed.taskId)!
+  assert.equal(failed.delivery, 'done')
+  assert.equal(failed.outcome, 'failed')
+  assert.match(failed.note ?? '', /没送到/)
+  assert.deepEqual(failed.leases, [], '没送到的活不能占着锁')
+})
+
+test('队员出错：它身上的活标没做成、锁放掉，队首接上（W87 §2.10 第 7 条）', async () => {
+  const { kernel, agents, store, members } = await startedTeam()
+  const jia = members[0]!
+  const yi = members[1]!
+  const edge = kernel.ctx.edgesOf('demo').find((e) => e.to === yi.id)!
+  const fact = { kind: 'edge' as const, id: edge.id }
+  await kernel.assignTask('s-captain', { nodeId: yi.id, title: '乙的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
+  const queued = await kernel.assignTask('s-captain', { nodeId: jia.id, title: '甲等着的活', brief: { what: '', forWhom: '', caresMost: '' }, writeScope: { facts: [fact] } })
+  assert.equal(queued.delivery, 'waiting-lock')
+
+  agents.fail(`s-${yi.id}`, '模型调用失败了')
+  await new Promise((r) => setTimeout(r, 40))
+  const yiTask = [...store.tasks.entries()].map(([, t]) => t).find((t) => t.title === '乙的活')!
+  assert.equal(yiTask.delivery, 'done')
+  assert.equal(yiTask.outcome, 'failed')
+  assert.equal(store.tasks.get(queued.taskId)!.delivery, 'delivered', '出错的队员放锁后，队首要接上')
+})
+
+test('只有队长能派活；队员没出生不能派（W87）', async () => {
+  const { kernel, members } = await startedTeam()
+  const jia = members[0]!
+  await assert.rejects(kernel.assignTask(`s-${jia.id}`, { nodeId: jia.id, title: '自己派给自己', brief: { what: '', forWhom: '', caresMost: '' } }), /只有队长能派活/)
+  await assert.rejects(kernel.assignTask('s-captain', { nodeId: 'nobody', title: '派给不存在的人', brief: { what: '', forWhom: '', caresMost: '' } }), /找不到这位队员/)
+})
+
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {
   assert.equal(say('你', '改了', 'x', '把节点挪了一下').text, '把队员挪了一下')
   assert.equal(say('你', '改了', 'x', '连线数据报错了').text, '连线东西遇到一个问题了')
