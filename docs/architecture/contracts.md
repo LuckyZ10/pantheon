@@ -32,6 +32,7 @@
 | 6 | **类型是契约。** 下面每个类型 Atlas 用 zod 声明并导出，Iris 用 `import type` 拿。改类型 = 改契约 = 走 ADR。 | 原则 7 |
 | 7 | **`apiVersion: 1`**，每个响应和推送都带。不兼容的改动升号，旧字段至少留一版 `deprecated`。 | 原则 7 |
 | 8 | **落位已定**：图纸页占宿主 `main` 整块，**自带对话面板**（右边 300–380 宽），底部状态栏用宿主 `shell.bottom`。不用宿主右侧栏。 | Athena `画布在宿主窗口里.html` 推荐 A |
+| 9 | **内核自己记的数必填；从宿主读来的数必须能说“不知道”**：类型写 `number \| null`，`null` = 此刻不知道。读不到就写 `null`，**不许写 0**——0 的意思是“没有”，那是一句假话。带 `null` 的项不参与判断（级别照常给），界面和后台的话里照实说“不知道”，不画成正常。（2026-12-01 加，W119 / W123） | 队长“没读的收件”读不到时被写成了 0，一位过载的队长显示“一切正常”。不另加一个 `xxxKnown` 开关：两个字段会被漏看，出现“不知道、却填了 0”的自相矛盾 |
 
 ---
 
@@ -54,7 +55,12 @@ type SheetView = {
   annotations: AnnotationView[]       // 全部批注（含坑）
   negotiations: NegotiationView[]     // 进行中的 + 刚结束的
   undo: { available: boolean; label: string }   // 「撤销：移动「记账的」」
-  canRun: boolean                     // 「试一次」亮不亮
+  canRun: boolean                     // 「试一次」亮不亮。由图纸状态推出，和 run.start 放不放行是同一个判定（§3.1）
+  cantRun: RunBlocker | null          // 亮不了的原因；能跑时为 null。必填（2026-12-01 加，W119）
+  //   RunBlocker = 'assembling' | 'is-mother' | 'sheet-busy' | 'sheet-paused' | 'needs-you'
+  //   assembling 正在组队、队长还没出生 · is-mother 母体那张不跑“试一次”
+  //   sheet-busy 上一轮还在跑，或有活没收回 · sheet-paused 你按了“先停下”，要先“继续” · needs-you 有一件事等你定
+  //   亮不了时界面照 cantRun 说原因、给对应的动作（先停下 / 继续 / 去看看），不自己从 status 推
   run?: { id: RunId; startedAt: string; costSoFar: string }   // 进行中的这一轮（Athena 清单一.14：实时花费）
   deliveries: DeliveryView[]          // 做好了的结果（Athena 清单 §1）
   locks: LockView[]                   // 这张图纸此刻的锁：谁占着什么、后面排着几件（2026-12-01 加，W87）
@@ -172,9 +178,14 @@ interface PantheonClient {
   //                  ; members: { name: string; duty: string }[]   // 名单（不大）。搜索“它做的事”要靠它（Athena 清单 §9）
   //                  ; domains: number; inherited: number; openedAt: string; isMother: boolean
   //                  ; captain: CaptainLoad }   // 2026-12-01 加，W87：这位队长的负荷
-  //   CaptainLoad = { unreadReports: number; openDelegations: number; silenceSeconds: number
+  //   CaptainLoad = { unreadReports: number | null; openDelegations: number; silenceSeconds: number | null
   //                 ; level: 'ok' | 'watch' | 'over' }
-  //   三个数由内核从已提交的事件算（negotiation-runtime §3.9）。level 'over' 时总目录卡片标“需要母体”；'watch' 标“队长有点忙”
+  //   null = 内核此刻不知道这个数（总则 9）。unreadReports 读的是宿主的收件箱，宿主不报时为 null；
+  //   silenceSeconds = 现在 − 内核最后一次看见这位队长干完一轮，内核重启后还没见过时为 null。都不写 0。
+  //   openDelegations 是内核自己的账，永远是数。三个数每次读的时候现算，不另存（negotiation-runtime §3.9）。
+  //   带 null 的项不参与判级：级别照常给，但卡片上要照实说“不知道它压着几条”，不能画成正常。
+  //   level 'over' 时总目录卡片标“需要母体”；'watch' 标“队长有点忙”
+  //   （2026-12-01 改，W119 / W123：原来三项都是 number，读不到时被写成了 0）
   //   pendingPits = 这支队伍自己还没填完的坑（场景 k 的“有新坑 3”）。和 freshLessons（母体新经验）是两回事（Athena 清单 §8）。
   //   总目录卡片 + 左右“耳朵”的预览都从这来（场景 j/k）。耳朵预览只给文字摘要，不给缩略图（Athena 定案）。
 
@@ -265,8 +276,8 @@ type ErrorCode = 'not-connected' | 'edge-missing' | 'node-busy' | 'budget-exhaus
 | `sheet.rename` | `{ id, name }` | — | 小改 |
 | `sheet.reorder` | `{ id, toIndex }` | — | 小改 |
 | `sheet.create` | `{ brief }` | **第二步实现**。新建 `Sheet{ status: 'assembling' }`，交母体队长问清需求、定队伍 |
-| `run.start` | `{ id, input? }` | b5, e1 | negotiation-runtime 2.1 |
-| `run.pause` / `run.resume` | `{ id }` | e4 | |
+| `run.start` | `{ id, input? }` | b5, e1 | 和 `canRun` 同一个判定（negotiation-runtime 2.1）：能跑才给队长发「开始一轮」、记 `run.started`（话送到了才算开始）。不能跑就拒，`cantRun` → `error.code`：`sheet-busy` → `sheet-busy`、`sheet-paused` → `sheet-paused`、`needs-you` → `needs-you`、`assembling` → `assembling`、`is-mother` → `locked`。话见 §7。不替队长派活 |
+| `run.pause` / `run.resume` | `{ id }` | e4 | negotiation-runtime 2.5、3.7。`run.pause`：记 `run.paused`，图纸 `paused`，进行中的商量挂起，活不再沿线下交（交来的先攒着，不丢）；你对队员说话不受影响。`run.resume`：记 `run.resumed`，图纸回到按队员和商量推出的状态，挂起的商量接着来，攒着的活接着交。图纸没在跑时按“先停下”、没停着时按“继续”，都回 `conflict` |
 
 ### 3.2 队员
 
@@ -449,6 +460,8 @@ PantheonClient ──POST /api/pantheon/command────▶ 串行队列 → 
 | `needs-you` | 「需要你定一件事」 | 「去看看」 |
 | `locked` | 「这是母体定的，调不了」 | 「想改，跟万神殿说」 |
 | `assembling` | 「正在组队，还没好」 | 「稍等」 |
+| `sheet-busy` | 「上一轮还在跑，等它做完或者先停下」 | 「先看别的，它做完了会告诉你；着急就先停下」 |
+| `sheet-paused` | 「这张图纸先停着」 | 「点“继续”再试；或者直接跟队长说一句」 |
 | `conflict` | 「这根线刚刚被队长改过了，刷新一下再试」 | 「刷新」 |
 | `unknown` | 「遇到一个问题，它们正在整理」 | 「过一会儿再看；还在的话，看看过程记录」 |
 
@@ -475,7 +488,7 @@ PantheonClient ──POST /api/pantheon/command────▶ 串行队列 → 
 | 第 1 天 | 导出第 1–4 节全部类型的 zod schema + 样例 `SheetView` JSON |
 | 第 1 周 | ① **验证桌面版 SSE** ② 储物柜 domain（九张表）+ 母体初始化 ③ 命令流 + 快照 ④ 投影（含所有人话：整句 + `parts`；整句**按用词表过滤禁用词**，见总则 4）⑤ `/api/pantheon/*` |
 | 第 2 周 | ① `Port` 接口 + DSH 适配 ② 万神殿七位神搬进内核（见 validate-pantheon 0 节）③ `agent/created` 监听 + 按成员注册 ④ **验证商量取话（☆）** |
-| 第 3 周 | 商量中继全流程；`negotiation.status` 工具 |
+| 第 3 周 | 商量中继全流程；`negotiation_status` 工具 |
 
 ### 顺序
 
@@ -506,7 +519,7 @@ Week 3  Atlas: 商量中继 ───────────▶ Iris: 商量面
 | `[对话]` | 用户直接说话 | 普通回复 |
 | `[批注 #A]` | 批注 | `ack_annotation(A)` / `resolve_annotation(A)` |
 | `[商量 #N 第 k 轮]` | 商量转发 | 回复以「商量 #N」开头（或 `reply_negotiation(N)`） |
-| `[理解更新 #U]` | 更新单 | `cognition.ack(U, { myChange })` |
+| `[理解更新 #U]` | 更新单 | `cognition_ack(U, { myChange })` |
 | `[任务单 #T]` | 队长派活 | `hand_over` 时带 `T` |
 
 ---
@@ -540,7 +553,7 @@ Week 3  Atlas: 商量中继 ───────────▶ Iris: 商量面
 | 一.8 攒活摘要 | `NodeView.hoardSummary` |
 | 一.11 改一处所有图纸生效的确认 | `CommandReceipt.confirmAllSheets` |
 | 一.14 实时花费 | `SheetView.run.costSoFar` |
-| 一.15 轮数后台数 | negotiation-runtime 3.2、9.2（`negotiation.status` 工具） |
+| 一.15 轮数后台数 | negotiation-runtime 3.2、9.2（`negotiation_status` 工具） |
 | 一.16 一句话孵队伍 | `sheet.create`，第二步 |
 | 二.12 上线 | 故意没有 |
 
@@ -683,3 +696,21 @@ type VersionedPush = Push & { apiVersion: ApiVersion }
 | 锁的规则（七条）、四种样子怎么走、母体督察队长 | hypergraph-model §2.10 · negotiation-runtime §2.5、§3.9 · ADR-015、ADR-016 | Atlas 实现；Theseus 按三处验收项验 |
 
 验收（三处，都是真实跑才算）：① 两位队员同时被派会改同一根线的活，后派的显示“在等锁 · 在等「甲」· 排第 1”，甲完工后它自动变成“已投递”再“在干”；② 用户对它点“换人”“先放着”“叫停”，图上、队里、队员收到的话三处一致，锁不丢不重；③ 一位队长攒到 5 条没读的回报，总目录卡片标“需要母体”，母体队长收到一条带三个数的消息，持续过线 30 分钟内不重复。
+
+---
+
+## 13. W119 / W123 对账：负荷里的“不知道”、“试一次”什么时候不开始、在场名额（2026-12-01）
+
+本节只是索引，定义在上面各节。是 2026-12-01 晚对出来的：文档说的和代码做的不一致，现在两边对齐。**不表示代码已经实现。**
+
+| 事 | 定成了什么 | 在哪 | 谁要做 |
+|---|---|---|---|
+| 队长负荷里读不到的数 | `CaptainLoad.unreadReports`、`silenceSeconds` 改 `number \| null`；`null` = 不知道，不写 0。`openDelegations` 必填。带 `null` 不参与判级，界面照实说 | 总则 9、§2；negotiation-runtime §3.9；ADR-016 | Atlas 改契约和内核（`captainLoadOf`、`judgeCaptainLoad`、`describeCaptainLoad`；没有队长的图纸不再回“三个 0、正常”）；Iris 画“不知道” |
+| 三个数什么时候算 | 每次读现算（工具、总目录、母体视图），不缓存、不过期 | negotiation-runtime §3.9 | Atlas |
+| 什么时候查过线 | 任何改动进流都查；静默有一个“有未决才上”的钟 | negotiation-runtime §3.9；ADR-016 | Atlas |
+| “试一次”什么时候不开始 | 由图纸状态推出：`idle` / `done` 能跑；在忙、需要你、先停着、组队中、母体都不能。新增必填 `SheetView.cantRun`，原因五个词 | §1、§3.1、§7；negotiation-runtime §1、§2.1 | Atlas（判定、命令、投影）；Iris（亮不了时的原因和动作）；Athena 瞄一眼状态栏多的一句 |
+| 新的错误码 | `ErrorCode` 多 `sheet-busy`、`sheet-paused` | §7 | Atlas 改契约；Iris 不当普通提示处理——按 §1 照 `cantRun` 给原因和对应的动作 |
+| 在场名额 | 是宿主的用户设置，内核不记这个数；宿主拒了才排 `capacity` 锁 | hypergraph-model §2.10 第 5 条、§5；ADR-015 演进说明 | Atlas（适配层把宿主的拒绝转成 `waiting-lock`）。bundle 两项都不配，用宿主默认（深度 1、每棵树 8 个在场名额）——内核只用到深度 1；队员多于名额时活排队，想放宽由用户在宿主“插件 → 子智能体”页自己调（Hestia 已定） |
+| 工具名的写法 | 工具名一律下划线，和代码一致（`captain_load`、`task_assign`、`negotiation_status`……）；命令名、改动名不变 | negotiation-runtime §9；各处 | 无，只是文档 |
+
+验收（真实跑才算）：① 宿主不报收件箱大小时，总目录卡片写“不知道它压着几条”，不写“一切正常”，也不报过载；② 一轮在跑时按「试一次」，回「上一轮还在跑……」，按钮亮不了、原因看得见，直接对队长说话照常；按“先停下”后原因变成“先停着”，点“继续”后恢复；③ 队长闲下来、带着没读的收件静默满 10 分钟，中间全队没有任何动静，母体队长仍收到一条；没有未决时不出声。
