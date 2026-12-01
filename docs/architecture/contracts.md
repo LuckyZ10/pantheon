@@ -710,7 +710,7 @@ type VersionedPush = Push & { apiVersion: ApiVersion }
 | 什么时候查过线 | 任何改动进流都查；静默有一个“有未决才上”的钟 | negotiation-runtime §3.9；ADR-016 | Atlas |
 | “试一次”什么时候不开始 | 由图纸状态推出：`idle` / `done` 能跑；在忙、需要你、先停着、组队中、母体都不能。新增必填 `SheetView.cantRun`，原因五个词 | §1、§3.1、§7；negotiation-runtime §1、§2.1 | Atlas（判定、命令、投影）；Iris（亮不了时的原因和动作）；Athena 瞄一眼状态栏多的一句 |
 | 新的错误码 | `ErrorCode` 多 `sheet-busy`、`sheet-paused` | §7 | Atlas 改契约；Iris 不当普通提示处理——按 §1 照 `cantRun` 给原因和对应的动作 |
-| 在场名额 | 是宿主的用户设置，内核不记这个数；宿主拒了才排 `capacity` 锁 | hypergraph-model §2.10 第 5 条、§5；ADR-015 演进说明 | Atlas（适配层把宿主的拒绝转成 `waiting-lock`）。bundle 两项都不配，用宿主默认（深度 1、每棵树 8 个在场名额）——内核只用到深度 1；队员多于名额时活排队，想放宽由用户在宿主“插件 → Subagent”页自己调（Hestia 已定） |
+| 在场名额 | 是宿主的用户设置，内核不记这个数；宿主拒了才排 `capacity` 锁 | hypergraph-model §2.10 第 5 条、§5；ADR-015 演进说明 | Atlas（适配层把宿主的拒绝转成 `waiting-lock`）。bundle 两项都不配，用宿主默认（深度 1、每棵树 8 个在场名额）——内核只用到深度 1；队员多于名额时活排队，想放宽由用户在宿主“插件 → 子智能体”页自己调（Hestia 已定） |
 | 工具名的写法 | 工具名一律下划线，和代码一致（`captain_load`、`task_assign`、`negotiation_status`……）；命令名、改动名不变 | negotiation-runtime §9；各处 | 无，只是文档 |
 
 验收（真实跑才算）：① 宿主不报收件箱大小时，总目录卡片写“不知道它压着几条”，不写“一切正常”，也不报过载；② 一轮在跑时按「试一次」，回「上一轮还在跑……」，按钮亮不了、原因看得见，直接对队长说话照常；按“先停下”后原因变成“先停着”，点“继续”后恢复；③ 队长闲下来、带着没读的收件静默满 10 分钟，中间全队没有任何动静，母体队长仍收到一条；没有未决时不出声。

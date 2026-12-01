@@ -426,7 +426,7 @@ Sheet ×──× Sheet           图纸之间没有任何直连（校验保证�
 | 子代理审批钉为 `never`，权限出生时固定 | `dsh-subagent/src/child-agent.ts` | 队员工具白名单只给安全的 |
 | `sendMessage` 只在同树 | `dsh-subagent/src/index.ts:368` | 图纸之间不走消息，走母体数据 |
 | 不往会话日志追加自定义事件 | `practices.md` Stability 6 | 所有给队员的都是标准 `UserMessage` |
-| 深度默认 1、在场名额默认 8；**都是宿主的用户设置**（`.volatile()`）：用户在工作台上随时能改，用户改的盖过 bundle 配的。宿主每次新派或冷恢复前现读名额。名额没有公开读法；深度有（`resolveMaxDepth()`） | `dsh-subagent/src/index.ts:186–198、239`、`manager.ts:337`；README“Delegation settings”“Activation capacity” | **bundle 两项都不配，用宿主默认**（深度 1、每棵树 8 个在场名额；Hestia 定，2026-12-01）：内核只用到深度 1——队长是树根、队员是它的直接孩子，而且内核直接调服务、不传请求深度，这项设置管的是宿主“派子代理的工具”，管不到内核（`manager.ts:337`）。名额内核不记，只认宿主的拒绝（下一行）；队员多于名额时活排队，想放宽由用户在宿主“插件 → Subagent”页自己调。理由见 ADR-015 演进说明 |
+| 深度默认 1、在场名额默认 8；**都是宿主的用户设置**（`.volatile()`）：用户在工作台上随时能改，用户改的盖过 bundle 配的。宿主每次新派或冷恢复前现读名额。名额没有公开读法；深度有（`resolveMaxDepth()`） | `dsh-subagent/src/index.ts:186–198、239`、`manager.ts:337`；README“Delegation settings”“Activation capacity” | **bundle 两项都不配，用宿主默认**（深度 1、每棵树 8 个在场名额；Hestia 定，2026-12-01）：内核只用到深度 1——队长是树根、队员是它的直接孩子，而且内核直接调服务、不传请求深度，这项设置管的是宿主“派子代理的工具”，管不到内核（`manager.ts:337`）。名额内核不记，只认宿主的拒绝（下一行）；队员多于名额时活排队，想放宽由用户在宿主“插件 → 子智能体”页自己调。理由见 ADR-015 演进说明 |
 | 在场名额满了**拒绝、不排队**（`ACTIVATION_LIMIT_REACHED`） | `dsh-subagent/README.md`“Activation capacity” | 内核不提前挡，也挡不了：被宿主拒了才把这件活排进 `capacity` 锁的队（§2.10 第 5 条），名额空出来再送 |
 | 一个目录同时只能有一个写任务，后来的被跳过、显示空闲 | 工作台 DS Bot `coordination-db.js`（`hasWorkspaceWriteConflict`）、`dsh-adapter.js:822`；**不是 DSH 核心的规则** | 内核不依赖 DS Bot，自己立规则：队员各用各的 `cwd`；共用树同时只有一件 `shared` 活（§2.10） |
 
