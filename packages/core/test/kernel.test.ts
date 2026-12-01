@@ -1208,6 +1208,39 @@ test('母体督察：母体队长自己过线——不报给它自己，它那�
   assert.equal((await cardOf()).counts.needsYou, 0)
 })
 
+test('母体督察：普通队长过线时用 captain_load，不会被“你自己就是母体队长，直接问用户”带偏——它该走的是喊压不住了（§3.9）', async () => {
+  const { kernel, agents } = await startedTeam()
+  await kernel.importTeam(PANTHEON_SPEC)
+  const pantheon = kernel.teamOf('pantheon')!
+  await kernel.attachSession(pantheon.captain!.id, 's-mother-lead')
+  await kernel.sealCaptain('pantheon')
+  await kernel.designateMotherCaptain(pantheon.captain!.id)
+  type Row = { sheetId: string; unreadReports: number; level: string; note?: string }
+  // 普通队长（做 PPT 的）还没过线：只看自己那张，平平安安。
+  const calm = await kernel.captainLoadSheet('s-captain') as Row[]
+  assert.equal(calm.length, 1)
+  assert.notEqual(calm[0]!.level, 'over')
+  assert.equal(calm[0]!.note, undefined)
+  // 它过线了：数字是真的，但只看自己那张，也没有那句只对母体队长成立的话。
+  // 修之前：只要是自己那一行、过线，就带上“你自己就是母体队长，压不住时直接问用户”——等于叫它绕过母体队长。
+  agents.inbox.set('s-captain', 6)
+  agents.setStatus('s-captain', true)
+  agents.setStatus('s-captain', false)
+  await new Promise((r) => setTimeout(r, 30))
+  const busy = await kernel.captainLoadSheet('s-captain') as Row[]
+  assert.equal(busy.length, 1, '普通队长只看自己那张')
+  assert.equal(busy[0]!.sheetId, 'demo')
+  assert.equal(busy[0]!.level, 'over')
+  assert.equal(busy[0]!.unreadReports, 6)
+  assert.equal(busy[0]!.note, undefined, '那句只对母体队长成立的话，不给普通队长')
+  // 它喊压不住了：照旧送到母体队长——这才是它该走的路。
+  const before = agents.sent.filter((s) => s.text.includes('[督察]')).length
+  assert.deepEqual(await kernel.escalateLoad('s-captain', '六条回报读不动'), { sent: true })
+  const reports = agents.sent.filter((s) => s.text.includes('[督察]'))
+  assert.equal(reports.length, before + 1)
+  assert.match(reports.at(-1)!.text, /「队长」自己喊压不住了：六条回报读不动/)
+})
+
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {
   assert.equal(say('你', '改了', 'x', '把节点挪了一下').text, '把队员挪了一下')
   assert.equal(say('你', '改了', 'x', '连线数据报错了').text, '连线东西遇到一个问题了')

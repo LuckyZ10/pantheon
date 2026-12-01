@@ -2232,12 +2232,13 @@ export class Kernel implements PantheonBackend {
     if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
     const isMotherCaptain = this.tryMotherCaptain()?.id === node.id
     if (!isMotherCaptain && node.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能看负荷', '跟队长说'))
-    // 母体队长看全貌；别的队长只看自己那张。它自己那一行若已过线，带一句提醒：上面只有用户了（§3.9 第 284 行）。
+    // 母体队长看全貌；别的队长只看自己那张。只有母体队长自己那一行若已过线，才带一句提醒：上面只有用户了（§3.9 第 284 行）。
+    // 普通队长过线不带——它上面还有母体队长，该走的是“喊压不住了”（escalateLoad）。
     const rows = isMotherCaptain ? this.captainLoads() : this.captainLoads().filter((r) => r.sheetId === node.sheetId)
     return rows.filter((r) => sheetId === undefined || r.sheetId === sheetId).map((r) => ({
       sheetId: r.sheetId, name: r.name, unreadReports: r.unreadReports, openDelegations: r.openDelegations,
       silenceSeconds: r.silenceSeconds, level: r.level,
-      ...(r.sheetId === node.sheetId && r.level === 'over' ? { note: '你自己就是母体队长，压不住时直接问用户。' } : {}),
+      ...(isMotherCaptain && r.sheetId === node.sheetId && r.level === 'over' ? { note: '你自己就是母体队长，压不住时直接问用户。' } : {}),
       waiting: this.ctx.tasksOf(r.sheetId).filter((t) => t.delivery === 'waiting-lock').map((t) => ({ task: t.title, who: named(this.store.nodes.get(t.assignee)?.name ?? '一位队员'), for: t.waitingFor?.holderName ?? '', position: t.waitingFor?.position ?? 0 })),
       locks: [...heldIndex(this.ctx.tasksOf(r.sheetId)).entries()].map(([key, holder]) => ({ lock: key, heldBy: named(this.store.nodes.get(holder.assignee)?.name ?? '一位队员') })),
     }))
