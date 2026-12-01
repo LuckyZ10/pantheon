@@ -59,7 +59,17 @@ var FLOW = /* @__PURE__ */ new Set([
   "flow.tokens",
   "flow.user-said",
   "flow.node-said",
-  "flow.problem"
+  "flow.problem",
+  // 任务与锁（contracts §3.9）：拿锁、放锁、换人都是流。“叫停”不能靠“撤销”变成“没叫停过”，只能重派。
+  "task.assigned",
+  "task.delivered",
+  "task.started",
+  "task.done",
+  "task.reassigned",
+  "task.shelved",
+  "task.resumed",
+  // 母体督察队长（§3.9）：报的是数字，不是改动；只进过程记录。
+  "captain.load"
 ]);
 var UNDOABLE = /* @__PURE__ */ new Set([
   "node.born",
@@ -91,11 +101,78 @@ var UNDOABLE = /* @__PURE__ */ new Set([
 var isMajor = (kind) => MAJOR.has(kind);
 var isUndoableKind = (kind) => UNDOABLE.has(kind);
 function logKindOf(kind) {
+  if (kind.startsWith("task.")) return kind === "task.done" ? "ok" : "busy";
+  if (kind === "captain.load") return "need";
   if (kind === "negotiation.opened" || kind === "negotiation.round" || kind === "flow.user-said" || kind === "flow.node-said") return "talk";
   if (kind === "negotiation.escalated" || kind === "node.timeout" || kind === "flow.problem") return "need";
   if (kind === "annotation.created" || kind === "annotation.status" || kind === "run.started" || kind === "flow.handed-over" || kind === "flow.delivered" || kind === "flow.hoarded" || kind === "edge.disconnected" || kind === "node.born") return "busy";
   return "ok";
 }
+
+// ../core/src/captain-load.ts
+var CAPTAIN_LOAD_THRESHOLDS = {
+  watch: { unreadReports: 3, openDelegations: 6 },
+  over: { unreadReports: 5, openDelegations: 10, silenceSeconds: 10 * 60 }
+};
+function judgeCaptainLoad(counts) {
+  const { unreadReports: u, openDelegations: o, silenceSeconds: s } = counts;
+  const t = CAPTAIN_LOAD_THRESHOLDS;
+  const silentTooLong = u >= 1 && s !== void 0 && s >= t.over.silenceSeconds;
+  const over = u >= t.over.unreadReports || o >= t.over.openDelegations || silentTooLong;
+  if (over) return { ...counts, silenceSeconds: s ?? 0, level: "over" };
+  const watch = u >= t.watch.unreadReports || o >= t.watch.openDelegations;
+  return { ...counts, silenceSeconds: s ?? 0, level: watch ? "watch" : "ok" };
+}
+function describeCaptainLoad(sheetName, load) {
+  const minutes = Math.floor(load.silenceSeconds / 60);
+  const silent = load.unreadReports >= 1 && minutes >= 1 ? `\uFF0C\u5DF2\u9759\u9ED8 ${minutes} \u5206\u949F` : "";
+  return `\u300C${sheetName}\u300D\u7684\u961F\u957F\u538B\u7740 ${load.unreadReports} \u6761\u56DE\u62A5\u6CA1\u8BFB\u3001${load.openDelegations} \u4EF6\u6D3B\u6CA1\u6536\u56DE${silent}\u3002`;
+}
+var LOAD_REPORT_INTERVAL_MS = 30 * 60 * 1e3;
+function shouldReport(nowLevel, last, now) {
+  if (nowLevel === "over") {
+    if (last === void 0 || last.level !== "over") return "report";
+    return now - last.at >= LOAD_REPORT_INTERVAL_MS ? "report" : "quiet";
+  }
+  return last?.level === "over" ? "eased" : "quiet";
+}
+
+// ../core/src/locks.ts
+var leaseKey = (lease) => `${lease.kind}:${lease.target}`;
+function wantedLeases(task, options) {
+  const out = [];
+  if (options.wantsCapacity) out.push({ kind: "capacity", target: "capacity", label: "\u4E00\u4E2A\u5728\u573A\u5E2D\u4F4D" });
+  if (task.writeScope.workspace === "shared") out.push({ kind: "workspace", target: "shared", label: "\u5171\u7528\u7684\u90A3\u68F5\u6811" });
+  const facts = [...new Map(task.writeScope.facts.map((a) => [JSON.stringify(a), a])).values()].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  for (const anchor3 of facts) {
+    const target = JSON.stringify(anchor3);
+    out.push({ kind: "fact", target, label: options.factLabel(anchor3) });
+  }
+  out.push({ kind: "teammate", target: options.teammateTarget, label: options.teammateLabel });
+  return out;
+}
+function heldIndex(tasks) {
+  const held = /* @__PURE__ */ new Map();
+  for (const task of tasks) {
+    for (const lease of task.leases) {
+      const key = leaseKey(lease);
+      if (!held.has(key)) held.set(key, task);
+    }
+  }
+  return held;
+}
+function firstBlocked(wanted, held, waiting, me, nameOf) {
+  for (const lock of wanted) {
+    const key = leaseKey(lock);
+    const holder = held.get(key);
+    if (holder === void 0) continue;
+    const queue = waiting.filter((t) => t.delivery === "waiting-lock" && t.waitingFor !== void 0 && leaseKey({ kind: t.waitingFor.kind, target: t.waitingFor.target }) === key).sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+    const ahead = queue.filter((t) => t.since.localeCompare(me.since) < 0 || t.since === me.since && t.id.localeCompare(me.id) < 0);
+    return { kind: lock.kind, target: lock.target, holderName: nameOf(holder.assignee), position: ahead.length + 1 };
+  }
+  return void 0;
+}
+var grant = (wanted, taskId, since) => wanted.map((w) => ({ kind: w.kind, target: w.target, taskId, since }));
 
 // ../core/src/mother.ts
 var MOTHER_ID = "mother";
@@ -229,7 +306,15 @@ var NODE_STATE_LABEL = {
   fixing: "\u6B63\u5728\u6539",
   done: "\u505A\u597D\u4E86",
   paused: "\u5148\u505C\u7740",
-  queued: "\u6392\u961F\u4E2D"
+  queued: "\u6392\u961F\u4E2D",
+  // 在等锁（W87）：永远不能画成“空闲”。
+  "waiting-lock": "\u5728\u7B49\u9501"
+};
+var LEASE_KIND_LABEL = {
+  teammate: "\u624B\u4E0A\u7684\u6D3B",
+  fact: "\u6539\u5B8C\u90A3\u6837\u4E1C\u897F",
+  workspace: "\u5199\u5B8C\u5171\u7528\u7684\u90A3\u68F5\u6811",
+  capacity: "\u7A7A\u51FA\u5E2D\u4F4D"
 };
 var SHEET_STATUS_LABEL = {
   idle: "\u4E00\u5207\u6B63\u5E38",
@@ -289,1811 +374,6 @@ var KernelError = class extends Error {
   }
 };
 var notDone = () => new KernelError("unknown", "\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u505A\u597D", "\u8FC7\u4E00\u4F1A\u513F\u518D\u8BD5");
-
-// ../core/src/project.ts
-var nodeNameOf = (ctx, id2) => ctx.store.nodes.get(id2)?.name ?? "\u4E00\u4F4D\u961F\u5458";
-function deriveNode(ctx, sheet, node3) {
-  if (node3.departedAt !== void 0) return { state: "idle", note: "\u4E0D\u5728\u4E86" };
-  if (sheet.paused) return { state: "paused", note: "\u4F60\u8BA9\u5B83\u5148\u505C\u7740\uFF0C\u968F\u65F6\u53EF\u4EE5\u7EE7\u7EED" };
-  const negotiations = ctx.negotiationsOf(sheet.id).filter((n) => n.parties.includes(node3.id));
-  if (negotiations.some((n) => n.status === "escalated")) return { state: "needs-you", note: "\u5546\u91CF\u4E86\u592A\u591A\u8F6E\u6CA1\u8C08\u62E2\uFF0C\u8BF7\u4F60\u5B9A" };
-  const open3 = negotiations.find((n) => n.status === "open");
-  if (open3 !== void 0) {
-    const other = open3.parties.find((p) => p !== node3.id);
-    return { state: "negotiating", note: `\u548C${named(nodeNameOf(ctx, other ?? ""))}\u5546\u91CF${excerpt(open3.topic, 14)}` };
-  }
-  const fixing = ctx.annotationsOf(sheet.id).find((a) => a.status === "fixing" && a.anchor.kind === "node" && a.anchor.id === node3.id);
-  if (fixing !== void 0) return { state: "fixing", note: ctx.activityNote(node3.id) ?? `\u6B63\u5728\u7167\u6279\u6CE8\u6539\uFF1A${excerpt(fixing.text)}` };
-  const status = ctx.agents.status(refOf(node3));
-  if (status.running) return { state: "working", note: ctx.activityNote(node3.id) ?? "\u6B63\u5728\u5E72\u6D3B" };
-  const upstream = ctx.edgesOf(sheet.id).filter((e) => e.to === node3.id);
-  if (upstream.length > 0 && upstream.every((e) => e.state !== "connected")) return { state: "queued", note: "\u7B49\u7740\u63A5\u6D3B\uFF1A\u4E0A\u6E38\u65AD\u5F00\u4E86" };
-  return { state: "idle", note: "\u7B49\u7740\u63A5\u6D3B" };
-}
-var refOf = (node3) => ({
-  sheetId: node3.sheetId,
-  nodeId: node3.id,
-  ...node3.sessionId === void 0 ? {} : { sessionId: node3.sessionId },
-  kind: node3.kind,
-  name: node3.name,
-  ...node3.cwd === void 0 ? {} : { cwd: node3.cwd }
-});
-function projectNode(ctx, sheet, node3) {
-  const derived3 = deriveNode(ctx, sheet, node3);
-  const domains = ctx.domainsOfNode(node3.id);
-  const hoarded = ctx.edgesOf(sheet.id).filter((e) => e.from === node3.id && e.state !== "connected").flatMap((e) => e.hoarded);
-  const missing = node3.tools.filter((tool) => !ctx.availableTools.includes(tool));
-  const assembling = sheet.assembling;
-  const departed = node3.departedAt !== void 0;
-  return {
-    id: node3.id,
-    kind: node3.kind,
-    name: node3.name,
-    duty: node3.duty,
-    ...node3.roleId === void 0 ? {} : { roleId: node3.roleId },
-    accent: node3.accent,
-    badge: { state: derived3.state, label: NODE_STATE_LABEL[derived3.state], note: derived3.note },
-    domains: domains.map((d) => ({ id: d.id, name: d.name, inFrame: d.shape === "frame", gives: d.gives })),
-    layout: { ...node3.layout },
-    departed,
-    ...hoarded.length > 0 ? { hoarding: hoarded.length, hoardSummary: `${hoarded.length} \u4EF6\uFF1A${hoarded.slice(0, 2).map((t) => t.what).join("\u3001")}${hoarded.length > 2 ? "\u2026" : ""}` } : {},
-    ...missing.length > 0 ? { missingTools: missing.map(toolLabel) } : {},
-    can: {
-      talk: !departed && !assembling,
-      annotate: !departed,
-      depart: !departed && node3.kind !== "captain",
-      requirements: !departed
-    }
-  };
-}
-function deriveSheetStatus(ctx, sheet) {
-  if (sheet.assembling) return "assembling";
-  const nodes = ctx.nodesOf(sheet.id);
-  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
-  if (states.includes("needs-you")) return "needs-you";
-  if (sheet.paused) return "paused";
-  if (states.includes("negotiating")) return "negotiating";
-  if (states.includes("working") || states.includes("fixing")) return "working";
-  return "idle";
-}
-function statusLineOf(ctx, sheet) {
-  const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === void 0);
-  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
-  const count = (state) => states.filter((s) => s === state).length;
-  const negotiating = ctx.negotiationsOf(sheet.id).filter((n) => n.status === "open" || n.status === "escalated").length;
-  const needs = ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length;
-  const working = count("working") + count("fixing");
-  const idle = count("idle");
-  const inherited = ctx.domainsOf(sheet.id).filter((d) => d.origin.kind === "inherited").length;
-  const parts = [];
-  if (needs > 0) parts.push(`\u9700\u8981\u4F60\u5B9A ${needs} \u4EF6\u4E8B`);
-  if (negotiating > 0) parts.push(`\u6B63\u5728\u5546\u91CF ${negotiating} \u4EF6\u4E8B\uFF0C\u4E0D\u7528\u4F60\u7BA1`);
-  if (working > 0) parts.push(`${working} \u4F4D\u961F\u5458\u6B63\u5728\u5DE5\u4F5C`);
-  if (needs === 0 && negotiating === 0 && working === 0) parts.push("\u4E00\u5207\u6B63\u5E38");
-  if (idle > 0) parts.push(`${idle} \u4F4D\u961F\u5458\u7B49\u7740\u63A5\u6D3B`);
-  parts.push(`\u7EE7\u627F ${inherited} \u4E2A\u5708`);
-  return parts.join(" \xB7 ");
-}
-function settingViews(domain3, mother) {
-  if (mother === void 0) return [];
-  const views = [];
-  for (const spec of mother.adjustable) {
-    if (spec.scope === "sheet") {
-      const value = domain3.settings.sheet[spec.key];
-      views.push({
-        key: spec.key,
-        label: spec.label,
-        value: value ?? spec.choices?.[0]?.value ?? spec.min ?? 0,
-        kind: spec.kind,
-        ...spec.unit === void 0 ? {} : { unit: spec.unit },
-        ...spec.min === void 0 ? {} : { min: spec.min },
-        ...spec.max === void 0 ? {} : { max: spec.max },
-        ...spec.choices === void 0 ? {} : { choices: spec.choices },
-        scope: "sheet",
-        locked: false
-      });
-    } else {
-      for (const memberId of domain3.members.map((m) => m.nodeId)) {
-        const value = domain3.settings.node[memberId]?.[spec.key];
-        views.push({
-          key: spec.key,
-          label: spec.label,
-          value: value ?? spec.choices?.[0]?.value ?? spec.min ?? 0,
-          kind: spec.kind,
-          ...spec.unit === void 0 ? {} : { unit: spec.unit },
-          ...spec.min === void 0 ? {} : { min: spec.min },
-          ...spec.max === void 0 ? {} : { max: spec.max },
-          ...spec.choices === void 0 ? {} : { choices: spec.choices },
-          scope: "node",
-          nodeId: memberId,
-          locked: false
-        });
-      }
-    }
-  }
-  return views;
-}
-function projectDomain(ctx, domain3) {
-  const mother = domain3.origin.kind === "own" ? void 0 : ctx.motherDomain(domain3.origin.from);
-  return {
-    id: domain3.id,
-    name: mother?.name ?? domain3.name,
-    gives: mother?.gives ?? domain3.gives,
-    accent: domain3.accent,
-    origin: domain3.origin.kind,
-    ...mother === void 0 ? {} : { fromName: mother.name },
-    locked: domain3.locked,
-    shape: domain3.shape,
-    ...domain3.ownerId === void 0 ? {} : { ownerId: domain3.ownerId },
-    members: domain3.members.map((m) => m.nodeId),
-    layout: structuredClone(domain3.layout),
-    settings: settingViews(domain3, mother)
-  };
-}
-function edgeLabel(ctx, edge) {
-  return `\u628A${named(nodeNameOf(ctx, edge.from))}\u4EA4\u6765\u7684${edge.contract.what}\uFF0C\u4EA4\u7ED9${named(nodeNameOf(ctx, edge.to))}`;
-}
-var edgeShort = (ctx, edge) => `${named(nodeNameOf(ctx, edge.from))}\u2192${named(nodeNameOf(ctx, edge.to))}`;
-function projectEdge(ctx, sheet, edge) {
-  const from = ctx.store.nodes.get(edge.from);
-  const to = ctx.store.nodes.get(edge.to);
-  const negotiation = ctx.negotiationsOf(sheet.id).find((n) => n.about.kind === "edge" && n.about.id === edge.id && (n.status === "open" || n.status === "escalated"));
-  const fromWorking = from !== void 0 && ctx.agents.status(refOf(from)).running;
-  const toWorking = to !== void 0 && ctx.agents.status(refOf(to)).running;
-  const departed = [from, to].find((n) => n?.departedAt !== void 0);
-  const thing = fromWorking ? from !== void 0 ? ctx.activityNote(from.id) : void 0 : toWorking ? to !== void 0 ? ctx.activityNote(to.id) : void 0 : void 0;
-  return {
-    id: edge.id,
-    from: edge.from,
-    to: edge.to,
-    state: edge.state,
-    label: edgeLabel(ctx, edge),
-    contract: { what: edge.contract.what, terms: [...edge.contract.terms], version: edge.contract.version },
-    flow: negotiation !== void 0 ? "negotiating" : edge.state === "connected" && (fromWorking || toWorking) ? "flowing" : "none",
-    ...thing === void 0 ? {} : { flowingThing: thing },
-    ...edge.hoarded.length > 0 ? { hoarded: edge.hoarded.length } : {},
-    ...departed === void 0 ? {} : { departedName: departed.name },
-    ...negotiation === void 0 ? {} : { negotiationId: negotiation.id },
-    can: {
-      disconnect: edge.state === "connected",
-      reconnect: edge.state === "disconnected",
-      remove: true,
-      annotate: true,
-      retarget: edge.state === "cut" || edge.state === "disconnected"
-    }
-  };
-}
-var anchorLabel = (ctx, anchor3) => {
-  switch (anchor3.kind) {
-    case "captain":
-      return "\u961F\u957F";
-    case "node":
-      return named(nodeNameOf(ctx, anchor3.id ?? ""));
-    case "edge": {
-      const edge = anchor3.id === void 0 ? void 0 : ctx.store.edges.get(anchor3.id);
-      return edge === void 0 ? "\u4E00\u6839\u8FDE\u7EBF" : edgeShort(ctx, edge);
-    }
-    case "domain": {
-      const domain3 = anchor3.id === void 0 ? void 0 : ctx.store.domains.get(anchor3.id);
-      return domain3 === void 0 ? "\u4E00\u4E2A\u5708" : named(ctx.motherDomain(domain3.origin.kind === "own" ? "" : domain3.origin.from)?.name ?? domain3.name);
-    }
-  }
-};
-function projectAnnotation(ctx, annotation) {
-  const change = (id2) => {
-    const record3 = ctx.store.changes.get(id2);
-    return { id: id2, note: record3?.note ?? "" };
-  };
-  return {
-    id: annotation.id,
-    kind: annotation.kind,
-    anchor: { kind: annotation.anchor.kind, ...annotation.anchor.id === void 0 ? {} : { id: annotation.anchor.id }, label: anchorLabel(ctx, annotation.anchor) },
-    text: annotation.text,
-    ...annotation.pit === void 0 ? {} : { pit: annotation.pit },
-    ...annotation.fix === void 0 ? {} : { fix: annotation.fix },
-    status: annotation.status,
-    statusLabel: ANNOTATION_STATUS_LABEL[annotation.status],
-    replies: annotation.replies.map((r) => ({ byName: r.by === "captain" ? "\u961F\u957F" : nodeNameOf(ctx, r.by), at: r.at, text: r.text })),
-    changes: annotation.changes.map(change)
-  };
-}
-function projectNegotiation(ctx, n) {
-  const [a, b] = n.parties;
-  const state = n.status === "escalated" ? "needs-you" : n.status === "cancelled" ? "suspended" : n.status;
-  const started = Date.parse(n.startedAt);
-  const turns = n.rounds.flatMap(
-    (round) => round.turns.map((turn) => ({
-      side: turn.by === a ? "A" : "B",
-      name: nodeNameOf(ctx, turn.by),
-      text: turn.text,
-      at: turn.at
-    }))
-  );
-  return {
-    id: n.id,
-    parties: [
-      { name: nodeNameOf(ctx, a), side: "A" },
-      { name: nodeNameOf(ctx, b), side: "B" }
-    ],
-    about: { label: n.about.label },
-    state,
-    round: n.rounds.length,
-    budget: n.budget,
-    startedAt: n.startedAt,
-    elapsed: elapsedText(Number.isNaN(started) ? 0 : Date.now() - started),
-    turns,
-    ...n.outcome === void 0 ? {} : { outcome: { note: n.outcome.kind === "contract-change" ? "\u5B83\u4EEC\u6539\u4E86\u56FE\u4E0A\u7684\u4E00\u5904\u7EA6\u5B9A" : n.outcome.kind === "cognition-update" ? "\u5B83\u4EEC\u66F4\u65B0\u4E86\u7406\u89E3" : "\u8981\u4F60\u6765\u5B9A", changeId: n.outcome.changeId ?? "" } },
-    canGrant: state === "needs-you"
-  };
-}
-function projectSheet(ctx, sheetId) {
-  const sheet = ctx.store.sheets.get(sheetId);
-  if (sheet === void 0) return void 0;
-  const sheets = ctx.allSheets();
-  const index = sheets.findIndex((s) => s.id === sheet.id) + 1;
-  const domains = ctx.domainsOf(sheet.id);
-  const negotiations = ctx.negotiationsOf(sheet.id);
-  const undo = latestUndoable(ctx.store.changes, sheet.id);
-  const captainDomain = domains.find((d) => d.ownerId !== void 0 && ctx.store.nodes.get(d.ownerId)?.kind === "captain");
-  const captain = captainDomain === void 0 ? { id: `${sheet.id}/captain`, name: "", gives: "", accent: 0, origin: "own", locked: false, shape: "frame", members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] } : projectDomain(ctx, captainDomain);
-  const status = deriveSheetStatus(ctx, sheet);
-  const nodes = ctx.nodesOf(sheet.id);
-  return {
-    apiVersion: 1,
-    sheet: { id: sheet.id, name: sheet.name, purpose: sheet.purpose, version: sheet.version, status, isMother: sheet.id === MOTHER_ID, assembling: sheet.assembling },
-    statusLine: statusLineOf(ctx, sheet),
-    header: { name: sheet.name, index, total: sheets.length },
-    inherited: domains.filter((d) => d.origin.kind === "inherited").map((d) => projectDomain(ctx, d)),
-    own: domains.filter((d) => d.origin.kind === "own").map((d) => projectDomain(ctx, d)),
-    captain,
-    nodes: nodes.map((n) => projectNode(ctx, sheet, n)),
-    edges: ctx.edgesOf(sheet.id).map((e) => projectEdge(ctx, sheet, e)),
-    annotations: ctx.annotationsOf(sheet.id).map((a) => projectAnnotation(ctx, a)),
-    negotiations: negotiations.filter((n) => n.status !== "cancelled").slice(-8).map((n) => projectNegotiation(ctx, n)),
-    undo: undo === void 0 ? { available: false, label: "\u6CA1\u6709\u53EF\u4EE5\u64A4\u9500\u7684\u4E86" } : { available: true, label: `\u64A4\u9500\uFF1A${undo.note}` },
-    canRun: !sheet.assembling && sheet.id !== MOTHER_ID,
-    deliveries: []
-  };
-}
-function latestUndoable(changes, sheetId) {
-  let latest;
-  for (const [, change] of changes.entries()) {
-    if (change.sheetId !== sheetId || change.undoOf !== void 0 || change.supersededBy !== void 0 || !isUndoableKind(change.kind)) continue;
-    if (latest === void 0 || change.seq > latest.seq) latest = change;
-  }
-  return latest;
-}
-function projectSummary(ctx, sheet) {
-  const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === void 0);
-  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
-  const count = (state) => states.filter((s) => s === state).length;
-  const annotations = ctx.annotationsOf(sheet.id);
-  const domains = ctx.domainsOf(sheet.id);
-  const status = deriveSheetStatus(ctx, sheet);
-  return {
-    id: sheet.id,
-    name: sheet.name,
-    purpose: sheet.purpose,
-    status,
-    statusLabel: SHEET_STATUS_LABEL[status],
-    counts: {
-      working: count("working") + count("fixing"),
-      negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "open" || n.status === "escalated").length,
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length,
-      freshLessons: 0,
-      pendingPits: annotations.filter((a) => a.kind === "pit" && a.status === "open").length
-    },
-    members: nodes.map((n) => ({ name: n.name, duty: n.duty })),
-    domains: domains.filter((d) => d.origin.kind === "own").length,
-    inherited: domains.filter((d) => d.origin.kind === "inherited").length,
-    openedAt: sheet.openedAt ?? sheet.updatedAt,
-    isMother: sheet.id === MOTHER_ID
-  };
-}
-
-// ../core/src/kernel.ts
-var SAFE_SHEET_ID = /^[a-z][a-z0-9]*$/;
-var randomPart = () => globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 10);
-var newId = (prefix) => `${prefix}-${randomPart()}`;
-var MARKER_LEADING = /^\[(?:对话|批注 #[^\]]+|商量 #[^\]]+|理解更新 #[^\]]+|任务单 #[^\]]+|交来|通知)\]\s*/;
-var systemClock = { now: () => (/* @__PURE__ */ new Date()).toISOString() };
-var quietLog = { info: () => {
-}, warn: () => {
-}, error: () => {
-} };
-function allOf(table) {
-  const out = [];
-  for (const [, record3] of table.entries()) out.push(record3);
-  return out;
-}
-var Kernel = class {
-  store;
-  agents;
-  clock;
-  log;
-  listeners = /* @__PURE__ */ new Set();
-  /** 每张图纸一条串行的队。 */
-  queues = /* @__PURE__ */ new Map();
-  indexes = /* @__PURE__ */ new Map();
-  /** 反查：这位队员在哪些圈（persistence §1.1）。 */
-  nodeDomains = /* @__PURE__ */ new Map();
-  nodeBySession = /* @__PURE__ */ new Map();
-  /** 队员刚才在干什么（一句话，角标后面跟着）。 */
-  activity = /* @__PURE__ */ new Map();
-  /** 这位队员的会话里，内核加的几句说明（遇到了问题之类）。 */
-  systemNotes = /* @__PURE__ */ new Map();
-  /** 这位队员的会话里见到过的最大 seq：系统说明拿它加一小步排进对话（契约 §12.2 混排）。 */
-  lastSeq = /* @__PURE__ */ new Map();
-  /** 同一个 seq 底数上几句说明的先后（各加千分之几，不撞车）。 */
-  noteTicks = /* @__PURE__ */ new Map();
-  hostTools = [];
-  offs = [];
-  started = false;
-  ctx;
-  constructor(options) {
-    this.store = options.store;
-    this.agents = options.agents;
-    this.clock = options.clock ?? systemClock;
-    this.log = options.log ?? quietLog;
-    const self = this;
-    this.ctx = {
-      store: this.store,
-      agents: this.agents,
-      get availableTools() {
-        return self.hostTools;
-      },
-      activityNote: (nodeId) => self.activity.get(nodeId),
-      nodesOf: (sheetId) => self.listIndexed(sheetId, "nodes"),
-      edgesOf: (sheetId) => self.listIndexed(sheetId, "edges"),
-      domainsOf: (sheetId) => self.listIndexed(sheetId, "domains"),
-      annotationsOf: (sheetId) => self.listIndexed(sheetId, "annotations"),
-      negotiationsOf: (sheetId) => self.listIndexed(sheetId, "negotiations"),
-      domainsOfNode: (nodeId) => (self.nodeDomains.get(nodeId) ?? []).map((id2) => self.store.domains.get(id2)),
-      motherDomain: (id2) => allOf(self.store.mother).find((r) => r.kind === "domain" && r.id === id2),
-      allSheets: () => allOf(self.store.sheets).sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt))
-    };
-  }
-  // ================================================================
-  // 启动
-  // ================================================================
-  /** 启动：游标、母体、索引、没办完的改动、队员那边的动静。只该跑一次。 */
-  async start() {
-    if (this.started) return;
-    this.started = true;
-    if (this.store.meta.get("cursor") === void 0) await this.store.meta.put("cursor", { kind: "cursor", seq: 0 });
-    await this.ensureMother();
-    this.rebuildIndexes();
-    await this.recover();
-    this.hostTools = await this.agents.availableTools();
-    this.offs.push(
-      this.agents.events.onStatus((sessionId, status) => this.onAgentStatus(sessionId, status)),
-      this.agents.events.onMessage((sessionId, message) => this.onAgentMessage(sessionId, message)),
-      this.agents.events.onError((sessionId, problem) => this.onAgentError(sessionId, problem))
-    );
-    for (const edge of allOf(this.store.edges)) {
-      if (edge.state === "connected" && edge.hoarded.length > 0) await this.deliverHoarded(edge);
-    }
-  }
-  dispose() {
-    for (const off of this.offs) off();
-    this.offs = [];
-    this.listeners.clear();
-  }
-  async ensureMother() {
-    if (this.store.sheets.get(MOTHER_ID) !== void 0) return;
-    const now = this.clock.now();
-    const skills = await this.agents.listSkills();
-    await this.store.sheets.put(MOTHER_ID, motherSheet(now));
-    for (const record3 of initialMotherRecords(skills)) await this.store.mother.put(motherKey(record3), record3);
-    this.log.info("kernel: mother created");
-  }
-  indexesOf(sheetId) {
-    let ix = this.indexes.get(sheetId);
-    if (ix === void 0) {
-      ix = { nodes: /* @__PURE__ */ new Set(), edges: /* @__PURE__ */ new Set(), domains: /* @__PURE__ */ new Set(), annotations: /* @__PURE__ */ new Set(), negotiations: /* @__PURE__ */ new Set() };
-      this.indexes.set(sheetId, ix);
-    }
-    return ix;
-  }
-  listIndexed(sheetId, table) {
-    const out = [];
-    for (const key of this.indexesOf(sheetId)[table]) {
-      const record3 = this.store[table].get(key);
-      if (record3 !== void 0) out.push(record3);
-    }
-    return out;
-  }
-  /** 启动时扫一遍各表，把索引立起来（图纸只有几十个元素，扫得起）。 */
-  rebuildIndexes() {
-    this.indexes.clear();
-    this.nodeDomains.clear();
-    this.nodeBySession.clear();
-    const tables = ["nodes", "edges", "domains", "annotations", "negotiations"];
-    for (const table of tables) {
-      const rows = this.store[table].entries();
-      for (const [key, record3] of rows) {
-        this.indexesOf(record3.sheetId)[table].add(key);
-        if (table === "nodes" && record3.sessionId !== void 0) this.nodeBySession.set(record3.sessionId, record3);
-        if (table === "domains") for (const member of record3.members ?? []) this.indexNodeDomain(member.nodeId, key);
-      }
-    }
-  }
-  indexNodeDomain(nodeId, domainId) {
-    const list = this.nodeDomains.get(nodeId) ?? [];
-    if (!list.includes(domainId)) list.push(domainId);
-    this.nodeDomains.set(nodeId, list);
-  }
-  // ================================================================
-  // 没办完的改动（persistence §5.2）：先记后写，写到一半崩了，重启时补齐或标出来
-  // ================================================================
-  async recover() {
-    const pending = allOf(this.store.changes).filter((c) => c.applied !== true).sort((a, b) => a.seq - b.seq);
-    for (const change of pending) {
-      const state = this.inspectWrites(change);
-      if (state === "after") {
-        await this.store.changes.update(change.id, (c) => ({ ...c, applied: true }));
-        this.log.info(`kernel: change ${change.id} had landed; marked done`);
-      } else if (state === "before") {
-        await this.applyWrites(change.after);
-        await this.store.changes.update(change.id, (c) => ({ ...c, applied: true }));
-        this.log.info(`kernel: change ${change.id} was recorded but not applied; applied now`);
-      } else {
-        await this.store.changes.update(change.id, (c) => ({ ...c, applied: "unknown" }));
-        this.log.error(`kernel: change ${change.id} is half applied and cannot be told apart; left as unknown`);
-      }
-    }
-    if (pending.length > 0) this.rebuildIndexes();
-  }
-  /** 各表现在是改之前的样子、改之后的样子，还是分不出来。 */
-  inspectWrites(change) {
-    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-    let sawBefore = 0;
-    let sawAfter = 0;
-    for (let i = 0; i < change.after.length; i++) {
-      const after = change.after[i];
-      const before = change.before[i];
-      const current = this.store[after.table].get(after.key);
-      if (same(current, after.value)) sawAfter += 1;
-      else if (same(current, before?.value)) sawBefore += 1;
-      else return "unknown";
-    }
-    return sawBefore > 0 ? "before" : "after";
-  }
-  async applyWrites(writes) {
-    for (const write of writes) {
-      if (write.value === void 0) await this.store[write.table].delete(write.key);
-      else await this.store[write.table].put(write.key, write.value);
-    }
-  }
-  async beforeOf(writes, inheritFrom) {
-    return writes.map((w) => {
-      const inherited = inheritFrom?.before.find((b) => b.table === w.table && b.key === w.key);
-      const current = inherited !== void 0 ? inherited.value : this.store[w.table].get(w.key);
-      return { table: w.table, key: w.key, ...current === void 0 ? {} : { value: current } };
-    });
-  }
-  // ================================================================
-  // 通道要的三样：读、命令、订阅
-  // ================================================================
-  subscribe(listener) {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
-  emit(push) {
-    for (const listener of [...this.listeners]) {
-      try {
-        listener(push);
-      } catch (error123) {
-        this.log.warn(`kernel: a push listener threw: ${String(error123)}`);
-      }
-    }
-  }
-  async read(op, args) {
-    switch (op) {
-      case "listSheets":
-        return this.ctx.allSheets().map((s) => projectSummary(this.ctx, s));
-      case "getSheet":
-        return this.requireView(args["id"]);
-      case "listDeliveries":
-        return [];
-      case "getConversation":
-        return this.readConversation(args);
-      case "getNode": {
-        const view = this.requireView(args["sheetId"]);
-        const node3 = this.requireNode(args["sheetId"], args["nodeId"]);
-        const nodeView = view.nodes.find((n) => n.id === node3.id);
-        if (nodeView === void 0) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
-        const detail = {
-          view: nodeView,
-          cognition: node3.cognition.filter((c) => !c.undone).map(({ at: at2, because, changed }) => ({ at: at2, because, changed })),
-          tools: node3.tools.map((t) => ({ name: toolLabel(t), present: this.hostTools.includes(t) }))
-        };
-        return detail;
-      }
-      case "getNegotiation": {
-        const n = this.store.negotiations.get(args["id"] ?? "");
-        if (n === void 0) throw new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
-        const view = projectNegotiation(this.ctx, n);
-        return view;
-      }
-      case "getLog":
-        return this.readLog(args);
-      case "getAnnotations": {
-        const annotations = this.requireView(args["sheetId"]).annotations;
-        return annotations;
-      }
-      case "getMother":
-        return this.readMother();
-      case "previewDepart": {
-        const node3 = this.requireNode(args["sheetId"], args["nodeId"]);
-        const edges = this.ctx.edgesOf(node3.sheetId).filter((e) => e.from === node3.id || e.to === node3.id);
-        const others = this.ctx.nodesOf(node3.sheetId).filter((n) => n.id !== node3.id && n.kind !== "captain" && n.departedAt === void 0);
-        const preview = { pendingTasks: 0, edgesAffected: edges.length, keepDays: 30, handOverOptions: others.map((n) => ({ id: n.id, name: n.name })) };
-        return preview;
-      }
-      case "previewChange": {
-        const change = this.store.changes.get(args["changeId"] ?? "");
-        if (change === void 0) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4E00\u5904\u6539\u52A8\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
-        return { beforeText: this.describeWrites(change.before), afterText: this.describeWrites(change.after), note: change.note };
-      }
-      case "getPhraseBook": {
-        const book = {
-          annotate: ["\u5B57\u592A\u591A", "\u6362\u4E2A\u8BF4\u6CD5", "\u8FD9\u4E00\u5757\u4E0D\u8981\u4E86", "\u91CD\u753B"],
-          talk: ["\u4F60\u73B0\u5728\u5728\u505A\u4EC0\u4E48\uFF1F", "\u63D0\u4E00\u4E2A\u65B0\u8981\u6C42", "\u8BA9\u5B83\u6539\u56DE\u6765"],
-          negotiate: ["\u8BA9\u5B83\u4EEC\u7EE7\u7EED", "\u6211\u6765\u5B9A", "\u5148\u505C\u4E0B"]
-        };
-        return [...book[args["context"]] ?? book.talk];
-      }
-      case "listVersions": {
-        const sheet = this.store.sheets.get(args["sheetId"] ?? "");
-        if (sheet === void 0) throw new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
-        const majors = allOf(this.store.changes).filter((c) => c.sheetId === sheet.id && isMajor(c.kind)).sort((a, b) => a.seq - b.seq);
-        let version3 = sheet.version - majors.length;
-        return majors.map((c) => ({ version: version3 += 1, at: c.at, note: c.note }));
-      }
-      default:
-        throw notDone();
-    }
-  }
-  requireView(sheetId) {
-    if (sheetId === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8BF4\u7684\u662F\u54EA\u5F20\u56FE\u7EB8", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u5F20");
-    const view = projectSheet(this.ctx, sheetId);
-    if (view === void 0) throw new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
-    return view;
-  }
-  requireNode(sheetId, nodeId) {
-    if (sheetId === void 0 || nodeId === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8BF4\u7684\u662F\u54EA\u4F4D\u961F\u5458", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
-    const node3 = this.store.nodes.get(nodeId);
-    if (node3 === void 0 || node3.sheetId !== sheetId) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
-    return node3;
-  }
-  requireEdge(sheetId, edgeId) {
-    const edge = edgeId === void 0 ? void 0 : this.store.edges.get(edgeId);
-    if (edge === void 0 || edge.sheetId !== sheetId) throw new KernelError("edge-missing", "\u8FD9\u6839\u7EBF\u4E0D\u5728\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
-    return edge;
-  }
-  requireDomain(sheetId, domainId) {
-    const domain3 = domainId === void 0 ? void 0 : this.store.domains.get(domainId);
-    if (domain3 === void 0 || domain3.sheetId !== sheetId) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4E2A\u5708\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
-    return domain3;
-  }
-  requireAnnotation(sheetId, annotationId) {
-    const record3 = annotationId === void 0 ? void 0 : this.store.annotations.get(annotationId);
-    if (record3 === void 0 || record3.sheetId !== sheetId) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u6761\u6279\u6CE8\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
-    return record3;
-  }
-  requireNegotiation(sheetId, negotiationId) {
-    const record3 = negotiationId === void 0 ? void 0 : this.store.negotiations.get(negotiationId);
-    if (record3 === void 0 || record3.sheetId !== sheetId) throw new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
-    return record3;
-  }
-  /** 一笔改动动了什么，说成人话（“连线「甲」→「乙」：先断开、批注「…」：在改”）。 */
-  describeWrites(writes) {
-    if (writes.length === 0) return "\uFF08\u6CA1\u6709\u4E1C\u897F\uFF09";
-    const words = { sheets: "\u8FD9\u5F20\u56FE\u7EB8", nodes: "\u961F\u5458", edges: "\u8FDE\u7EBF", domains: "\u5708", annotations: "\u6279\u6CE8", negotiations: "\u4E00\u573A\u5546\u91CF", mother: "\u6BCD\u4F53", roles: "\u89D2\u8272" };
-    const states = { connected: "\u63A5\u7740", disconnected: "\u5148\u65AD\u5F00", cut: "\u65AD\u5728\u539F\u5730" };
-    const statuses = { pending: "\u5F85\u770B", fixing: "\u5728\u6539", done: "\u6539\u597D\u4E86", cancelled: "\u7B97\u4E86", open: "\u8E29\u4E86", filled: "\u586B\u597D\u4E86", returned: "\u5DF2\u4EA4\u56DE\u6BCD\u4F53" };
-    return writes.map((w) => {
-      if (w.value === void 0) return `${words[w.table]}\uFF08\u53BB\u6389\uFF09`;
-      const record3 = w.value;
-      let who = record3.name !== void 0 ? named(record3.name) : "";
-      if (w.table === "edges" && record3.from !== void 0) who = this.edgeShort({ from: record3.from, to: record3.to ?? "" });
-      const detail = typeof record3.state === "string" ? states[record3.state] : typeof record3.status === "string" ? statuses[record3.status] : void 0;
-      return `${words[w.table]}${who}${detail !== void 0 ? `\uFF1A${detail}` : ""}`;
-    }).join("\u3001");
-  }
-  readMother() {
-    const domains = [];
-    const skills = [];
-    const lessons = [];
-    for (const record3 of allOf(this.store.mother)) {
-      if (record3.kind === "domain") {
-        domains.push({
-          id: record3.id,
-          name: record3.name,
-          gives: record3.gives,
-          settings: record3.adjustable.map((spec) => ({
-            key: spec.key,
-            label: spec.label,
-            value: spec.choices?.[0]?.value ?? spec.min ?? 0,
-            kind: spec.kind,
-            ...spec.unit === void 0 ? {} : { unit: spec.unit },
-            ...spec.min === void 0 ? {} : { min: spec.min },
-            ...spec.max === void 0 ? {} : { max: spec.max },
-            ...spec.choices === void 0 ? {} : { choices: spec.choices },
-            scope: spec.scope,
-            locked: true
-          }))
-        });
-      } else if (record3.kind === "skill") {
-        skills.push({ id: record3.id, name: record3.name, description: record3.description, source: record3.source });
-      } else if (record3.kind === "lesson" && !record3.deprecated) {
-        lessons.push({ id: record3.id, pit: record3.pit, fix: record3.fix, fromSheetName: this.store.sheets.get(record3.fromSheet)?.name ?? "\u4E00\u652F\u961F\u4F0D", usedBy: record3.usedBy.map((u) => ({ sheetName: this.store.sheets.get(u.sheetId)?.name ?? "\u4E00\u652F\u961F\u4F0D", how: u.how })), version: record3.version });
-      }
-    }
-    return { domains, lessons, newLessonCount: 0, skills };
-  }
-  readLog(args) {
-    const sheetId = args["sheetId"];
-    if (sheetId === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8BF4\u7684\u662F\u54EA\u5F20\u56FE\u7EB8", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u5F20");
-    const fromSeq = Number(args["fromSeq"] ?? 0);
-    return allOf(this.store.changes).filter((c) => c.sheetId === sheetId && c.seq > fromSeq).sort((a, b) => a.seq - b.seq).map((c) => ({ at: c.at, text: c.note, kind: logKindOf(c.kind) }));
-  }
-  /** 对话面板要的东西。队员说的话在宿主的会话日志里，内核只在这里把它们和自己的几句说明拼起来。 */
-  async readConversation(args) {
-    let target;
-    try {
-      target = JSON.parse(args["target"] ?? "");
-    } catch {
-      throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8981\u8DDF\u8C01\u8BF4\u8BDD", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
-    }
-    const node3 = this.resolveTarget(args["sheetId"], target);
-    const page = await this.conversationOf(node3, args["beforeMessageId"] ?? args["before"]);
-    const ownView = this.requireView(node3.sheetId);
-    const nodeView = ownView.nodes.find((n) => n.id === node3.id);
-    const conversation = {
-      conversationId: this.conversationIdOf(node3),
-      title: target.kind === "domain" ? this.store.domains.get(target.id)?.name ?? node3.name : node3.name,
-      subtitle: node3.kind === "captain" && node3.sheetId === args["sheetId"] ? "\u8FD9\u4E2A\u9879\u76EE\u7684\u603B\u7BA1\uFF0C\u5E2E\u4F60\u5F20\u7F57\u5168\u961F" : node3.duty,
-      // 读取快照的状态保持对象形（§12.2）；推送里的 status 才是字符串。
-      ...nodeView === void 0 ? {} : { status: { state: nodeView.badge.state, note: nodeView.badge.note } },
-      messages: page.messages.map(({ seq: _seq, ...m }) => m),
-      more: page.more,
-      requirements: node3.requirements.map(({ text, at: at2, fresh }) => ({ text, at: at2, fresh })),
-      quickReplies: ["\u4F60\u73B0\u5728\u5728\u505A\u4EC0\u4E48\uFF1F", "\u63D0\u4E00\u4E2A\u65B0\u8981\u6C42", "\u8BA9\u5B83\u6539\u56DE\u6765"],
-      canSend: (nodeView?.can.talk ?? false) && node3.sessionId !== void 0
-    };
-    return conversation;
-  }
-  /**
-   * 对话目标 → 那位队员（§12.2、§12.4）。队长就是这张图纸的队长；圈有圈主找圈主，
-   * 没有圈主找母体队长——不悄悄改派给这张图纸的队长。
-   */
-  resolveTarget(sheetId, target) {
-    if (sheetId === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8BF4\u7684\u662F\u54EA\u5F20\u56FE\u7EB8", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u5F20");
-    if (target.kind === "node") return this.requireNode(sheetId, target.id);
-    if (target.kind === "captain") {
-      const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
-      if (captain === void 0) throw new KernelError("assembling", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
-      return captain;
-    }
-    const domain3 = this.requireDomain(sheetId, target.id);
-    if (domain3.ownerId !== void 0) return this.requireNode(sheetId, domain3.ownerId);
-    return this.motherCaptain();
-  }
-  /**
-   * 母体队长：看管母体定义的万神殿队伍的队长（§12.4、ADR-008）。是谁记在 meta 里
-   * （部署把队伍搬进来时指定，不硬编码名字或编号）；万神殿图纸上的队长入口和
-   * 项目图纸的圈入口指向同一段会话。还没就位就如实说，不虚报送达。
-   */
-  motherCaptain() {
-    const meta5 = this.store.meta.get("motherCaptain");
-    const captain = meta5?.kind === "mother-captain" ? this.store.nodes.get(meta5.nodeId) : void 0;
-    if (captain === void 0 || captain.kind !== "captain" || captain.departedAt !== void 0) {
-      throw new KernelError("assembling", "\u6682\u65F6\u627E\u4E0D\u5230\u8D1F\u8D23\u8FD9\u9879\u672C\u4E8B\u7684\u961F\u5458", "\u4F60\u7684\u8BDD\u6CA1\u4E22\uFF1A\u7B49\u4E00\u4F1A\u513F\u518D\u8BF4\u4E00\u6B21\uFF1B\u8FD8\u4E0D\u884C\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55");
-    }
-    return captain;
-  }
-  /**
-   * 指定母体队长（部署把万神殿队伍搬进来时调一次）。已经指定过就是空操作——
-   * 第一位是看管母体定义的那位，不被后来的队伍悄悄顶替。
-   */
-  designateMotherCaptain(nodeId) {
-    const node3 = this.store.nodes.get(nodeId);
-    if (node3 === void 0 || node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u6BCD\u4F53\u961F\u957F\u5F97\u662F\u4E00\u4F4D\u961F\u957F", "\u770B\u770B\u961F\u4F0D\u6863\u6848"));
-    const existing = this.store.meta.get("motherCaptain");
-    if (existing?.kind === "mother-captain") {
-      if (existing.nodeId !== nodeId) this.log.warn(`kernel: mother captain stays ${existing.nodeId}; ignored ${nodeId}`);
-      return Promise.resolve();
-    }
-    return this.store.meta.put("motherCaptain", { kind: "mother-captain", nodeId }).then(() => {
-      this.log.info(`kernel: mother captain is ${nodeId}`);
-    });
-  }
-  /** 一段真实会话的编号（§12.5）：有原生会话就用它的编号，各入口相同；还没出生先拿队员编号顶，出生换了原生会话就换编号。 */
-  conversationIdOf(node3) {
-    return node3.sessionId ?? `unborn:${node3.id}`;
-  }
-  /**
-   * 翻一页对话。带 beforeMessageId 时往前翻，游标找不到如实报错（不悄悄退回第一页）；
-   * 返回这一页（最多 limit 条，从旧到新）和“前面还有没有”。
-   * 系统说明和会话消息按同一顺序混排、同一个游标翻页（§12.2）：说明拿它出生时会话里
-   * 最新的 seq 加一小步，排在说它那句话之后、下一句之前。
-   */
-  async conversationOf(node3, beforeMessageId, limit = 50) {
-    const notes = this.systemNotes.get(node3.id) ?? [];
-    let spoken = [];
-    if (node3.sessionId !== void 0) {
-      const all = await this.agents.conversation(refOf(node3), { limit: Number.MAX_SAFE_INTEGER });
-      const maxSeq = all.reduce((max, m) => Math.max(max, m.seq ?? 0), 0);
-      if (maxSeq > (this.lastSeq.get(node3.id) ?? 0)) this.lastSeq.set(node3.id, maxSeq);
-      spoken = all.filter((m) => m.text.trim() !== "").map((m) => ({ ...m, text: m.by === "user" ? m.text.replace(MARKER_LEADING, "") : m.text }));
-    }
-    const merged = [...spoken, ...notes].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
-    if (beforeMessageId !== void 0 && beforeMessageId !== "") {
-      const at2 = merged.findIndex((m) => m.id === beforeMessageId);
-      if (at2 === -1) throw new KernelError("unknown", "\u7FFB\u4E0D\u5230\u90A3\u4E00\u9875\u4E86", "\u56DE\u5230\u6700\u65B0\u7684\u5BF9\u8BDD\u518D\u6765");
-      const start = Math.max(0, at2 - limit);
-      return { messages: merged.slice(start, at2), more: start > 0 };
-    }
-    const messages = merged.slice(-limit);
-    return { messages, more: merged.length > messages.length };
-  }
-  /** 系统说明排在哪：会话里最新一句之后一小步；同一底数上几句说明依次再挪一小步。 */
-  async noteSeqFor(node3) {
-    let base = this.lastSeq.get(node3.id);
-    if (base === void 0) {
-      base = 0;
-      if (node3.sessionId !== void 0) {
-        try {
-          const latest = await this.agents.conversation(refOf(node3), { limit: 1 });
-          base = latest.at(-1)?.seq ?? 0;
-        } catch (error123) {
-          this.log.warn(`kernel: could not place a note in ${node3.id}'s conversation: ${String(error123)}`);
-        }
-      }
-      this.lastSeq.set(node3.id, base);
-    }
-    const entry = this.noteTicks.get(node3.id);
-    const tick = entry !== void 0 && entry.base === base ? entry.tick + 1 : 1;
-    this.noteTicks.set(node3.id, { base, tick });
-    return base + Math.min(tick, 999) / 1e3;
-  }
-  // ================================================================
-  // 命令：每张图纸一条队，按到的顺序办
-  // ================================================================
-  enqueue(sheetId, task) {
-    const tail = this.queues.get(sheetId) ?? Promise.resolve();
-    const run = tail.then(task, task);
-    this.queues.set(sheetId, run.catch(() => {
-    }));
-    return run;
-  }
-  async command(envelope) {
-    const sheet = this.store.sheets.get(envelope.sheetId);
-    if (sheet === void 0) return this.fail(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
-    if (sheet.id === MOTHER_ID) return this.fail(new KernelError("locked", "\u6BCD\u4F53\u53EA\u80FD\u770B\uFF0C\u4E0D\u80FD\u76F4\u63A5\u6539", "\u60F3\u6539\uFF0C\u8DDF\u4E07\u795E\u6BBF\u8BF4"));
-    return this.enqueue(sheet.id, async () => {
-      try {
-        const plan = await this.planOf(envelope, sheet);
-        if (plan === void 0) throw notDone();
-        return await this.commit(sheet, envelope, plan);
-      } catch (error123) {
-        return this.fail(error123);
-      }
-    });
-  }
-  fail(error123) {
-    if (error123 instanceof KernelError) {
-      return { ok: false, error: { code: error123.code, message: error123.message, ...error123.whatYouCanDo === void 0 ? {} : { whatYouCanDo: error123.whatYouCanDo } } };
-    }
-    this.log.error(`kernel: command failed: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
-    return { ok: false, error: { code: "unknown", message: "\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF0C\u5B83\u4EEC\u6B63\u5728\u6574\u7406", whatYouCanDo: "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } };
-  }
-  /** 下一步该记几号。游标在 meta 里，不用时间戳（时钟会倒）。 */
-  async nextSeq() {
-    const meta5 = await this.store.meta.update("cursor", (c) => c.kind === "cursor" ? { ...c, seq: c.seq + 1 } : c);
-    return meta5.kind === "cursor" ? meta5.seq : 0;
-  }
-  /**
-   * 记一笔、写各表、标做完（persistence §5.2 的次序，一步都不省）：
-   *   1. 游标 +1，得到编号；
-   *   2. 先把改动记下来（applied: false），带上改之前、改之后每条记录的样子；
-   *   3. 一张表一张表地写，每一笔落了盘才写下一笔；
-   *   4. 再标 applied: true；
-   *   5. 推送、办后面的事。
-   * 必须在图纸的队里跑。
-   */
-  async commit(sheet, envelope, planOrFactory) {
-    const seq = await this.nextSeq();
-    const changeId = `${sheet.id}_${seq}`;
-    const plan = typeof planOrFactory === "function" ? planOrFactory(changeId) : planOrFactory;
-    if (plan.beforeCommit !== void 0) await plan.beforeCommit();
-    const at2 = this.clock.now();
-    const undoable = plan.undoable ?? (isUndoableKind(plan.kind) && !FLOW.has(plan.kind));
-    const writes = [...plan.writes, { table: "sheets", key: sheet.id, value: { ...sheet, version: sheet.version + (isMajor(plan.kind) ? 1 : 0), updatedAt: at2 } }];
-    let mergedInto;
-    if (plan.mergeKey !== void 0) {
-      const top = latestUndoable(this.store.changes, sheet.id);
-      if (top !== void 0 && top.kind === plan.kind && this.mergeKeyOf(top) === plan.mergeKey) mergedInto = top;
-    }
-    const change = {
-      id: changeId,
-      sheetId: sheet.id,
-      seq,
-      at: at2,
-      by: plan.by,
-      kind: plan.kind,
-      before: await this.beforeOf(writes, mergedInto),
-      after: writes,
-      command: { commandId: envelope.commandId, type: envelope.type },
-      note: plan.said.text,
-      ...plan.undoOf === void 0 ? {} : { undoOf: plan.undoOf },
-      applied: false
-    };
-    await this.store.changes.put(changeId, change);
-    await this.applyWrites(writes);
-    await this.store.changes.update(changeId, (c) => ({ ...c, applied: true }));
-    this.rebuildIndexes();
-    if (mergedInto !== void 0) await this.store.changes.update(mergedInto.id, (c) => ({ ...c, supersededBy: changeId }));
-    const echo = typeof plan.echo === "function" ? plan.echo() : plan.echo;
-    const receipt = { ok: true, changeId, note: plan.said.text, parts: plan.said.parts, ...echo === void 0 ? {} : { echo } };
-    this.pushChange(sheet.id, { id: changeId, note: plan.said.text, undoable, parts: plan.said.parts }, FLOW.has(plan.kind) ? [] : void 0);
-    if (plan.toast) this.emit({ kind: "toast", sheetId: sheet.id, changeId, text: plan.toast === true ? plan.said.text : plan.toast, undoable, parts: plan.said.parts });
-    if (plan.after !== void 0) {
-      try {
-        await plan.after();
-      } catch (error123) {
-        this.log.warn(`kernel: after-commit step of ${changeId} failed: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
-        const message = error123 instanceof KernelError ? error123.message : "\u6709\u4E00\u53E5\u8BDD\u6CA1\u9001\u5230";
-        this.emit({ kind: "error", sheetId: sheet.id, error: { code: "unknown", message: `${plan.said.text}\uFF0C\u4F46${message}`, whatYouCanDo: "\u518D\u8BD5\u4E00\u6B21\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } });
-      }
-    }
-    return receipt;
-  }
-  /** 改动落盘之后告诉界面：整份图纸、总目录、状态栏。 */
-  pushChange(sheetId, change, changes) {
-    const sheet = this.store.sheets.get(sheetId);
-    const view = projectSheet(this.ctx, sheetId);
-    if (sheet === void 0 || view === void 0) return;
-    this.emit({ kind: "sheet.changed", sheetId, view, changes: changes ?? (change === void 0 ? [] : [change]) });
-    this.emit({ kind: "sheet.list", sheets: this.ctx.allSheets().map((s) => projectSummary(this.ctx, s)) });
-    this.emit({ kind: "sheet.status", sheetId, status: view.sheet.status, statusLine: view.statusLine });
-  }
-  mergeKeyOf(change) {
-    if (change.kind !== "layout.node-moved") return void 0;
-    const first = change.after.find((w) => w.table === "nodes");
-    return first === void 0 ? void 0 : `move:${first.key}`;
-  }
-  // ================================================================
-  // 每条命令办成什么样（contracts.md 第 3 节）。没做的如实回“还没做好”。
-  // ================================================================
-  async planOf(envelope, sheet) {
-    const by = { kind: "user" };
-    const sheetId = sheet.id;
-    switch (envelope.type) {
-      // ---------- 图纸 ----------
-      case "sheet.open":
-        return () => ({ kind: "sheet.opened", by, said: say("\u4F60", "\u6253\u5F00\u4E86\u56FE\u7EB8", named(sheet.name), `\u6253\u5F00\u4E86${named(sheet.name)}`), writes: [{ table: "sheets", key: sheetId, value: { ...sheet, openedAt: this.clock.now() } }] });
-      case "sheet.rename": {
-        const name2 = envelope.payload.name.trim();
-        if (name2 === "") throw new KernelError("unknown", "\u56FE\u7EB8\u8981\u6709\u4E2A\u540D\u5B57", "\u5199\u4E00\u4E2A\u540D\u5B57");
-        return () => ({ kind: "sheet.renamed", by, said: say("\u4F60", "\u7ED9\u56FE\u7EB8\u6539\u4E86\u540D", named(name2), `\u56FE\u7EB8\u6539\u540D\u4E3A${named(name2)}`), writes: [{ table: "sheets", key: sheetId, value: { ...sheet, name: name2 } }] });
-      }
-      case "sheet.reorder":
-        return () => ({ kind: "sheet.reordered", by, said: say("\u4F60", "\u8C03\u6574\u4E86\u56FE\u518C\u7684\u987A\u5E8F", "", "\u8C03\u6574\u4E86\u56FE\u518C\u7684\u987A\u5E8F"), writes: [{ table: "sheets", key: sheetId, value: { ...sheet, order: envelope.payload.toIndex } }] });
-      // ---------- 队员 ----------
-      case "node.talk": {
-        if ((envelope.payload.attachments?.length ?? 0) > 0) throw notDone();
-        const node3 = this.requireNode(sheetId, envelope.payload.nodeId);
-        if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
-        if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
-        const text = envelope.payload.text;
-        let messageId;
-        return {
-          kind: "flow.user-said",
-          by,
-          said: say("\u4F60", "\u8DDF\u961F\u5458\u8BF4\u4E86\u4E00\u53E5\u8BDD", named(node3.name), `\u8DDF${named(node3.name)}\u8BF4\u4E86\u4E00\u53E5\u8BDD`),
-          writes: [],
-          // 话先送到，才算说过；送不到就不记。
-          beforeCommit: async () => {
-            messageId = (await this.agents.send(refOf(node3), `${markerText({ kind: "talk" })} ${text}`, { kind: "talk" })).messageId;
-          },
-          echo: () => ({ id: messageId ?? newId("m"), by: "user", text, at: this.clock.now() }),
-          after: async () => {
-            this.activity.set(node3.id, "\u6B63\u5728\u60F3\u4F60\u521A\u624D\u8BF4\u7684\u8BDD");
-            await this.pushConversation(node3);
-          }
-        };
-      }
-      case "node.setRequirements": {
-        const node3 = this.requireNode(sheetId, envelope.payload.nodeId);
-        const { texts, mode } = envelope.payload;
-        return (changeId) => {
-          const at2 = this.clock.now();
-          const added = texts.map((text) => ({ text, at: at2, by: "user", changeId, fresh: true }));
-          const requirements = mode === "append" ? [...node3.requirements, ...added] : mode === "replace" ? added : node3.requirements.filter((r) => !texts.includes(r.text));
-          return {
-            kind: "node.requirements-changed",
-            by,
-            said: say("\u4F60", "\u6539\u4E86\u961F\u5458\u7684\u8981\u6C42", named(node3.name), `\u5DF2\u6539\uFF1A${named(node3.name)}\u7684\u8981\u6C42`),
-            writes: [{ table: "nodes", key: node3.id, value: { ...node3, requirements } }],
-            toast: `\u5DF2\u6539\uFF1A${named(node3.name)}\u7684\u8981\u6C42`,
-            after: async () => {
-              if (node3.sessionId !== void 0 && mode !== "remove") {
-                for (const text of texts) await this.agents.send(refOf(node3), `${markerText({ kind: "talk" })} \u8BF7\u8BB0\u4F4F\u8FD9\u6761\u8981\u6C42\uFF0C\u4EE5\u540E\u7167\u5B83\u505A\uFF1A${text}`, { kind: "talk" });
-              }
-              await this.pushConversation({ ...node3, requirements });
-            }
-          };
-        };
-      }
-      case "node.rename": {
-        const node3 = this.requireNode(sheetId, envelope.payload.nodeId);
-        const name2 = envelope.payload.name.trim();
-        if (name2 === "" || name2 === node3.name) throw new KernelError("unknown", "\u8FD9\u4E2A\u540D\u5B57\u4E0D\u884C", "\u6362\u4E00\u4E2A");
-        return () => ({ kind: "node.renamed", by, said: say("\u4F60", "\u7ED9\u961F\u5458\u6539\u4E86\u540D", named(name2), `\u7ED9${named(node3.name)}\u6539\u540D\u4E3A${named(name2)}`), writes: [{ table: "nodes", key: node3.id, value: { ...node3, name: name2 } }] });
-      }
-      case "node.move": {
-        const node3 = this.requireNode(sheetId, envelope.payload.nodeId);
-        const layout = { ...node3.layout, x: envelope.payload.x, y: envelope.payload.y };
-        return () => ({ kind: "layout.node-moved", by, said: say("\u4F60", "\u632A\u4E86\u961F\u5458", named(node3.name), `\u632A\u4E86${named(node3.name)}`), writes: [{ table: "nodes", key: node3.id, value: { ...node3, layout } }], mergeKey: `move:${node3.id}` });
-      }
-      case "node.add": {
-        if (this.agents.spawn === void 0) throw notDone();
-        const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
-        if (captain === void 0 || captain.sessionId === void 0) throw new KernelError("assembling", "\u961F\u957F\u8FD8\u6CA1\u51FA\u751F\uFF0C\u52A0\u4E0D\u4E86\u4EBA", "\u7A0D\u7B49");
-        if (sheet.assembling) throw new KernelError("assembling", "\u6B63\u5728\u7EC4\u961F\uFF0C\u8FD8\u6CA1\u597D", "\u7A0D\u7B49");
-        const { name: name2, duty, at: at2 } = envelope.payload;
-        const role = envelope.payload.fromRole === void 0 ? void 0 : allOf(this.store.roles).find((r) => r.id === envelope.payload.fromRole);
-        const id2 = newId("n");
-        const node3 = {
-          id: id2,
-          sheetId,
-          kind: "worker",
-          ...role === void 0 ? {} : { roleId: role.id },
-          name: name2,
-          duty,
-          charter: role?.charter ?? `\u4F60\u662F${named(name2)}\u3002${duty}`,
-          bounds: role?.bounds ?? "",
-          requirements: [],
-          tools: role?.tools ?? ["fs.read", "fs.write", "skill.use"],
-          modelRequest: role?.modelRequest,
-          cognition: [],
-          assembling: false,
-          accent: this.nextAccent(sheetId),
-          layout: { x: at2.x, y: at2.y }
-        };
-        const edgeId = newId("e");
-        const captainDomain = this.ctx.domainsOf(sheetId).find((d) => d.ownerId === captain.id);
-        const inherited = this.ctx.domainsOf(sheetId).filter((d) => d.origin.kind === "inherited");
-        return (changeId) => {
-          const stamp = { since: this.clock.now(), changeId };
-          const writes = [
-            { table: "nodes", key: id2, value: node3 },
-            { table: "edges", key: edgeId, value: { id: edgeId, sheetId, from: captain.id, to: id2, state: "connected", contract: { what: "\u4EFB\u52A1\u5355", terms: ["\u5199\u660E\u627E\u8C01\u3001\u505A\u4EC0\u4E48\u3001\u4EA4\u56DE\u4EC0\u4E48"], version: 1, changedBy: "user", changeId }, hoarded: [], annotations: [] } }
-          ];
-          if (captainDomain !== void 0) writes.push({ table: "domains", key: captainDomain.id, value: { ...captainDomain, members: [...captainDomain.members, { nodeId: id2, ...stamp }] } });
-          for (const domain3 of inherited) writes.push({ table: "domains", key: domain3.id, value: { ...domain3, members: [...domain3.members, { nodeId: id2, ...stamp }] } });
-          return {
-            kind: "node.born",
-            by,
-            said: say("\u4F60", "\u52A0\u4E86\u4E00\u4F4D\u961F\u5458", named(name2), `\u5DF2\u52A0\u8FDB\u961F\u4F0D\uFF1A${name2}`),
-            writes,
-            toast: true,
-            after: async () => {
-              const born = await this.agents.spawn(refOf(node3), refOf(captain), node3.charter);
-              await this.attachSession(id2, born.sessionId);
-              this.emit({ kind: "sheet.changed", sheetId, view: this.requireView(sheetId), changes: [], say: `${name2}\uFF1A\u4F60\u597D\uFF0C\u6211\u8D1F\u8D23${duty}` });
-            }
-          };
-        };
-      }
-      // ---------- 连线 ----------
-      case "edge.connect": {
-        const { from, to, what } = envelope.payload;
-        if (from === to) throw new KernelError("not-connected", "\u8FD9\u6837\u8FDE\u4E0D\u4E0A\uFF1A\u4E0D\u80FD\u8FDE\u5230\u81EA\u5DF1", "\u6362\u4E00\u4F4D\u63A5");
-        this.requireNode(sheetId, from);
-        this.requireNode(sheetId, to);
-        if (this.ctx.edgesOf(sheetId).some((e) => e.from === from && e.to === to)) throw new KernelError("conflict", "\u8FD9\u4E24\u4F4D\u4E4B\u95F4\u5DF2\u7ECF\u6709\u4E00\u6839\u7EBF\u4E86", "\u4E0D\u7528\u518D\u8FDE");
-        if (this.reaches(sheetId, to, from)) throw new KernelError("not-connected", "\u8FD9\u6837\u8FDE\u4E0D\u4E0A\uFF1A\u4F1A\u7ED5\u6210\u4E00\u4E2A\u5708", "\u6362\u4E2A\u63A5\u7684\u4EBA");
-        return (changeId) => {
-          const edge = { id: newId("e"), sheetId, from, to, state: "connected", contract: { what, terms: [], version: 1, changedBy: "user", changeId }, hoarded: [], annotations: [] };
-          const short = this.edgeShort(edge);
-          return { kind: "edge.connected", by, said: say("\u4F60", "\u8FDE\u4E86\u4E00\u6839\u7EBF", short, `\u8FDE\u4E0A\u4E86\uFF1A${short}\uFF0C\u4EA4\u7684\u662F${what}`), writes: [{ table: "edges", key: edge.id, value: edge }], toast: true };
-        };
-      }
-      case "edge.disconnect": {
-        const edge = this.requireEdge(sheetId, envelope.payload.edgeId);
-        if (edge.state !== "connected") throw new KernelError("conflict", "\u8FD9\u6839\u7EBF\u6CA1\u6709\u63A5\u7740\uFF0C\u4E0D\u7528\u65AD", "");
-        return () => ({ kind: "edge.disconnected", by, said: say("\u4F60", "\u628A\u4E00\u6839\u7EBF\u5148\u65AD\u5F00\u4E86", this.edgeShort(edge), `\u5148\u65AD\u5F00\u4E86\uFF1A${this.edgeShort(edge)}`), writes: [{ table: "edges", key: edge.id, value: { ...edge, state: "disconnected" } }], toast: true });
-      }
-      case "edge.reconnect": {
-        const edge = this.requireEdge(sheetId, envelope.payload.edgeId);
-        if (edge.state !== "disconnected") throw new KernelError("conflict", "\u8FD9\u6839\u7EBF\u6CA1\u6709\u65AD\u5F00", "\u4E0D\u7528\u63A5");
-        const { delivered, failed } = await this.deliverHoarded(edge);
-        const short = this.edgeShort(edge);
-        const note = delivered.length > 0 ? `\u5DF2\u63A5\u56DE\uFF1A${short} \xB7 \u6512\u7740\u7684 ${delivered.length} \u4EF6\u6D3B\u4EA4\u8FC7\u53BB\u4E86` : `\u5DF2\u63A5\u56DE\uFF1A${short}`;
-        if (failed.length > 0) this.emit({ kind: "error", sheetId, error: { code: "unknown", message: `\u6709 ${failed.length} \u4EF6\u6D3B\u6CA1\u4EA4\u5230\uFF0C\u8FD8\u6512\u5728\u7EBF\u4E0A`, whatYouCanDo: "\u7A0D\u540E\u518D\u63A5\u4E00\u6B21" } });
-        return () => ({
-          kind: "edge.reconnected",
-          by,
-          said: say("\u4F60", "\u628A\u4E00\u6839\u7EBF\u63A5\u56DE\u6765\u4E86", short, note),
-          writes: [{ table: "edges", key: edge.id, value: { ...edge, state: "connected", hoarded: edge.hoarded.filter((t) => !delivered.includes(t)) } }],
-          toast: note
-        });
-      }
-      case "edge.remove": {
-        const edge = this.requireEdge(sheetId, envelope.payload.edgeId);
-        return () => ({ kind: "edge.removed", by, said: say("\u4F60", "\u62C6\u6389\u4E86\u4E00\u6839\u7EBF", this.edgeShort(edge), `\u62C6\u6389\u4E86\u8FD9\u6839\u7EBF\uFF1A${this.edgeShort(edge)}`), writes: [{ table: "edges", key: edge.id }], toast: true });
-      }
-      case "edge.setContract": {
-        const edge = this.requireEdge(sheetId, envelope.payload.edgeId);
-        return (changeId) => {
-          const contract = { what: envelope.payload.what, terms: envelope.payload.terms, version: edge.contract.version + 1, changedBy: "user", changeId };
-          return {
-            kind: "edge.contract-changed",
-            by,
-            said: say("\u4F60", "\u6539\u4E86\u7EBF\u4E0A\u7684\u7EA6\u5B9A", this.edgeShort(edge), `\u6539\u4E86\u8FD9\u6839\u7EBF\u4E0A\u7684\u7EA6\u5B9A\uFF1A${this.edgeShort(edge)}\u73B0\u5728\u4EA4\u7684\u662F${contract.what}`),
-            writes: [{ table: "edges", key: edge.id, value: { ...edge, contract } }],
-            after: () => this.notifyEnds(edge, `${markerText({ kind: "notice" })} \u7EA6\u5B9A\u6539\u4E86\u3002\u4EE5\u540E\u8FD9\u6839\u7EBF\u4E0A\u4EA4\u7684\u662F\uFF1A${contract.what}${contract.terms.length > 0 ? `\u3002\u4EA4\u7684\u65F6\u5019\u7EA6\u5B9A\uFF1A${contract.terms.join("\uFF1B")}` : ""}`)
-          };
-        };
-      }
-      // ---------- 圈 ----------
-      case "domain.rename": {
-        const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
-        if (domain3.locked) throw new KernelError("locked", "\u8FD9\u662F\u6BCD\u4F53\u5B9A\u7684\uFF0C\u540D\u5B57\u6539\u4E0D\u4E86", "\u60F3\u6539\uFF0C\u8DDF\u4E07\u795E\u6BBF\u8BF4");
-        return () => ({ kind: "domain.renamed", by, said: say("\u4F60", "\u7ED9\u5708\u6539\u4E86\u540D", named(envelope.payload.name), `\u5708\u6539\u540D\u4E3A${named(envelope.payload.name)}`), writes: [{ table: "domains", key: domain3.id, value: { ...domain3, name: envelope.payload.name } }] });
-      }
-      case "domain.setShape": {
-        const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
-        if (domain3.locked) throw new KernelError("locked", "\u8FD9\u662F\u6BCD\u4F53\u5B9A\u7684\uFF0C\u6539\u4E0D\u4E86", "\u60F3\u6539\uFF0C\u8DDF\u4E07\u795E\u6BBF\u8BF4");
-        const shape = envelope.payload.shape;
-        const boxed = shape === "frame" ? domain3.members.filter((m) => this.ctx.domainsOf(sheetId).some((d) => d.id !== domain3.id && d.shape === "frame" && d.members.some((x) => x.nodeId === m.nodeId))) : [];
-        const finalShape = boxed.length > 0 ? "loop" : shape;
-        const note = boxed.length > 0 ? `${named(this.store.nodes.get(boxed[0].nodeId)?.name ?? "\u4E00\u4F4D\u961F\u5458")}\u5DF2\u7ECF\u5728\u522B\u7684\u6846\u91CC\u4E86\uFF0C\u6240\u4EE5\u8FD9\u4E2A\u5708\u753B\u6210\u4E86\u73AF\u7ED5\u5708` : `\u8FD9\u4E2A\u5708${finalShape === "frame" ? "\u6574\u7406\u6210\u4E86\u65B9\u6846" : "\u753B\u6210\u4E86\u73AF\u7ED5\u5708"}`;
-        return () => ({ kind: "domain.shape-changed", by, said: say("\u4F60", "\u6539\u4E86\u5708\u7684\u753B\u6CD5", named(domain3.name), note), writes: [{ table: "domains", key: domain3.id, value: { ...domain3, shape: finalShape } }], toast: boxed.length > 0 ? note : false });
-      }
-      case "domain.setSetting": {
-        const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
-        const mother = domain3.origin.kind === "own" ? void 0 : this.ctx.motherDomain(domain3.origin.from);
-        const spec = mother?.adjustable.find((s) => s.key === envelope.payload.key);
-        if (spec === void 0) throw new KernelError("locked", "\u8FD9\u4E00\u9879\u4E0D\u662F\u80FD\u8C03\u7684", "\u60F3\u6539\uFF0C\u8DDF\u4E07\u795E\u6BBF\u8BF4");
-        const value = envelope.payload.value;
-        const inRange = spec.kind === "number" ? typeof value === "number" && (spec.min === void 0 || value >= spec.min) && (spec.max === void 0 || value <= spec.max) : spec.choices?.some((c) => c.value === value) === true;
-        if (!inRange) throw new KernelError("locked", "\u8FD9\u662F\u6BCD\u4F53\u5B9A\u7684\u8303\u56F4\uFF0C\u8C03\u4E0D\u4E86", `\u80FD\u8C03\u7684\u8303\u56F4\uFF1A${spec.kind === "number" ? `${spec.min ?? 0} \u5230 ${spec.max ?? "\u4E0D\u9650"} ${spec.unit ?? ""}` : (spec.choices ?? []).map((c) => c.label).join("\u3001")}`);
-        const nodeId = envelope.payload.nodeId;
-        if (spec.scope === "node" && nodeId === void 0) throw new KernelError("unknown", "\u8981\u8BF4\u662F\u8C03\u7ED9\u54EA\u4F4D\u961F\u5458\u7684", "\u9009\u4E00\u4F4D\u961F\u5458");
-        const settings = spec.scope === "sheet" ? { ...domain3.settings, sheet: { ...domain3.settings.sheet, [spec.key]: value } } : { ...domain3.settings, node: { ...domain3.settings.node, [nodeId]: { ...domain3.settings.node[nodeId] ?? {}, [spec.key]: value } } };
-        const label = spec.kind === "number" ? `${value} ${spec.unit ?? ""}`.trim() : (spec.choices ?? []).find((c) => c.value === value)?.label ?? String(value);
-        const who = nodeId === void 0 ? "" : named(this.store.nodes.get(nodeId)?.name ?? "\u961F\u5458");
-        return () => ({ kind: "domain.settings-changed", by, said: say("\u4F60", "\u8C03\u4E86\u4E00\u9879", `${named(domain3.name)}\u7684${spec.label}`, `\u8C03\u4E86${named(domain3.name)}\uFF1A${spec.label}${who}\u6539\u4E3A${label}`), writes: [{ table: "domains", key: domain3.id, value: { ...domain3, settings } }] });
-      }
-      case "domain.talk": {
-        const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
-        const node3 = this.resolveTarget(sheetId, { kind: "domain", id: domain3.id });
-        if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
-        if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
-        const text = envelope.payload.text;
-        let messageId;
-        return {
-          kind: "flow.user-said",
-          by,
-          said: say("\u4F60", "\u8DDF\u5708\u8BF4\u4E86\u4E00\u53E5\u8BDD", named(domain3.name), `\u8DDF${named(domain3.name)}\u8BF4\u4E86\u4E00\u53E5\u8BDD`),
-          writes: [],
-          // 话先送到，才算说过；送不到就不记。
-          beforeCommit: async () => {
-            messageId = (await this.agents.send(refOf(node3), `${markerText({ kind: "talk" })} ${text}`, { kind: "talk" })).messageId;
-          },
-          echo: () => ({ id: messageId ?? newId("m"), by: "user", text, at: this.clock.now() }),
-          after: async () => {
-            this.activity.set(node3.id, "\u6B63\u5728\u60F3\u4F60\u521A\u624D\u8BF4\u7684\u8BDD");
-            await this.pushConversation(node3);
-          }
-        };
-      }
-      // ---------- 批注 ----------
-      case "annotation.create": {
-        const anchor3 = this.requireAnchor(sheetId, envelope.payload.anchor);
-        const id2 = newId("a");
-        const label = this.anchorNamed(anchor3);
-        return (changeId) => {
-          const record3 = { id: id2, sheetId, kind: "note", anchor: anchor3, text: envelope.payload.text, author: "user", createdAt: this.clock.now(), status: "pending", replies: [], changes: [changeId] };
-          const writes = [{ table: "annotations", key: id2, value: record3 }];
-          if (anchor3.kind === "edge" && anchor3.id !== void 0) {
-            const edge = this.store.edges.get(anchor3.id);
-            writes.push({ table: "edges", key: edge.id, value: { ...edge, annotations: [...edge.annotations, id2] } });
-          }
-          return {
-            kind: "annotation.created",
-            by,
-            said: say("\u4F60", "\u8D34\u4E86\u4E00\u6761\u6279\u6CE8", label, `\u5DF2\u8D34\u4E0A\u6279\u6CE8\uFF1A\u8D34\u5728${label}\u4E0A`),
-            writes,
-            toast: "\u5DF2\u8D34\u4E0A\u6279\u6CE8",
-            after: () => this.notifyAnchor(sheet, anchor3, `${markerText({ kind: "annotation", id: id2 })} ${record3.text}`, id2)
-          };
-        };
-      }
-      case "annotation.cancel": {
-        const record3 = this.requireAnnotation(sheetId, envelope.payload.annotationId);
-        if (record3.status !== "pending" && record3.status !== "fixing") throw new KernelError("conflict", "\u8FD9\u6761\u6279\u6CE8\u5DF2\u7ECF\u6536\u5C3E\u4E86", "\u4E0D\u7528\u518D\u7BA1\u5B83");
-        return () => ({ kind: "annotation.cancelled", by, said: say("\u4F60", "\u7B97\u4E86\u4E00\u6761\u6279\u6CE8", "", "\u7B97\u4E86\u4E00\u6761\u6279\u6CE8"), writes: [{ table: "annotations", key: record3.id, value: { ...record3, status: "cancelled" } }], toast: true, after: () => this.notifyAnchor(sheet, record3.anchor, `${markerText({ kind: "annotation", id: record3.id })} \u7B97\u4E86\uFF0C\u4E0D\u7528\u6539\u4E86\u3002`, record3.id) });
-      }
-      case "annotation.reply": {
-        const record3 = this.requireAnnotation(sheetId, envelope.payload.annotationId);
-        if (record3.status === "cancelled" || record3.status === "done") throw new KernelError("conflict", "\u8FD9\u6761\u6279\u6CE8\u5DF2\u7ECF\u6536\u5C3E\u4E86", "\u4E0D\u7528\u518D\u56DE");
-        const text = envelope.payload.text;
-        return () => ({ kind: "annotation.status", by, said: say("\u4F60", "\u56DE\u4E86\u4E00\u53E5\u6279\u6CE8", "", "\u56DE\u4E86\u4E00\u53E5\u6279\u6CE8"), writes: [{ table: "annotations", key: record3.id, value: { ...record3, replies: [...record3.replies, { by: "user", at: this.clock.now(), text }] } }], after: () => this.notifyAnchor(sheet, record3.anchor, `${markerText({ kind: "annotation", id: record3.id })} \u4F60\u53C8\u8BF4\u4E86\u4E00\u53E5\uFF1A${text}`, record3.id) });
-      }
-      case "negotiation.decide": {
-        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
-        if (negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u8FD8\u6CA1\u8F6E\u5230\u7528\u6237\u5B9A", "\u7B49\u961F\u957F\u628A\u5B83\u5E26\u6765");
-        const chosenText = envelope.payload.choice === "a" || envelope.payload.choice === "b" ? negotiation.rounds.flatMap((round) => round.turns).filter((turn) => turn.by === negotiation.parties[envelope.payload.choice === "a" ? 0 : 1]).at(-1)?.text : envelope.payload.choice.text;
-        const answer = chosenText ?? negotiation.topic;
-        const edge = negotiation.about.kind === "edge" ? this.store.edges.get(negotiation.about.id) : void 0;
-        return (changeId) => {
-          const said = say("\u4F60", "\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF", negotiation.topic, `\u4F60\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF\uFF1A${excerpt(answer)}`);
-          const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "decided", outcome: { kind: edge === void 0 ? "external-question" : "contract-change", changeId } } }];
-          if (edge !== void 0) writes.push({ table: "edges", key: edge.id, value: { ...edge, contract: { ...edge.contract, what: answer, version: edge.contract.version + 1, changedBy: "negotiation", changeId } } });
-          return {
-            kind: "negotiation.decided",
-            by,
-            said,
-            writes,
-            toast: said.text,
-            after: async () => {
-              await this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u4F60\u5B9A\u4E86\uFF1A${answer}\u3002\u63A5\u7740\u5E72\u3002`);
-              this.pushNegotiation(negotiation.id);
-            }
-          };
-        };
-      }
-      case "negotiation.grant": {
-        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
-        if (negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u8FD8\u4E0D\u7528\u52A0\u8F6E", "\u7B49\u5B83\u505C\u4F4F\u518D\u5B9A");
-        const added = envelope.payload.rounds;
-        return () => ({
-          kind: "negotiation.budget-granted",
-          by,
-          said: say("\u4F60", "\u591A\u7ED9\u4E86\u5546\u91CF\u6B21\u6570", negotiation.topic, `\u4F60\u591A\u7ED9\u4E86${added}\u6B21\u5546\u91CF`),
-          writes: [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, budget: negotiation.budget + added, status: "open", awaitingNodeId: negotiation.openedBy } }],
-          toast: true,
-          after: async () => {
-            const current = this.store.negotiations.get(negotiation.id);
-            const opener = this.store.nodes.get(current.openedBy);
-            if (opener?.sessionId !== void 0) {
-              const other = this.store.nodes.get(current.parties.find((p) => p !== opener.id) ?? "");
-              await this.agents.send(refOf(opener), `[\u5546\u91CF #${current.id} \u7B2C ${current.rounds.length + 1} \u8F6E \xB7 \u56DE\u590D\u65F6\u8BF7\u4EE5\u300C\u5546\u91CF ${current.id}\u300D\u5F00\u5934] \u7528\u6237\u591A\u7ED9\u4E86${added}\u6B21\u5546\u91CF\u3002\u8BF7\u7EE7\u7EED\u3002`, { kind: "negotiation", id: current.id, round: current.rounds.length + 1 });
-              if (other !== void 0 && other.sessionId !== void 0) await this.agents.send(refOf(other), `[\u5546\u91CF #${current.id} \u7B2C ${current.rounds.length + 1} \u8F6E] \u7528\u6237\u591A\u7ED9\u4E86${added}\u6B21\u5546\u91CF\u3002`, { kind: "notice" });
-            }
-            this.pushNegotiation(negotiation.id);
-          }
-        });
-      }
-      case "negotiation.talk": {
-        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
-        if (negotiation.status !== "open" && negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u5DF2\u7ECF\u6536\u5C3E\u4E86", "");
-        return () => ({
-          kind: "flow.user-said",
-          by,
-          said: say("\u4F60", "\u53C2\u4E0E\u5546\u91CF", negotiation.topic, `\u4F60\u63D2\u4E86\u4E00\u53E5\uFF1A${excerpt(envelope.payload.text)}`),
-          writes: [],
-          after: () => this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u7528\u6237\u8BF4\uFF1A${envelope.payload.text}`)
-        });
-      }
-      case "negotiation.pause": {
-        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
-        if (negotiation.status !== "open" && negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u5DF2\u7ECF\u6536\u5C3E\u4E86", "");
-        return () => ({
-          kind: "negotiation.cancelled",
-          by,
-          said: say("\u4F60", "\u53EB\u505C\u4E86\u8FD9\u573A\u5546\u91CF", negotiation.topic, `\u4F60\u53EB\u505C\u4E86\u8FD9\u573A\u5546\u91CF`),
-          writes: [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "cancelled", awaitingNodeId: void 0 } }],
-          toast: true,
-          after: () => this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u7528\u6237\u53EB\u505C\u4E86\u8FD9\u573A\u5546\u91CF\u3002\u5148\u4E0D\u7EE7\u7EED\u4E86\u3002`)
-        });
-      }
-      // ---------- 撤销与重做 ----------
-      case "undo":
-        return this.planUndo(sheet, envelope.payload.changeId);
-      case "redo":
-        return this.planRedo(sheet);
-      default:
-        return void 0;
-    }
-  }
-  /** 钉的地方必须真的在（contracts §3.5）。界面给的标签不算数，内核自己认。 */
-  requireAnchor(sheetId, anchor3) {
-    if (anchor3.kind === "captain") {
-      if (!this.ctx.nodesOf(sheetId).some((n) => n.kind === "captain")) throw new KernelError("assembling", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
-      return { kind: "captain" };
-    }
-    if (anchor3.id === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u6279\u6CE8\u8981\u8D34\u5728\u54EA", "\u56DE\u5230\u56FE\u7EB8\u518D\u8D34\u4E00\u6B21");
-    if (anchor3.kind === "node") {
-      this.requireNode(sheetId, anchor3.id);
-      return { kind: "node", id: anchor3.id };
-    }
-    if (anchor3.kind === "edge") {
-      this.requireEdge(sheetId, anchor3.id);
-      return { kind: "edge", id: anchor3.id };
-    }
-    if (anchor3.kind === "domain") {
-      this.requireDomain(sheetId, anchor3.id);
-      return { kind: "domain", id: anchor3.id };
-    }
-    throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u6279\u6CE8\u8981\u8D34\u5728\u54EA", "\u56DE\u5230\u56FE\u7EB8\u518D\u8D34\u4E00\u6B21");
-  }
-  anchorNamed(anchor3) {
-    const label = anchorLabel(this.ctx, anchor3);
-    return label.startsWith("\u300C") ? label : named(label);
-  }
-  /** 顺着箭头走下去，看 from 能不能走到 target（连成圈就不让连）。 */
-  reaches(sheetId, from, target) {
-    const seen = /* @__PURE__ */ new Set();
-    const stack = [from];
-    while (stack.length > 0) {
-      const current = stack.pop();
-      if (current === target) return true;
-      if (seen.has(current)) continue;
-      seen.add(current);
-      for (const edge of this.ctx.edgesOf(sheetId)) if (edge.from === current) stack.push(edge.to);
-    }
-    return false;
-  }
-  edgeShort(edge) {
-    return `${named(this.store.nodes.get(edge.from)?.name ?? "\u4E00\u4F4D\u961F\u5458")}\u2192${named(this.store.nodes.get(edge.to)?.name ?? "\u4E00\u4F4D\u961F\u5458")}`;
-  }
-  handoverText(edge, thing) {
-    const from = this.store.nodes.get(edge.from);
-    const terms = edge.contract.terms.length > 0 ? `\u3002\u7EA6\u5B9A\uFF1A${edge.contract.terms.join("\uFF1B")}` : "";
-    return `${named(from?.name ?? "\u4E0A\u6E38")}\u4EA4\u6765\uFF1A${thing.what}${thing.detail === void 0 ? "" : `\uFF08${thing.detail}\uFF09`}${terms}`;
-  }
-  /** 钉在哪，谁收到（negotiation-runtime §4.4）。只发活着、没被请走的。 */
-  anchorRecipients(sheet, anchor3) {
-    const live = (id2) => {
-      const node3 = this.store.nodes.get(id2);
-      return node3 !== void 0 && node3.sheetId === sheet.id && node3.departedAt === void 0 ? node3 : void 0;
-    };
-    if (anchor3.kind === "captain") return this.ctx.nodesOf(sheet.id).filter((n) => n.kind === "captain" && n.departedAt === void 0);
-    if (anchor3.kind === "node") {
-      const n = live(anchor3.id ?? "");
-      return n === void 0 ? [] : [n];
-    }
-    if (anchor3.kind === "edge") {
-      const edge = anchor3.id === void 0 ? void 0 : this.store.edges.get(anchor3.id);
-      if (edge === void 0) return [];
-      return [live(edge.from), live(edge.to)].filter((n) => n !== void 0);
-    }
-    const domain3 = anchor3.id === void 0 ? void 0 : this.store.domains.get(anchor3.id);
-    if (domain3 === void 0) return [];
-    const members3 = domain3.members.map((m) => live(m.nodeId)).filter((n) => n !== void 0);
-    const owner = domain3.ownerId === void 0 ? void 0 : live(domain3.ownerId);
-    return owner === void 0 || members3.some((m) => m.id === owner.id) ? members3 : [owner, ...members3];
-  }
-  async notifyAnchor(sheet, anchor3, text, annotationId) {
-    for (const node3 of this.anchorRecipients(sheet, anchor3)) {
-      if (node3.sessionId === void 0) continue;
-      await this.agents.send(refOf(node3), text, { kind: "annotation", id: annotationId });
-    }
-  }
-  async notifyEnds(edge, text) {
-    for (const id2 of [edge.from, edge.to]) {
-      const node3 = this.store.nodes.get(id2);
-      if (node3 === void 0 || node3.sessionId === void 0 || node3.departedAt !== void 0) continue;
-      await this.agents.send(refOf(node3), text, { kind: "notice" });
-    }
-  }
-  /** 把线上攒着的活交到下游手里。交到的回出来，没交到的也回出来（它们还攒在线上）。 */
-  async deliverHoarded(edge) {
-    const delivered = [];
-    const failed = [];
-    const to = this.store.nodes.get(edge.to);
-    if (to === void 0 || to.sessionId === void 0 || edge.hoarded.length === 0) return { delivered, failed: edge.hoarded };
-    for (const thing of edge.hoarded) {
-      try {
-        await this.agents.send(refOf(to), `${markerText({ kind: "handover" })} ${this.handoverText(edge, thing)}`, { kind: "handover" });
-        delivered.push(thing);
-      } catch (error123) {
-        failed.push(thing);
-        this.log.warn(`kernel: could not deliver hoarded thing ${thing.key} on ${edge.id}: ${String(error123)}`);
-      }
-    }
-    return { delivered, failed };
-  }
-  /** 撤销 = 再追加一条反着的：把每条记录写回改之前的样子。历史一笔不删。 */
-  planUndo(sheet, changeId) {
-    let target;
-    if (changeId === void 0) {
-      const latest = allOf(this.store.changes).filter((c) => c.sheetId === sheet.id && c.supersededBy === void 0 && isUndoableKind(c.kind) && c.applied !== false).sort((a, b) => b.seq - a.seq)[0];
-      if (latest === void 0) throw new KernelError("unknown", "\u524D\u9762\u6CA1\u6709\u53EF\u4EE5\u64A4\u9500\u7684\u4E86", "");
-      if (latest.undoOf !== void 0) return this.planRedo(sheet);
-      target = latest;
-    } else {
-      target = this.store.changes.get(changeId);
-      if (target === void 0 || target.sheetId !== sheet.id) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4E00\u5904\u6539\u52A8\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
-      if (!isUndoableKind(target.kind)) throw new KernelError("unknown", "\u8FD9\u4E00\u6B65\u64A4\u4E0D\u4E86\uFF0C\u53EA\u80FD\u518D\u505A\u4E00\u6B21", "");
-      const later = allOf(this.store.changes).some((c) => c.sheetId === sheet.id && c.seq > target.seq && isMajor(c.kind) && c.supersededBy === void 0);
-      if (later) throw new KernelError("conflict", "\u540E\u6765\u53C8\u6539\u8FC7\u4E86\uFF0C\u64A4\u4E0D\u4E86\u8FD9\u4E00\u6761", "\u64A4\u9500\u6700\u8FD1\u7684\u90A3\u4E00\u6761\uFF0C\u6216\u8005\u6062\u590D\u5230\u8FD9\u4E00\u523B");
-      if (target.supersededBy !== void 0 || target.undoOf !== void 0) throw new KernelError("conflict", "\u8FD9\u4E00\u5904\u5DF2\u7ECF\u64A4\u8FC7\u4E86", "");
-    }
-    const finalTarget = target;
-    if (finalTarget.kind === "annotation.created") {
-      const key = finalTarget.after.find((w) => w.table === "annotations")?.key;
-      const annotation = key === void 0 ? void 0 : this.store.annotations.get(key);
-      if (annotation !== void 0 && (annotation.status !== "pending" || annotation.replies.length > 0)) {
-        throw new KernelError("conflict", `${named(this.store.nodes.get(annotation.anchor.id ?? "")?.name ?? "\u961F\u5458")}\u5DF2\u7ECF\u5728\u6539\u4E86\uFF0C\u64A4\u4E0D\u4E86\u8FD9\u4E00\u6761`, "\u8981\u6536\u5C31\u9009\u201C\u7B97\u4E86\u201D");
-      }
-    }
-    const writes = finalTarget.before.filter((w) => w.table !== "sheets").map((w) => ({ table: w.table, key: w.key, ...w.value === void 0 ? {} : { value: w.value } }));
-    const said = say("\u4F60", "\u64A4\u9500\u4E86\u4E00\u6B65", "", `\u64A4\u9500\u4E86\uFF1A${finalTarget.note}`);
-    return (id2) => ({
-      kind: finalTarget.kind,
-      by: { kind: "user" },
-      said,
-      writes,
-      toast: said.text,
-      undoOf: finalTarget.id,
-      after: async () => {
-        await this.store.changes.update(finalTarget.id, (c) => ({ ...c, supersededBy: id2 }));
-      }
-    });
-  }
-  /** 重做 = 把被撤的那一笔再写回去。 */
-  planRedo(sheet) {
-    const lastUndo = allOf(this.store.changes).filter((c) => c.sheetId === sheet.id && c.undoOf !== void 0 && c.supersededBy === void 0).sort((a, b) => b.seq - a.seq)[0];
-    if (lastUndo === void 0) throw new KernelError("unknown", "\u6CA1\u6709\u521A\u64A4\u9500\u7684\u90A3\u4E00\u6B65", "");
-    const original = this.store.changes.get(lastUndo.undoOf);
-    if (original === void 0) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u88AB\u64A4\u9500\u7684\u90A3\u4E00\u5904\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
-    const writes = original.after.filter((w) => w.table !== "sheets").map((w) => ({ table: w.table, key: w.key, ...w.value === void 0 ? {} : { value: w.value } }));
-    const said = say("\u4F60", "\u91CD\u505A\u4E86\u4E00\u6B65", "", `\u6062\u590D\u4E86\uFF1A${original.note}`);
-    return (id2) => ({
-      kind: original.kind,
-      by: { kind: "user" },
-      said,
-      writes,
-      toast: said.text,
-      undoOf: lastUndo.id,
-      after: async () => {
-        await this.store.changes.update(lastUndo.id, (c) => ({ ...c, supersededBy: id2 }));
-      }
-    });
-  }
-  // ================================================================
-  // 队员那边的动静
-  // ================================================================
-  onAgentStatus(sessionId, status) {
-    const node3 = this.nodeBySession.get(sessionId);
-    if (node3 === void 0) return;
-    if (!status.running) this.activity.delete(node3.id);
-    this.pushChange(node3.sheetId);
-    void this.pushConversation(node3);
-  }
-  onAgentMessage(sessionId, message) {
-    const node3 = this.nodeBySession.get(sessionId);
-    if (node3 === void 0) return;
-    if (message.seq !== void 0 && message.seq > (this.lastSeq.get(node3.id) ?? 0)) this.lastSeq.set(node3.id, message.seq);
-    if (message.by !== "node") return;
-    const sheet = this.store.sheets.get(node3.sheetId);
-    if (sheet === void 0) return;
-    void this.onNegotiationReply(node3, message).catch((error123) => {
-      this.log.error(`kernel: negotiation reply failed: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
-    });
-    void this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.node-said", say(named(node3.name), "\u8BF4\u4E86\u4E00\u53E5\u8BDD", "", `${named(node3.name)}\u56DE\u4E86\u4E00\u53E5\u8BDD`), []);
-    void this.pushConversation(node3);
-  }
-  onAgentError(sessionId, problem) {
-    const node3 = this.nodeBySession.get(sessionId);
-    if (node3 === void 0) return;
-    const said = say(named(node3.name), "\u9047\u5230\u4E00\u4E2A\u95EE\u9898", "", `${named(node3.name)}\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF1A${problem}`);
-    void this.noteSeqFor(node3).then((seq) => {
-      const notes = this.systemNotes.get(node3.id) ?? [];
-      notes.push({ id: newId("s"), by: "system", text: said.text, at: this.clock.now(), seq });
-      this.systemNotes.set(node3.id, notes);
-      this.emit({ kind: "error", sheetId: node3.sheetId, error: { code: "unknown", message: said.text, whatYouCanDo: "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } });
-      const sheet = this.store.sheets.get(node3.sheetId);
-      if (sheet !== void 0) void this.commitFlow(sheet, { kind: "system" }, "flow.problem", said, []);
-      void this.pushConversation(node3);
-    }).catch((error123) => {
-      this.log.error(`kernel: could not note a problem for ${node3.id}: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
-    });
-  }
-  /**
-   * 有新话了，把这位队员的对话推给界面。目标一律是它实际的 node 编号（对账 §1.2）；
-   * 兼容期再推旧 captain 别名，旧界面靠它识别队长。
-   */
-  async pushConversation(node3) {
-    const page = await this.conversationOf(node3);
-    const messages = page.messages.map(({ seq: _seq, ...m }) => m);
-    const badge = projectSheet(this.ctx, node3.sheetId)?.nodes.find((n) => n.id === node3.id)?.badge;
-    const base = {
-      kind: "conversation",
-      sheetId: node3.sheetId,
-      conversationId: this.conversationIdOf(node3),
-      messages,
-      requirements: node3.requirements.map(({ text, at: at2, fresh }) => ({ text, at: at2, fresh })),
-      ...badge === void 0 ? {} : { status: badge.state, statusNote: badge.note }
-    };
-    this.emit({ ...base, target: { kind: "node", id: node3.id } });
-    if (node3.kind === "captain") this.emit({ ...base, target: { kind: "captain" } });
-  }
-  /** 流改动：只给过程记录看，不可撤销。也走图纸的队。 */
-  commitFlow(sheet, by, kind, said, writes) {
-    return this.commitAs(sheet, by, kind, said, writes, false);
-  }
-  /** 队员那一侧触发的改动：和用户的是同一条流水、同一套撤销。必须在图纸的队里跑。 */
-  commitAs(sheet, by, kind, said, writes, withPush = true) {
-    return this.enqueue(sheet.id, async () => {
-      const seq = await this.nextSeq();
-      const id2 = `${sheet.id}_${seq}`;
-      const at2 = this.clock.now();
-      const current = this.store.sheets.get(sheet.id);
-      const resolved = typeof writes === "function" ? writes(id2) : writes;
-      const suppliedSheet = resolved.find((w) => w.table === "sheets")?.value;
-      const otherWrites = resolved.filter((w) => w.table !== "sheets");
-      const all = [...otherWrites, { table: "sheets", key: sheet.id, value: { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at2 } }];
-      const change = { id: id2, sheetId: sheet.id, seq, at: at2, by, kind, before: await this.beforeOf(all), after: all, note: said.text, applied: false };
-      await this.store.changes.put(id2, change);
-      await this.applyWrites(all);
-      await this.store.changes.update(id2, (c) => ({ ...c, applied: true }));
-      this.rebuildIndexes();
-      this.pushChange(sheet.id, void 0, withPush ? [{ id: id2, note: said.text, undoable: isUndoableKind(kind), parts: said.parts }] : []);
-      return change;
-    });
-  }
-  /** 队员在宿主里出生了：把它的会话编号记上（适配层调）。这是内部对照，不是队伍的改动，不进改动流。 */
-  attachSession(nodeId, sessionId) {
-    const node3 = this.store.nodes.get(nodeId);
-    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
-    return this.enqueue(node3.sheetId, async () => {
-      const current = this.store.nodes.get(nodeId);
-      if (current.sessionId === sessionId) return;
-      await this.store.nodes.put(nodeId, { ...current, sessionId });
-      this.rebuildIndexes();
-      this.pushChange(current.sheetId);
-    });
-  }
-  /** 这个会话是哪位队员的（适配层挂工具、认消息时用）。 */
-  nodeOfSession(sessionId) {
-    const node3 = this.nodeBySession.get(sessionId);
-    return node3 === void 0 ? void 0 : { ...refOf(node3), duty: node3.duty };
-  }
-  /** 给队员写“你是谁、管什么、连线通到谁”的底稿（适配层放进它的系统提示里）。 */
-  briefing(sessionId) {
-    const node3 = this.nodeBySession.get(sessionId);
-    if (node3 === void 0) return void 0;
-    return {
-      name: node3.name,
-      kind: node3.kind,
-      duty: node3.duty,
-      charter: node3.charter,
-      bounds: node3.bounds,
-      requirements: node3.requirements.map((r) => r.text),
-      edges: this.ctx.edgesOf(node3.sheetId).filter((e) => e.from === node3.id).map((e) => ({ id: e.id, what: e.contract.what, terms: [...e.contract.terms], toName: this.store.nodes.get(e.to)?.name ?? "", state: e.state }))
-    };
-  }
-  /** 一张图纸上的队长和队员（搬家、出生时用）。 */
-  teamOf(sheetId) {
-    const sheet = this.store.sheets.get(sheetId);
-    if (sheet === void 0) return void 0;
-    const nodes = this.ctx.nodesOf(sheetId);
-    return { sheet, captain: nodes.find((n) => n.kind === "captain"), members: nodes.filter((n) => n.kind !== "captain") };
-  }
-  /** 一支队伍搬进来（validate-pantheon §0.2 第 1–6 步）：只搬档案，不搬老对话。图纸已经有了就什么都不做。 */
-  importTeam(spec) {
-    if (!SAFE_SHEET_ID.test(spec.id)) return Promise.reject(new KernelError("unknown", "\u56FE\u7EB8\u7684\u7F16\u53F7\u53EA\u80FD\u662F\u5C0F\u5199\u5B57\u6BCD\u548C\u6570\u5B57", "\u6362\u4E00\u4E2A\u7F16\u53F7"));
-    const existing = this.store.sheets.get(spec.id);
-    if (existing !== void 0) return Promise.resolve(existing);
-    const now = this.clock.now();
-    const columns = Math.max(1, Math.ceil(Math.sqrt(spec.members.length)));
-    const rows = Math.max(1, Math.ceil(spec.members.length / columns));
-    const frame = { x: 96, y: 120, w: Math.max(560, columns * 280 - 40), h: rows * 180 + 90 };
-    return this.enqueue(spec.id, async () => {
-      const seq = await this.nextSeq();
-      const id2 = `${spec.id}_${seq}`;
-      const sheet = { id: spec.id, name: spec.name, purpose: spec.purpose, createdAt: now, updatedAt: now, version: 1, order: spec.order ?? this.ctx.allSheets().filter((s) => s.id !== MOTHER_ID).length, paused: false, assembling: true };
-      const captainId = `${spec.id}-lead`;
-      const captain = { id: captainId, sheetId: spec.id, kind: "captain", name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: { x: frame.x + frame.w / 2 - 80, y: 36 }, ...spec.captain.cwd === void 0 ? {} : { cwd: spec.captain.cwd } };
-      const writes = [{ table: "sheets", key: sheet.id, value: sheet }, { table: "nodes", key: captain.id, value: captain }];
-      const members3 = [];
-      spec.members.forEach((member, i) => {
-        const nodeId = `${spec.id}-m${i + 1}`;
-        members3.push({ nodeId, since: now, changeId: id2 });
-        const node3 = { id: nodeId, sheetId: spec.id, kind: "worker", name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? i % 4 + 1, layout: { x: frame.x + 24 + i % columns * 280, y: frame.y + 30 + Math.floor(i / columns) * 180 }, ...member.cwd === void 0 ? {} : { cwd: member.cwd } };
-        writes.push({ table: "nodes", key: nodeId, value: node3 });
-      });
-      writes.push(
-        { table: "domains", key: `${spec.id}-captain`, value: { id: `${spec.id}-captain`, sheetId: spec.id, name: spec.name, gives: "\u5E26\u961F\u4F0D\u7684\u89C4\u77E9\uFF1A\u5206\u6D3E\u3001\u5B88\u4E0A\u9650\u3001\u4EF2\u88C1\u3001\u5E26\u56DE\u51B3\u7B56", accent: 0, origin: { kind: "derived", from: "mother/lead" }, ownerId: captainId, members: members3, settings: { sheet: { maxRounds: 5 }, node: {} }, locked: false, shape: "frame", layout: frame } },
-        ...INHERITED.map((circle) => ({ table: "domains", key: `${spec.id}-${circle.key}`, value: { id: `${spec.id}-${circle.key}`, sheetId: spec.id, name: circle.name, gives: circle.gives, accent: circle.accent, origin: { kind: "inherited", from: `mother/${circle.key}` }, members: members3, settings: { sheet: {}, node: {} }, locked: true, shape: "frame", layout: { x: frame.x - circle.inset, y: frame.y - circle.inset, w: frame.w + circle.inset * 2, h: frame.h + circle.inset * 2 } } }))
-      );
-      members3.forEach((member, i) => {
-        writes.push({ table: "edges", key: `${spec.id}-task-${i + 1}`, value: { id: `${spec.id}-task-${i + 1}`, sheetId: spec.id, from: captainId, to: member.nodeId, state: "connected", contract: { what: "\u4EFB\u52A1\u5355", terms: ["\u5199\u660E\u627E\u8C01\u3001\u505A\u4EC0\u4E48\u3001\u4EA4\u56DE\u4EC0\u4E48"], version: 1, changedBy: "captain", changeId: id2 }, hoarded: [], annotations: [] } });
-      });
-      const said = say("\u4E07\u795E\u6BBF", "\u642C\u8FDB\u6765\u4E00\u652F\u961F\u4F0D", named(spec.name), `${named(spec.name)}\u8FD9\u652F\u961F\u4F0D\u642C\u8FDB\u6765\u4E86`);
-      const change = { id: id2, sheetId: spec.id, seq, at: now, by: { kind: "system" }, kind: "sheet.imported", before: [], after: writes, note: said.text, applied: false };
-      await this.store.changes.put(id2, change);
-      await this.applyWrites(writes);
-      await this.store.changes.update(id2, (c) => ({ ...c, applied: true }));
-      this.rebuildIndexes();
-      this.pushChange(spec.id, { id: id2, note: said.text, undoable: false, parts: said.parts });
-      return this.store.sheets.get(spec.id);
-    });
-  }
-  /** 队员都到齐了，队长“合上”（ADR-010）。 */
-  sealCaptain(sheetId) {
-    const sheet = this.store.sheets.get(sheetId);
-    const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
-    if (sheet === void 0 || captain === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49"));
-    return this.commitAs(
-      sheet,
-      { kind: "system" },
-      "captain.sealed",
-      say("\u4E07\u795E\u6BBF", "\u628A\u961F\u4F0D\u5408\u4E0A\u4E86", named(sheet.name), `${named(sheet.name)}\u7EC4\u597D\u4E86`),
-      [{ table: "sheets", key: sheet.id, value: { ...sheet, assembling: false } }, { table: "nodes", key: captain.id, value: { ...captain, assembling: false } }]
-    ).then(() => void 0);
-  }
-  // ================================================================
-  // 队员手里的工具回头调内核（适配层把工具挂到队员身上）
-  // ================================================================
-  /** 队员交来一件活。线断着就攒着，一样不丢；接着就送到下游手里。 */
-  handOver(sessionId, edgeId, thing) {
-    const node3 = this.nodeBySession.get(sessionId);
-    const edge = this.store.edges.get(edgeId);
-    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
-    if (edge === void 0 || edge.from !== node3.id) return Promise.reject(new KernelError("edge-missing", "\u8FD9\u6839\u7EBF\u4E0D\u662F\u4ECE\u4F60\u8FD9\u513F\u51FA\u53BB\u7684", "\u770B\u770B\u8FDE\u5230\u54EA\u4E86"));
-    const sheet = this.store.sheets.get(edge.sheetId);
-    if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
-    const full = { ...thing, from: node3.id, at: this.clock.now() };
-    const to = this.store.nodes.get(edge.to);
-    if (edge.state !== "connected") {
-      const said2 = say(named(node3.name), "\u628A\u4E00\u4EF6\u6D3B\u6512\u5728\u7EBF\u4E0A", named(to?.name ?? "\u4E0B\u6E38"), `\u7EBF\u5148\u65AD\u5F00\u7740\uFF0C${named(node3.name)}\u4EA4\u6765\u7684\u4E00\u4EF6\u6D3B\u6512\u5728\u7EBF\u4E0A\u4E86`);
-      return this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.hoarded", said2, [{ table: "edges", key: edge.id, value: { ...edge, hoarded: [...edge.hoarded, full] } }]).then(() => ({ hoarded: true }));
-    }
-    if (to?.sessionId === void 0) return Promise.reject(new KernelError("assembling", "\u4E0B\u6E38\u8FD9\u4F4D\u8FD8\u6CA1\u51FA\u751F", "\u7A0D\u7B49"));
-    const said = say(named(node3.name), "\u628A\u4E00\u4EF6\u6D3B\u4EA4\u4E86\u8FC7\u53BB", named(to.name), `${named(node3.name)}\u628A${excerpt(full.what)}\u4EA4\u7ED9\u4E86${named(to.name)}`);
-    return this.agents.send(refOf(to), `${markerText({ kind: "handover" })} ${this.handoverText(edge, full)}`, { kind: "handover" }).then(() => this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.handed-over", said, [])).then(() => ({ hoarded: false }));
-  }
-  /** 队员说：收到批注，我先回一句。 */
-  async ackAnnotation(sessionId, annotationId, reply) {
-    const node3 = this.requireLiveNode(sessionId);
-    const record3 = this.requireAnnotation(node3.sheetId, annotationId);
-    if (record3.status !== "pending") throw new KernelError("conflict", "\u8FD9\u6761\u6279\u6CE8\u5DF2\u7ECF\u5728\u6539\u4E86", "");
-    const sheet = this.store.sheets.get(node3.sheetId);
-    const said = say(named(node3.name), "\u63A5\u4E86\u6279\u6CE8", excerpt(record3.text), `${named(node3.name)}\u5728\u6539\uFF1A${excerpt(record3.text)}`);
-    await this.commitAs(sheet, { kind: "node", id: node3.id }, "annotation.status", said, [{ table: "annotations", key: record3.id, value: { ...record3, status: "fixing", replies: [...record3.replies, { by: node3.id, at: this.clock.now(), text: reply }] } }]);
-    this.activity.set(node3.id, `\u6B63\u5728\u7167\u6279\u6CE8\u6539\uFF1A${excerpt(record3.text)}`);
-    await this.pushConversation(node3);
-    return this.store.annotations.get(record3.id);
-  }
-  /** 队员说：照批注改好了。 */
-  async resolveAnnotation(sessionId, annotationId, summary, changes = []) {
-    const node3 = this.requireLiveNode(sessionId);
-    const record3 = this.requireAnnotation(node3.sheetId, annotationId);
-    if (record3.status !== "fixing" && record3.status !== "pending") throw new KernelError("conflict", "\u8FD9\u6761\u6279\u6CE8\u5DF2\u7ECF\u6536\u5C3E\u4E86", "");
-    for (const changeId of changes) if (this.store.changes.get(changeId) === void 0) throw new KernelError("unknown", "\u4F60\u8BF4\u7684\u4E00\u5904\u6539\u52A8\u627E\u4E0D\u5230", "\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55");
-    const sheet = this.store.sheets.get(node3.sheetId);
-    const said = say(named(node3.name), "\u7167\u6279\u6CE8\u6539\u597D\u4E86", excerpt(record3.text), `${named(node3.name)}\u6539\u597D\u4E86\uFF1A${excerpt(summary)}`);
-    await this.commitAs(sheet, { kind: "node", id: node3.id }, "annotation.resolved", said, [{ table: "annotations", key: record3.id, value: { ...record3, status: "done", fix: summary, changes: [...record3.changes, ...changes], replies: [...record3.replies, { by: node3.id, at: this.clock.now(), text: summary }] } }]);
-    this.activity.delete(node3.id);
-    await this.pushConversation(node3);
-    return this.store.annotations.get(record3.id);
-  }
-  requireLiveNode(sessionId) {
-    const node3 = this.nodeBySession.get(sessionId);
-    if (node3 === void 0) throw new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4");
-    return node3;
-  }
-  // ================================================================
-  // 商量中继（negotiation-runtime §3，ADR-006）：内核数轮、到点拦、往上转
-  // ================================================================
-  /** 进行中或刚收尾的商量，界面点气泡用。 */
-  liveNegotiations(sheetId) {
-    return this.ctx.negotiationsOf(sheetId).filter((n) => n.status !== "cancelled");
-  }
-  /** 商量的预算：先看这根线 to 队员"所在的框"的 maxRounds，没有用默认 5（negotiation-runtime §3.2）。 */
-  budgetFor(edge) {
-    const boxed = this.ctx.domainsOfNode(edge.to).find((d) => d.shape === "frame");
-    const value = boxed?.settings.sheet["maxRounds"];
-    return typeof value === "number" && value >= 1 ? Math.floor(value) : 5;
-  }
-  /** 队员接不了，开始一场商量（raise_issue 工具调它）。第 1 轮的上半句当场发给对方。 */
-  raiseIssue(sessionId, edgeId, topic, want, promptMessageId) {
-    const node3 = this.nodeBySession.get(sessionId);
-    const edge = this.store.edges.get(edgeId);
-    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
-    if (edge === void 0 || edge.to !== node3.id) return Promise.reject(new KernelError("edge-missing", "\u8FD9\u6839\u7EBF\u4E0D\u662F\u4EA4\u5230\u4F60\u624B\u4E0A\u7684", "\u770B\u770B\u8FDE\u5230\u54EA\u4E86"));
-    const from = this.store.nodes.get(edge.from);
-    if (from === void 0 || from.departedAt !== void 0) return Promise.reject(new KernelError("node-busy", "\u4E0A\u6E38\u90A3\u4F4D\u4E0D\u5728\u4E86", "\u8DDF\u961F\u957F\u8BF4"));
-    if (from.sessionId === void 0) return Promise.reject(new KernelError("assembling", `${named(from.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49"));
-    const sheet = this.store.sheets.get(edge.sheetId);
-    const id2 = newId("n");
-    const short = this.edgeShort(edge);
-    const negotiation = {
-      id: id2,
-      sheetId: sheet.id,
-      about: { kind: "edge", id: edge.id, label: this.edgeShort(edge) },
-      parties: [from.id, node3.id],
-      openedBy: node3.id,
-      topic,
-      rounds: [{ n: 1, turns: [{ by: node3.id, text: `\u5173\u4E8E${short}\uFF1A${topic}\u3002\u6211\u8981\u7684\u662F\uFF1A${want}`, messageId: promptMessageId, at: this.clock.now() }], at: this.clock.now() }],
-      budget: this.budgetFor(edge),
-      awaitingNodeId: from.id,
-      status: "open",
-      startedAt: this.clock.now()
-    };
-    const said = say(named(node3.name), "\u5F00\u4E86\u4E00\u573A\u5546\u91CF", short, `${named(node3.name)}\u63A5\u4E0D\u4E86${short}\u4E0A\u7684\u6D3B\uFF0C\u548C${named(from.name)}\u5546\u91CF\u8D77\u6765\u4E86`);
-    return this.commitAs(sheet, { kind: "node", id: node3.id }, "negotiation.opened", said, [{ table: "negotiations", key: id2, value: negotiation }]).then(async (change) => {
-      await this.forwardTurn(negotiation, from, `[\u5546\u91CF #${id2} \u7B2C 1 \u8F6E \xB7 \u56DE\u590D\u65F6\u8BF7\u4EE5\u300C\u5546\u91CF ${id2}\u300D\u5F00\u5934] \u5173\u4E8E${short}\uFF1A${topic}\u3002\u6211\u8981\u7684\u662F\uFF1A${want}`);
-      return { negotiationId: id2, changeId: change.id };
-    });
-  }
-  /**
-   * 队员说：谈成了（agree 工具调它）。带提案就写回线上的约定；带坑就记一条填好的坑。
-   * 记账要确定信号，所以只认工具调用，不认话里的"行/好"（negotiation-runtime §3.4）。
-   */
-  agree(sessionId, negotiationId, proposal = {}) {
-    const node3 = this.nodeBySession.get(sessionId);
-    const negotiation = this.store.negotiations.get(negotiationId);
-    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
-    if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId) return Promise.reject(new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21"));
-    if (!negotiation.parties.includes(node3.id)) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u573A\u5546\u91CF\u7684\u90A3\u4E00\u65B9", ""));
-    if (negotiation.status !== "open") return Promise.reject(new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u5DF2\u7ECF\u6536\u5C3E\u4E86", ""));
-    const sheet = this.store.sheets.get(negotiation.sheetId);
-    const edge = negotiation.about.kind === "edge" ? this.store.edges.get(negotiation.about.id) : void 0;
-    const agreedWhat = proposal.what ?? negotiation.rounds.flatMap((round) => round.turns).at(-1)?.text ?? negotiation.topic;
-    const said = say(named(node3.name), "\u548C\u5BF9\u65B9\u5546\u91CF\u597D\u4E86", negotiation.topic, `${named(node3.name)}\u548C${named(this.store.nodes.get(negotiation.parties.find((p) => p !== node3.id) ?? "")?.name ?? "\u5BF9\u65B9")}\u5546\u91CF\u597D\u4E86\uFF1A${excerpt(agreedWhat)}`);
-    const pitId = proposal.pit !== void 0 && proposal.fix !== void 0 ? newId("a") : void 0;
-    return this.commitAs(sheet, { kind: "negotiation", id: negotiation.id }, "negotiation.agreed", said, (changeId) => {
-      const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "agreed", awaitingNodeId: void 0, outcome: { kind: "contract-change", changeId } } }];
-      if (edge !== void 0) {
-        writes.push({ table: "edges", key: edge.id, value: { ...edge, contract: { ...edge.contract, what: agreedWhat, terms: proposal.terms ?? edge.contract.terms, version: edge.contract.version + 1, changedBy: "negotiation", changeId } } });
-      }
-      if (pitId !== void 0 && proposal.pit !== void 0 && proposal.fix !== void 0) {
-        writes.push({ table: "annotations", key: pitId, value: { id: pitId, sheetId: sheet.id, kind: "pit", anchor: { kind: "edge", id: negotiation.about.id }, text: proposal.pit, fix: proposal.fix, author: "user", createdAt: this.clock.now(), status: "filled", replies: [], changes: [changeId] } });
-      }
-      return writes;
-    }).then(async (change) => {
-      const newContract = edge !== void 0 ? `\u4EE5\u540E\u8FD9\u6839\u7EBF\u4E0A\u4EA4\u7684\u662F\uFF1A${agreedWhat}${(proposal.terms ?? edge.contract.terms).length > 0 ? `\u3002\u7EA6\u5B9A\uFF1A${(proposal.terms ?? edge.contract.terms).join("\uFF1B")}` : ""}` : "";
-      await this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u5546\u91CF\u597D\u4E86\u3002${newContract}\u63A5\u7740\u5E72\u3002`);
-      await this.pushNegotiation(negotiation.id);
-      return { changeId: change.id };
-    });
-  }
-  /** 队长（树根）能处理的仲裁直接写回连线；只有用户知道的事由队长调用 DSH 的 ask_user_question。 */
-  decideNegotiation(sessionId, negotiationId, decision, reason) {
-    const node3 = this.nodeBySession.get(sessionId);
-    if (node3 === void 0 || node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u5B9A\u8FD9\u573A\u5546\u91CF", "\u628A\u4E24\u8FB9\u7684\u4E3B\u610F\u4EA4\u7ED9\u961F\u957F"));
-    const negotiation = this.store.negotiations.get(negotiationId);
-    if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId) return Promise.reject(new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21"));
-    if (negotiation.status !== "escalated") return Promise.reject(new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u8FD8\u6CA1\u5347\u7ED9\u961F\u957F", "\u7B49\u5B83\u4EEC\u8C08\u6EE1\u6B21\u6570"));
-    const edge = negotiation.about.kind === "edge" ? this.store.edges.get(negotiation.about.id) : void 0;
-    const sheet = this.store.sheets.get(node3.sheetId);
-    const said = say(named(node3.name), "\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF", negotiation.topic, `${named(node3.name)}\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF\uFF1A${excerpt(decision)}`);
-    return this.commitAs(sheet, { kind: "node", id: node3.id }, "negotiation.decided", said, (changeId) => {
-      const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "decided", outcome: { kind: edge === void 0 ? "external-question" : "contract-change", changeId } } }];
-      if (edge !== void 0) writes.push({ table: "edges", key: edge.id, value: { ...edge, contract: { ...edge.contract, what: decision, version: edge.contract.version + 1, changedBy: "negotiation", changeId } } });
-      return writes;
-    }).then(async (change) => {
-      await this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u961F\u957F\u5B9A\u4E86\uFF1A${decision}\u3002\u7406\u7531\uFF1A${reason}\u3002\u63A5\u7740\u5E72\u3002`);
-      this.pushNegotiation(negotiation.id);
-      return { changeId: change.id };
-    });
-  }
-  /** 队员回话落在会话里时，内核从这边接手记轮（negotiation-runtime §3.3）：
-   * 只认 awaitingNodeId 那位、以「商量 #id」开头的话——确定信号，不靠猜。
-   * 一轮 = 双方各一句；记满 budget 轮没人 agree → escalated，不再转发，报队长。
-   */
-  async onNegotiationReply(node3, message) {
-    const match = /^\s*商量\s*(n-[0-9a-f]+)/.exec(message.text);
-    if (match === null) return;
-    const id2 = match[1];
-    const negotiation = this.store.negotiations.get(id2);
-    if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId || negotiation.status !== "open") return;
-    if (negotiation.awaitingNodeId !== node3.id) return;
-    const sheet = this.store.sheets.get(negotiation.sheetId);
-    const body = message.text.replace(/^\s*商量\s*n-[0-9a-f]+[:：]?\s*/, "").trim() || message.text;
-    const at2 = this.clock.now();
-    const lastRound = negotiation.rounds.at(-1);
-    let rounds;
-    if (lastRound !== void 0 && lastRound.turns.length === 1 && lastRound.turns[0]?.by !== node3.id) {
-      rounds = { ...lastRound, turns: [...lastRound.turns, { by: node3.id, text: body, messageId: message.id, at: at2 }] };
-      const next2 = negotiation.rounds.slice(0, -1).concat(rounds);
-      const other2 = this.store.nodes.get(lastRound.turns[0]?.by ?? "");
-      const current2 = await this.commitRound(sheet, negotiation, next2, `${named(node3.name)}\u56DE\u4E86${other2 ? named(other2.name) : "\u5BF9\u65B9"}\u4E00\u53E5`);
-      if (current2.status !== "escalated" && other2 !== void 0 && other2.sessionId !== void 0) {
-        await this.agents.send(refOf(other2), `[\u5546\u91CF #${negotiation.id} \u7B2C ${next2.length} \u8F6E] ${body}`, { kind: "negotiation", id: negotiation.id, round: next2.length });
-      }
-      await this.pushNegotiation(id2);
-      return;
-    }
-    rounds = { n: negotiation.rounds.length + 1, turns: [{ by: node3.id, text: body, messageId: message.id, at: at2 }], at: at2 };
-    const next = [...negotiation.rounds, rounds];
-    const said = say(named(node3.name), "\u53C8\u5F00\u53E3\u5546\u91CF\u4E86", negotiation.topic, `${named(node3.name)}\u5728\u5546\u91CF\u91CC\u8BF4\u4E86\u4E00\u53E5`);
-    const current = await this.commitRound(sheet, negotiation, next, said.text, said);
-    await this.pushNegotiation(id2);
-    const other = this.store.nodes.get(negotiation.parties.find((p) => p !== node3.id) ?? "");
-    if (current.status !== "escalated" && other !== void 0 && other.sessionId !== void 0) {
-      await this.agents.send(refOf(other), `[\u5546\u91CF #${negotiation.id} \u7B2C ${next.length} \u8F6E] ${body}`, { kind: "negotiation", id: negotiation.id, round: next.length });
-    }
-  }
-  /** 把一轮记进改动流（negotiation.round），并看预算到没到。 */
-  async commitRound(sheet, negotiation, rounds, note, said) {
-    const closed = rounds.length >= negotiation.budget && rounds.at(-1)?.turns.length === 2;
-    const nextStatus = closed ? "escalated" : "open";
-    const nextAwaiting = closed ? void 0 : this.store.nodes.get(negotiation.parties.find((p) => p !== rounds.at(-1)?.turns.at(-1)?.by) ?? "")?.id;
-    const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, rounds, status: nextStatus, awaitingNodeId: nextAwaiting } }];
-    const text = closed ? `${note}\uFF1B\u5546\u91CF\u6B21\u6570\u7528\u5B8C\u4E86\uFF0C\u9700\u8981\u961F\u957F\u5B9A` : note;
-    const who = { kind: "node", id: negotiation.parties[0] };
-    await this.commitAs(sheet, who, closed ? "negotiation.escalated" : "negotiation.round", said ?? say("\u5B83\u4EEC", "\u5546\u91CF\u4E86\u4E00\u53E5", negotiation.topic, text), writes);
-    if (closed) {
-      const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === "captain");
-      const parties = negotiation.parties.map((p) => this.store.nodes.get(p)).filter((n) => n !== void 0);
-      const summaryFor = (nodeId) => {
-        const turns = rounds.flatMap((r) => r.turns).filter((t) => t.by === nodeId).at(-1)?.text ?? "";
-        return excerpt(turns, 80);
-      };
-      const summary = `${parties.map((p) => `${named(p.name)}\u7684\u4E3B\u610F\uFF1A${summaryFor(p.id)}`).join("\uFF1B")}\u3002\u4F60\u80FD\u5B9A\u5417\uFF1F\u5B9A\u4E0D\u4E86\uFF0C\u628A\u95EE\u9898\u5E26\u7ED9\u7528\u6237\u3002`;
-      if (captain?.sessionId !== void 0) {
-        await this.agents.send(refOf(captain), `${markerText({ kind: "task", id: negotiation.id })} ${named(parties[0]?.name ?? "")}\u548C${named(parties[1]?.name ?? "")}\u4E3A${negotiation.about.label}\u5546\u91CF\u4E86${negotiation.budget}\u8F6E\u6CA1\u8C08\u62E2\u3002${summary} \u53EF\u7528 negotiation_status \u5DE5\u5177\u67E5\u8BE6\u60C5\u3002`, { kind: "task", id: negotiation.id });
-      }
-      await this.pushNegotiation(negotiation.id);
-    }
-    const current = this.store.negotiations.get(negotiation.id);
-    if (current === void 0) throw new Error(`negotiation '${negotiation.id}' disappeared after recording a round`);
-    return current;
-  }
-  /** 转发一轮的开场话给对方。 */
-  async forwardTurn(negotiation, to, text) {
-    await this.agents.send(refOf(to), text, { kind: "negotiation", id: negotiation.id, round: negotiation.rounds.length + 1 });
-    await this.store.negotiations.update(negotiation.id, (n) => ({ ...n, awaitingNodeId: to.id }));
-  }
-  async notifyParties(negotiation, text) {
-    for (const partyId of negotiation.parties) {
-      const node3 = this.store.nodes.get(partyId);
-      if (node3 === void 0 || node3.sessionId === void 0) continue;
-      await this.agents.send(refOf(node3), text, { kind: "notice" });
-    }
-  }
-  /** 商量变了，推给界面（气泡和面板的数据源是 Negotiation.rounds，不读会话）。 */
-  pushNegotiation(id2) {
-    const record3 = this.store.negotiations.get(id2);
-    if (record3 === void 0) return;
-    const view = projectNegotiation(this.ctx, record3);
-    this.emit({ kind: "negotiation.turn", id: id2, view, ...record3.status === "open" && record3.awaitingNodeId !== void 0 ? { speaking: record3.parties[0] === record3.awaitingNodeId ? "A" : "B" } : { speaking: null } });
-    this.pushChange(record3.sheetId);
-  }
-  /** 队长（仲裁）用：全队进行中的商量，谁跟谁、第几轮、上限、双方最后一句（negotiation.status 工具的数据）。 */
-  negotiationStatus(sessionId, negotiationId) {
-    const node3 = this.nodeBySession.get(sessionId);
-    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
-    const sheet = this.store.sheets.get(node3.sheetId);
-    if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
-    const list = this.liveNegotiations(sheet.id).filter((n) => negotiationId === void 0 || n.id === negotiationId);
-    return Promise.resolve(list.map((n) => ({
-      id: n.id,
-      parties: n.parties.map((p) => this.store.nodes.get(p)?.name ?? "?"),
-      about: n.about.label,
-      topic: n.topic,
-      round: n.rounds.length,
-      budget: n.budget,
-      status: n.status,
-      lastTurns: n.rounds.at(-1)?.turns.map((t) => `${this.store.nodes.get(t.by)?.name ?? "?"}\uFF1A${excerpt(t.text, 60)}`) ?? []
-    })));
-  }
-  nextAccent(sheetId) {
-    const used = new Set(this.ctx.nodesOf(sheetId).map((n) => n.accent));
-    for (const accent of [1, 2, 3, 4, 0]) if (!used.has(accent)) return accent;
-    return this.ctx.nodesOf(sheetId).length % 5;
-  }
-};
-var DEFAULT_TOOLS = ["fs.read", "fs.write", "web.search", "web.fetch", "skill.use", "file.deliver"];
-var INHERITED = [
-  { key: "canvas", name: "\u753B\u5E03", gives: "\u6D3B\u5728\u56FE\u7EB8\u4E0A\uFF1A\u88AB\u770B\u89C1\u3001\u88AB\u70B9\u5230\u3001\u63A5\u6279\u6CE8\u3001\u53EF\u64A4\u9500", accent: 1, inset: 24 },
-  { key: "llm", name: "\u5927\u6A21\u578B\u7BA1\u7406", gives: "\u4F1A\u60F3\uFF1A\u7528\u54EA\u4E2A AI\u3001\u7528\u591A\u806A\u660E\u3001\u6700\u591A\u5546\u91CF\u51E0\u8F6E\u3001\u82B1\u4E86\u591A\u5C11\u8BB0\u7740\u8D26", accent: 0, inset: 12 },
-  { key: "toolbox", name: "\u5DE5\u5177\u7BB1", gives: "\u4F1A\u52A8\u624B\uFF1A\u8BFB\u6587\u4EF6\u3001\u5199\u6587\u4EF6\u3001\u4E0A\u7F51\u67E5\u3001\u8BFB\u7F51\u9875\u3001\u7528\u5DE5\u4F5C\u53F0\u81EA\u5E26\u7684\u6280\u80FD\u3001\u4EA4\u51FA\u4E00\u4EFD\u6587\u4EF6", accent: 2, inset: 0 }
-];
 
 // ../core/node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -21983,6 +20263,52 @@ var NegotiationRecordSchema = external_exports.object({
   startedAt: at(),
   outcome: external_exports.object({ kind: external_exports.enum(["contract-change", "cognition-update", "external-question"]), changeId: id().optional(), questionId: id().optional() }).optional()
 });
+var LeaseKindSchema = external_exports.enum(["teammate", "fact", "workspace", "capacity"]);
+var TaskDeliverySchema = external_exports.enum(["waiting-lock", "delivered", "running", "done", "shelved"]);
+var LeaseSchema = external_exports.object({
+  kind: LeaseKindSchema,
+  target: external_exports.string(),
+  taskId: id(),
+  since: at()
+});
+var WriteScopeSchema = external_exports.object({
+  /** 图上要改的东西：某根线的约定、某条批注……派活时声明，之后不改。 */
+  facts: external_exports.array(AnchorRecordSchema),
+  /** own = 只写自己的文件夹；shared = 要写队伍共用的那棵树。 */
+  workspace: external_exports.enum(["own", "shared"])
+});
+var TaskRecordSchema = external_exports.object({
+  id: id(),
+  sheetId: id(),
+  /** 谁派的：队长，或用户直接派。 */
+  by: id(),
+  /** 干这件活的队员。 */
+  assignee: id(),
+  /** 人话：「重排第 3 页」。 */
+  title: external_exports.string(),
+  /** 任务单的正文，派活时队长写的（negotiation-runtime §2.1、§9.1）：做什么、给谁、最在乎什么。 */
+  brief: external_exports.object({ what: external_exports.string(), forWhom: external_exports.string(), caresMost: external_exports.string() }),
+  /** 等多久算太久（毫秒）。没给用母体默认 10 分钟（§2.4）。 */
+  deadlineMs: external_exports.number().int().positive().optional(),
+  /** 花费上限，不超过母体“大模型管理”圈的 costCap（§9.1）。 */
+  costCap: external_exports.number().int().nonnegative().optional(),
+  /** 做好了沿哪根线交回去。 */
+  edgeId: id().optional(),
+  writeScope: WriteScopeSchema,
+  delivery: TaskDeliverySchema,
+  /** 只有 done 时有。 */
+  outcome: external_exports.enum(["handed-over", "stopped", "failed"]).optional(),
+  /** 没做成 / 叫停时的人话原因，给用户看。 */
+  note: external_exports.string().optional(),
+  /** 在等哪把锁、谁占着、排第几、等了多久。只在 waiting-lock 时有。target 是那把锁的 target，投影和队首都靠它对上，不反推。 */
+  waitingFor: external_exports.object({ kind: LeaseKindSchema, target: external_exports.string(), holderName: external_exports.string(), position: external_exports.number().int().positive(), since: at() }).optional(),
+  /** 此刻占着的锁。waiting-lock 时为空。 */
+  leases: external_exports.array(LeaseSchema),
+  /** 已投递的那张任务单在队员会话里的编号；没确认收到就不算已投递。 */
+  promptMessageId: id().optional(),
+  since: at(),
+  updatedAt: at()
+});
 var ChangeActorSchema = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("user") }),
   external_exports.object({ kind: external_exports.literal("node"), id: id() }),
@@ -22049,10 +20375,20 @@ var ChangeKindSchema = external_exports.enum([
   "flow.tokens",
   "flow.user-said",
   "flow.node-said",
-  "flow.problem"
+  "flow.problem",
+  // 流 · 任务与锁（§2.10 第 6 条：拿锁、放锁、换人都记一条，重启从 changes 重建）
+  "task.assigned",
+  "task.delivered",
+  "task.started",
+  "task.done",
+  "task.reassigned",
+  "task.shelved",
+  "task.resumed",
+  // 流 · 母体督察队长（negotiation-runtime §3.9）
+  "captain.load"
 ]);
 var WriteSchema = external_exports.object({
-  table: external_exports.enum(["sheets", "nodes", "roles", "edges", "domains", "annotations", "negotiations", "mother"]),
+  table: external_exports.enum(["sheets", "nodes", "roles", "edges", "domains", "annotations", "negotiations", "tasks", "mother"]),
   key: id(),
   /** 没有就是删。 */
   value: external_exports.unknown().optional()
@@ -22134,11 +20470,2353 @@ var PANTHEON_TABLES = {
   domains: DomainRecordSchema,
   annotations: AnnotationRecordSchema,
   negotiations: NegotiationRecordSchema,
+  tasks: TaskRecordSchema,
   changes: ChangeRecordSchema,
   mother: MotherRecordSchema,
   meta: MetaRecordSchema
 };
 var PANTHEON_DOMAIN = { name: "pantheon", version: 1 };
+
+// ../core/src/project.ts
+var nodeNameOf = (ctx, id2) => ctx.store.nodes.get(id2)?.name ?? "\u4E00\u4F4D\u961F\u5458";
+function deriveNode(ctx, sheet, node3) {
+  if (node3.departedAt !== void 0) return { state: "idle", note: "\u4E0D\u5728\u4E86" };
+  if (sheet.paused) return { state: "paused", note: "\u4F60\u8BA9\u5B83\u5148\u505C\u7740\uFF0C\u968F\u65F6\u53EF\u4EE5\u7EE7\u7EED" };
+  const negotiations = ctx.negotiationsOf(sheet.id).filter((n) => n.parties.includes(node3.id));
+  if (negotiations.some((n) => n.status === "escalated")) return { state: "needs-you", note: "\u5546\u91CF\u4E86\u592A\u591A\u8F6E\u6CA1\u8C08\u62E2\uFF0C\u8BF7\u4F60\u5B9A" };
+  const open3 = negotiations.find((n) => n.status === "open");
+  if (open3 !== void 0) {
+    const other = open3.parties.find((p) => p !== node3.id);
+    return { state: "negotiating", note: `\u548C${named(nodeNameOf(ctx, other ?? ""))}\u5546\u91CF${excerpt(open3.topic, 14)}` };
+  }
+  const fixing = ctx.annotationsOf(sheet.id).find((a) => a.status === "fixing" && a.anchor.kind === "node" && a.anchor.id === node3.id);
+  if (fixing !== void 0) return { state: "fixing", note: ctx.activityNote(node3.id) ?? `\u6B63\u5728\u7167\u6279\u6CE8\u6539\uFF1A${excerpt(fixing.text)}` };
+  const waiting = ctx.tasksOf(sheet.id).find((t) => t.assignee === node3.id && t.delivery === "waiting-lock");
+  if (waiting?.waitingFor !== void 0) {
+    return { state: "waiting-lock", note: `\u5728\u7B49${named(waiting.waitingFor.holderName)}${LEASE_KIND_LABEL[waiting.waitingFor.kind]}\uFF0C\u6392\u7B2C ${waiting.waitingFor.position}` };
+  }
+  const status = ctx.agents.status(refOf(node3));
+  if (status.running) return { state: "working", note: ctx.activityNote(node3.id) ?? "\u6B63\u5728\u5E72\u6D3B" };
+  const upstream = ctx.edgesOf(sheet.id).filter((e) => e.to === node3.id);
+  if (upstream.length > 0 && upstream.every((e) => e.state !== "connected")) return { state: "queued", note: "\u7B49\u7740\u63A5\u6D3B\uFF1A\u4E0A\u6E38\u65AD\u5F00\u4E86" };
+  return { state: "idle", note: "\u7B49\u7740\u63A5\u6D3B" };
+}
+var refOf = (node3) => ({
+  sheetId: node3.sheetId,
+  nodeId: node3.id,
+  ...node3.sessionId === void 0 ? {} : { sessionId: node3.sessionId },
+  kind: node3.kind,
+  name: node3.name,
+  ...node3.cwd === void 0 ? {} : { cwd: node3.cwd }
+});
+function projectNode(ctx, sheet, node3) {
+  const derived3 = deriveNode(ctx, sheet, node3);
+  const domains = ctx.domainsOfNode(node3.id);
+  const hoarded = ctx.edgesOf(sheet.id).filter((e) => e.from === node3.id && e.state !== "connected").flatMap((e) => e.hoarded);
+  const missing = node3.tools.filter((tool) => !ctx.availableTools.includes(tool));
+  const assembling = sheet.assembling;
+  const departed = node3.departedAt !== void 0;
+  return {
+    id: node3.id,
+    kind: node3.kind,
+    name: node3.name,
+    duty: node3.duty,
+    ...node3.roleId === void 0 ? {} : { roleId: node3.roleId },
+    accent: node3.accent,
+    badge: { state: derived3.state, label: NODE_STATE_LABEL[derived3.state], note: derived3.note },
+    domains: domains.map((d) => ({ id: d.id, name: d.name, inFrame: d.shape === "frame", gives: d.gives })),
+    layout: { ...node3.layout },
+    departed,
+    ...hoarded.length > 0 ? { hoarding: hoarded.length, hoardSummary: `${hoarded.length} \u4EF6\uFF1A${hoarded.slice(0, 2).map((t) => t.what).join("\u3001")}${hoarded.length > 2 ? "\u2026" : ""}` } : {},
+    ...missing.length > 0 ? { missingTools: missing.map(toolLabel) } : {},
+    // 这位队员身上的活（W87）。按数据算；没有就是空数组——是真空，不是忘了。
+    tasks: ctx.tasksOf(sheet.id).filter((t) => t.assignee === node3.id).map((t) => projectTask(ctx, t)),
+    can: {
+      talk: !departed && !assembling,
+      annotate: !departed,
+      depart: !departed && node3.kind !== "captain",
+      requirements: !departed
+    }
+  };
+}
+function leaseLabel(ctx, lease) {
+  if (lease.kind === "fact") {
+    try {
+      const anchor3 = AnchorRecordSchema.parse(JSON.parse(lease.target));
+      return anchorLabel(ctx, anchor3);
+    } catch {
+      return "\u56FE\u4E0A\u7684\u4E00\u6837\u4E1C\u897F";
+    }
+  }
+  if (lease.kind === "workspace") return "\u5171\u7528\u7684\u90A3\u68F5\u6811";
+  if (lease.kind === "capacity") return "\u4E00\u4E2A\u5728\u573A\u5E2D\u4F4D";
+  return ctx.store.nodes.get(lease.target)?.name ?? "\u8FD9\u4F4D\u961F\u5458";
+}
+function projectTask(ctx, task) {
+  const open3 = task.delivery !== "done";
+  return {
+    id: task.id,
+    title: task.title,
+    delivery: task.delivery,
+    ...task.outcome === void 0 ? {} : { outcome: task.outcome },
+    ...task.waitingFor === void 0 ? {} : {
+      waitingFor: {
+        kind: task.waitingFor.kind,
+        holderName: task.waitingFor.holderName,
+        position: task.waitingFor.position,
+        since: task.waitingFor.since,
+        label: `\u5728\u7B49${named(task.waitingFor.holderName)}${LEASE_KIND_LABEL[task.waitingFor.kind]}\uFF0C\u6392\u7B2C ${task.waitingFor.position}`
+      }
+    },
+    // 契约的 locks 只列 fact 和 workspace：teammate / capacity 是内核排队用的，不是“占着图上什么东西”。
+    locks: task.leases.filter((l) => l.kind === "fact" || l.kind === "workspace").map((l) => ({ kind: l.kind, label: leaseLabel(ctx, l) })),
+    since: task.since,
+    updatedAt: task.updatedAt,
+    can: { stop: open3, reassign: open3, shelve: task.delivery === "waiting-lock" }
+  };
+}
+function projectLocks(ctx, sheetId) {
+  const tasks = ctx.tasksOf(sheetId);
+  const held = /* @__PURE__ */ new Map();
+  for (const task of tasks) {
+    for (const lease of task.leases) {
+      const key = `${lease.kind}:${lease.target}`;
+      if (!held.has(key)) held.set(key, { lease, task });
+    }
+  }
+  return [...held.entries()].map(([key, { lease, task }]) => ({
+    kind: lease.kind,
+    label: leaseLabel(ctx, lease),
+    holderTaskId: task.id,
+    holderName: ctx.store.nodes.get(task.assignee)?.name ?? "\u4E00\u4F4D\u961F\u5458",
+    since: lease.since,
+    // 排在后面的件数：waitingFor 里直接记着在等哪把锁（kind:target），不用猜。
+    waiting: tasks.filter((t) => t.delivery === "waiting-lock" && t.waitingFor !== void 0 && `${t.waitingFor.kind}:${t.waitingFor.target}` === key).length
+  }));
+}
+function deriveSheetStatus(ctx, sheet) {
+  if (sheet.assembling) return "assembling";
+  const nodes = ctx.nodesOf(sheet.id);
+  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
+  if (states.includes("needs-you")) return "needs-you";
+  if (sheet.paused) return "paused";
+  if (states.includes("negotiating")) return "negotiating";
+  if (states.includes("working") || states.includes("fixing")) return "working";
+  return "idle";
+}
+function statusLineOf(ctx, sheet) {
+  const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === void 0);
+  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
+  const count = (state) => states.filter((s) => s === state).length;
+  const negotiating = ctx.negotiationsOf(sheet.id).filter((n) => n.status === "open" || n.status === "escalated").length;
+  const needs = ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length;
+  const working = count("working") + count("fixing");
+  const idle = count("idle");
+  const inherited = ctx.domainsOf(sheet.id).filter((d) => d.origin.kind === "inherited").length;
+  const parts = [];
+  if (needs > 0) parts.push(`\u9700\u8981\u4F60\u5B9A ${needs} \u4EF6\u4E8B`);
+  if (negotiating > 0) parts.push(`\u6B63\u5728\u5546\u91CF ${negotiating} \u4EF6\u4E8B\uFF0C\u4E0D\u7528\u4F60\u7BA1`);
+  if (working > 0) parts.push(`${working} \u4F4D\u961F\u5458\u6B63\u5728\u5DE5\u4F5C`);
+  if (needs === 0 && negotiating === 0 && working === 0) parts.push("\u4E00\u5207\u6B63\u5E38");
+  if (idle > 0) parts.push(`${idle} \u4F4D\u961F\u5458\u7B49\u7740\u63A5\u6D3B`);
+  parts.push(`\u7EE7\u627F ${inherited} \u4E2A\u5708`);
+  return parts.join(" \xB7 ");
+}
+function settingViews(domain3, mother) {
+  if (mother === void 0) return [];
+  const views = [];
+  for (const spec of mother.adjustable) {
+    if (spec.scope === "sheet") {
+      const value = domain3.settings.sheet[spec.key];
+      views.push({
+        key: spec.key,
+        label: spec.label,
+        value: value ?? spec.choices?.[0]?.value ?? spec.min ?? 0,
+        kind: spec.kind,
+        ...spec.unit === void 0 ? {} : { unit: spec.unit },
+        ...spec.min === void 0 ? {} : { min: spec.min },
+        ...spec.max === void 0 ? {} : { max: spec.max },
+        ...spec.choices === void 0 ? {} : { choices: spec.choices },
+        scope: "sheet",
+        locked: false
+      });
+    } else {
+      for (const memberId of domain3.members.map((m) => m.nodeId)) {
+        const value = domain3.settings.node[memberId]?.[spec.key];
+        views.push({
+          key: spec.key,
+          label: spec.label,
+          value: value ?? spec.choices?.[0]?.value ?? spec.min ?? 0,
+          kind: spec.kind,
+          ...spec.unit === void 0 ? {} : { unit: spec.unit },
+          ...spec.min === void 0 ? {} : { min: spec.min },
+          ...spec.max === void 0 ? {} : { max: spec.max },
+          ...spec.choices === void 0 ? {} : { choices: spec.choices },
+          scope: "node",
+          nodeId: memberId,
+          locked: false
+        });
+      }
+    }
+  }
+  return views;
+}
+function projectDomain(ctx, domain3) {
+  const mother = domain3.origin.kind === "own" ? void 0 : ctx.motherDomain(domain3.origin.from);
+  return {
+    id: domain3.id,
+    name: mother?.name ?? domain3.name,
+    gives: mother?.gives ?? domain3.gives,
+    accent: domain3.accent,
+    origin: domain3.origin.kind,
+    ...mother === void 0 ? {} : { fromName: mother.name },
+    locked: domain3.locked,
+    shape: domain3.shape,
+    ...domain3.ownerId === void 0 ? {} : { ownerId: domain3.ownerId },
+    members: domain3.members.map((m) => m.nodeId),
+    layout: structuredClone(domain3.layout),
+    settings: settingViews(domain3, mother)
+  };
+}
+function edgeLabel(ctx, edge) {
+  return `\u628A${named(nodeNameOf(ctx, edge.from))}\u4EA4\u6765\u7684${edge.contract.what}\uFF0C\u4EA4\u7ED9${named(nodeNameOf(ctx, edge.to))}`;
+}
+var edgeShort = (ctx, edge) => `${named(nodeNameOf(ctx, edge.from))}\u2192${named(nodeNameOf(ctx, edge.to))}`;
+function projectEdge(ctx, sheet, edge) {
+  const from = ctx.store.nodes.get(edge.from);
+  const to = ctx.store.nodes.get(edge.to);
+  const negotiation = ctx.negotiationsOf(sheet.id).find((n) => n.about.kind === "edge" && n.about.id === edge.id && (n.status === "open" || n.status === "escalated"));
+  const fromWorking = from !== void 0 && ctx.agents.status(refOf(from)).running;
+  const toWorking = to !== void 0 && ctx.agents.status(refOf(to)).running;
+  const departed = [from, to].find((n) => n?.departedAt !== void 0);
+  const thing = fromWorking ? from !== void 0 ? ctx.activityNote(from.id) : void 0 : toWorking ? to !== void 0 ? ctx.activityNote(to.id) : void 0 : void 0;
+  return {
+    id: edge.id,
+    from: edge.from,
+    to: edge.to,
+    state: edge.state,
+    label: edgeLabel(ctx, edge),
+    contract: { what: edge.contract.what, terms: [...edge.contract.terms], version: edge.contract.version },
+    flow: negotiation !== void 0 ? "negotiating" : edge.state === "connected" && (fromWorking || toWorking) ? "flowing" : "none",
+    ...thing === void 0 ? {} : { flowingThing: thing },
+    ...edge.hoarded.length > 0 ? { hoarded: edge.hoarded.length } : {},
+    ...departed === void 0 ? {} : { departedName: departed.name },
+    ...negotiation === void 0 ? {} : { negotiationId: negotiation.id },
+    can: {
+      disconnect: edge.state === "connected",
+      reconnect: edge.state === "disconnected",
+      remove: true,
+      annotate: true,
+      retarget: edge.state === "cut" || edge.state === "disconnected"
+    }
+  };
+}
+var anchorLabel = (ctx, anchor3) => {
+  switch (anchor3.kind) {
+    case "captain":
+      return "\u961F\u957F";
+    case "node":
+      return named(nodeNameOf(ctx, anchor3.id ?? ""));
+    case "edge": {
+      const edge = anchor3.id === void 0 ? void 0 : ctx.store.edges.get(anchor3.id);
+      return edge === void 0 ? "\u4E00\u6839\u8FDE\u7EBF" : edgeShort(ctx, edge);
+    }
+    case "domain": {
+      const domain3 = anchor3.id === void 0 ? void 0 : ctx.store.domains.get(anchor3.id);
+      return domain3 === void 0 ? "\u4E00\u4E2A\u5708" : named(ctx.motherDomain(domain3.origin.kind === "own" ? "" : domain3.origin.from)?.name ?? domain3.name);
+    }
+  }
+};
+function projectAnnotation(ctx, annotation) {
+  const change = (id2) => {
+    const record3 = ctx.store.changes.get(id2);
+    return { id: id2, note: record3?.note ?? "" };
+  };
+  return {
+    id: annotation.id,
+    kind: annotation.kind,
+    anchor: { kind: annotation.anchor.kind, ...annotation.anchor.id === void 0 ? {} : { id: annotation.anchor.id }, label: anchorLabel(ctx, annotation.anchor) },
+    text: annotation.text,
+    ...annotation.pit === void 0 ? {} : { pit: annotation.pit },
+    ...annotation.fix === void 0 ? {} : { fix: annotation.fix },
+    status: annotation.status,
+    statusLabel: ANNOTATION_STATUS_LABEL[annotation.status],
+    replies: annotation.replies.map((r) => ({ byName: r.by === "captain" ? "\u961F\u957F" : nodeNameOf(ctx, r.by), at: r.at, text: r.text })),
+    changes: annotation.changes.map(change)
+  };
+}
+function projectNegotiation(ctx, n) {
+  const [a, b] = n.parties;
+  const state = n.status === "escalated" ? "needs-you" : n.status === "cancelled" ? "suspended" : n.status;
+  const started = Date.parse(n.startedAt);
+  const turns = n.rounds.flatMap(
+    (round) => round.turns.map((turn) => ({
+      side: turn.by === a ? "A" : "B",
+      name: nodeNameOf(ctx, turn.by),
+      text: turn.text,
+      at: turn.at
+    }))
+  );
+  return {
+    id: n.id,
+    parties: [
+      { name: nodeNameOf(ctx, a), side: "A" },
+      { name: nodeNameOf(ctx, b), side: "B" }
+    ],
+    about: { label: n.about.label },
+    state,
+    round: n.rounds.length,
+    budget: n.budget,
+    startedAt: n.startedAt,
+    elapsed: elapsedText(Number.isNaN(started) ? 0 : Date.now() - started),
+    turns,
+    ...n.outcome === void 0 ? {} : { outcome: { note: n.outcome.kind === "contract-change" ? "\u5B83\u4EEC\u6539\u4E86\u56FE\u4E0A\u7684\u4E00\u5904\u7EA6\u5B9A" : n.outcome.kind === "cognition-update" ? "\u5B83\u4EEC\u66F4\u65B0\u4E86\u7406\u89E3" : "\u8981\u4F60\u6765\u5B9A", changeId: n.outcome.changeId ?? "" } },
+    canGrant: state === "needs-you"
+  };
+}
+function projectSheet(ctx, sheetId) {
+  const sheet = ctx.store.sheets.get(sheetId);
+  if (sheet === void 0) return void 0;
+  const sheets = ctx.allSheets();
+  const index = sheets.findIndex((s) => s.id === sheet.id) + 1;
+  const domains = ctx.domainsOf(sheet.id);
+  const negotiations = ctx.negotiationsOf(sheet.id);
+  const undo = latestUndoable(ctx.store.changes, sheet.id);
+  const captainDomain = domains.find((d) => d.ownerId !== void 0 && ctx.store.nodes.get(d.ownerId)?.kind === "captain");
+  const captain = captainDomain === void 0 ? { id: `${sheet.id}/captain`, name: "", gives: "", accent: 0, origin: "own", locked: false, shape: "frame", members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] } : projectDomain(ctx, captainDomain);
+  const status = deriveSheetStatus(ctx, sheet);
+  const nodes = ctx.nodesOf(sheet.id);
+  return {
+    apiVersion: 1,
+    sheet: { id: sheet.id, name: sheet.name, purpose: sheet.purpose, version: sheet.version, status, isMother: sheet.id === MOTHER_ID, assembling: sheet.assembling },
+    statusLine: statusLineOf(ctx, sheet),
+    header: { name: sheet.name, index, total: sheets.length },
+    inherited: domains.filter((d) => d.origin.kind === "inherited").map((d) => projectDomain(ctx, d)),
+    own: domains.filter((d) => d.origin.kind === "own").map((d) => projectDomain(ctx, d)),
+    captain,
+    nodes: nodes.map((n) => projectNode(ctx, sheet, n)),
+    edges: ctx.edgesOf(sheet.id).map((e) => projectEdge(ctx, sheet, e)),
+    annotations: ctx.annotationsOf(sheet.id).map((a) => projectAnnotation(ctx, a)),
+    negotiations: negotiations.filter((n) => n.status !== "cancelled").slice(-8).map((n) => projectNegotiation(ctx, n)),
+    locks: projectLocks(ctx, sheet.id),
+    undo: undo === void 0 ? { available: false, label: "\u6CA1\u6709\u53EF\u4EE5\u64A4\u9500\u7684\u4E86" } : { available: true, label: `\u64A4\u9500\uFF1A${undo.note}` },
+    canRun: !sheet.assembling && sheet.id !== MOTHER_ID,
+    deliveries: []
+  };
+}
+function latestUndoable(changes, sheetId) {
+  let latest;
+  for (const [, change] of changes.entries()) {
+    if (change.sheetId !== sheetId || change.undoOf !== void 0 || change.supersededBy !== void 0 || !isUndoableKind(change.kind)) continue;
+    if (latest === void 0 || change.seq > latest.seq) latest = change;
+  }
+  return latest;
+}
+function projectSummary(ctx, sheet) {
+  const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === void 0);
+  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
+  const count = (state) => states.filter((s) => s === state).length;
+  const annotations = ctx.annotationsOf(sheet.id);
+  const domains = ctx.domainsOf(sheet.id);
+  const status = deriveSheetStatus(ctx, sheet);
+  return {
+    id: sheet.id,
+    name: sheet.name,
+    purpose: sheet.purpose,
+    status,
+    statusLabel: SHEET_STATUS_LABEL[status],
+    counts: {
+      working: count("working") + count("fixing"),
+      negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "open" || n.status === "escalated").length,
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length,
+      freshLessons: 0,
+      pendingPits: annotations.filter((a) => a.kind === "pit" && a.status === "open").length
+    },
+    members: nodes.map((n) => ({ name: n.name, duty: n.duty })),
+    domains: domains.filter((d) => d.origin.kind === "own").length,
+    inherited: domains.filter((d) => d.origin.kind === "inherited").length,
+    openedAt: sheet.openedAt ?? sheet.updatedAt,
+    isMother: sheet.id === MOTHER_ID,
+    // 母体没有队长（只有定义表，没有锁、没有活），负荷就是 ok——不是说它没事，是它没这个概念。
+    captain: sheet.id === MOTHER_ID ? { unreadReports: 0, openDelegations: 0, silenceSeconds: 0, level: "ok" } : ctx.captainLoadOf(sheet.id)
+  };
+}
+
+// ../core/src/kernel.ts
+var SAFE_SHEET_ID = /^[a-z][a-z0-9]*$/;
+var randomPart = () => globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 10);
+var newId = (prefix) => `${prefix}-${randomPart()}`;
+var MARKER_LEADING = /^\[(?:对话|批注 #[^\]]+|商量 #[^\]]+|理解更新 #[^\]]+|任务单 #[^\]]+|交来|通知)\]\s*/;
+var systemClock = { now: () => (/* @__PURE__ */ new Date()).toISOString() };
+var quietLog = { info: () => {
+}, warn: () => {
+}, error: () => {
+} };
+function allOf(table) {
+  const out = [];
+  for (const [, record3] of table.entries()) out.push(record3);
+  return out;
+}
+var Kernel = class {
+  store;
+  agents;
+  clock;
+  log;
+  listeners = /* @__PURE__ */ new Set();
+  /** 每张图纸一条串行的队。 */
+  queues = /* @__PURE__ */ new Map();
+  indexes = /* @__PURE__ */ new Map();
+  /** 反查：这位队员在哪些圈（persistence §1.1）。 */
+  nodeDomains = /* @__PURE__ */ new Map();
+  nodeBySession = /* @__PURE__ */ new Map();
+  /** 队员刚才在干什么（一句话，角标后面跟着）。 */
+  activity = /* @__PURE__ */ new Map();
+  /** 这位队员上次干完一轮（running → idle）的时刻。督察队长的静默用（§3.9）。只在内存里：
+   *  它只在“还有没读的回报”时才有意义，重启后没未读的就不算；有未读的从重启起算，偏保守、不冤枉人。 */
+  lastTurnEndAt = /* @__PURE__ */ new Map();
+  /** 每张图纸的队长上次报“过载 / 缓解”的级别和时刻（§3.9 不刷屏）。 */
+  loadReported = /* @__PURE__ */ new Map();
+  /** 这位队员的会话里，内核加的几句说明（遇到了问题之类）。 */
+  systemNotes = /* @__PURE__ */ new Map();
+  /** 这位队员的会话里见到过的最大 seq：系统说明拿它加一小步排进对话（契约 §12.2 混排）。 */
+  lastSeq = /* @__PURE__ */ new Map();
+  /** 同一个 seq 底数上几句说明的先后（各加千分之几，不撞车）。 */
+  noteTicks = /* @__PURE__ */ new Map();
+  hostTools = [];
+  offs = [];
+  started = false;
+  ctx;
+  constructor(options) {
+    this.store = options.store;
+    this.agents = options.agents;
+    this.clock = options.clock ?? systemClock;
+    this.log = options.log ?? quietLog;
+    const self = this;
+    this.ctx = {
+      store: this.store,
+      agents: this.agents,
+      get availableTools() {
+        return self.hostTools;
+      },
+      activityNote: (nodeId) => self.activity.get(nodeId),
+      nodesOf: (sheetId) => self.listIndexed(sheetId, "nodes"),
+      edgesOf: (sheetId) => self.listIndexed(sheetId, "edges"),
+      domainsOf: (sheetId) => self.listIndexed(sheetId, "domains"),
+      annotationsOf: (sheetId) => self.listIndexed(sheetId, "annotations"),
+      negotiationsOf: (sheetId) => self.listIndexed(sheetId, "negotiations"),
+      tasksOf: (sheetId) => self.listIndexed(sheetId, "tasks"),
+      captainLoadOf: (sheetId) => self.captainLoadOf(sheetId),
+      domainsOfNode: (nodeId) => (self.nodeDomains.get(nodeId) ?? []).map((id2) => self.store.domains.get(id2)),
+      motherDomain: (id2) => allOf(self.store.mother).find((r) => r.kind === "domain" && r.id === id2),
+      allSheets: () => allOf(self.store.sheets).sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt))
+    };
+  }
+  // ================================================================
+  // 启动
+  // ================================================================
+  /** 启动：游标、母体、索引、没办完的改动、队员那边的动静。只该跑一次。 */
+  async start() {
+    if (this.started) return;
+    this.started = true;
+    if (this.store.meta.get("cursor") === void 0) await this.store.meta.put("cursor", { kind: "cursor", seq: 0 });
+    await this.ensureMother();
+    this.rebuildIndexes();
+    await this.recover();
+    this.hostTools = await this.agents.availableTools();
+    this.offs.push(
+      this.agents.events.onStatus((sessionId, status) => this.onAgentStatus(sessionId, status)),
+      this.agents.events.onMessage((sessionId, message) => this.onAgentMessage(sessionId, message)),
+      this.agents.events.onError((sessionId, problem) => this.onAgentError(sessionId, problem))
+    );
+    for (const edge of allOf(this.store.edges)) {
+      if (edge.state === "connected" && edge.hoarded.length > 0) await this.deliverHoarded(edge);
+    }
+    await this.redeliverUnconfirmed();
+    this.auditLocks();
+  }
+  /** 重启时查一遍锁有没有撞车：同一把锁被两件活持有是数据出错。只报，不改（改就是猜）。 */
+  auditLocks() {
+    const byKey = /* @__PURE__ */ new Map();
+    for (const [, task] of this.store.tasks.entries()) {
+      for (const lease of task.leases) {
+        const key = `${lease.kind}:${lease.target}`;
+        byKey.set(key, [...byKey.get(key) ?? [], task]);
+      }
+    }
+    let collisions = 0;
+    for (const [key, holders] of byKey) {
+      if (holders.length < 2) continue;
+      collisions += 1;
+      this.log.error(`kernel: lock ${key} is held by ${holders.length} tasks (${holders.map((t) => `${t.id} \u2192 ${t.assignee}`).join(", ")}); data is inconsistent, not auto-fixing`);
+    }
+    if (collisions > 0) this.log.error(`kernel: ${collisions} lock(s) have more than one holder after restart; the sheet shows the first holder only`);
+  }
+  /**
+   * 重启时把“拿着锁、却没确认任务单送到”的活重发一遍（hypergraph-model §2.10 第 6 条）。
+   *
+   * 确定的信号：delivery 是 delivered、promptMessageId 是空的——发成功了才会记回执。
+   * 分不清是“没发出去”还是“发出去了但回执没记”，所以不猜：重发。重复一张任务单最坏是队员
+   * 看到两遍；占着锁、人却不知道有活，才是真会卡死队伍的错。
+   * 重发还送不到的：标没做成、放锁、出声，让等着的接上——不悄悄留着。
+   */
+  async redeliverUnconfirmed() {
+    const bySheet = /* @__PURE__ */ new Map();
+    for (const [, task] of this.store.tasks.entries()) {
+      if (task.delivery !== "delivered" || task.promptMessageId !== void 0) continue;
+      bySheet.set(task.sheetId, [...bySheet.get(task.sheetId) ?? [], task]);
+    }
+    for (const [sheetId, tasks] of bySheet) {
+      const sheet = this.store.sheets.get(sheetId);
+      if (sheet === void 0) continue;
+      await this.enqueue(sheetId, async () => {
+        for (const stale of tasks) {
+          const task = this.store.tasks.get(stale.id);
+          if (task === void 0 || task.delivery !== "delivered" || task.promptMessageId !== void 0) continue;
+          this.log.warn(`kernel: task ${task.id} was marked delivered but its prompt was never confirmed; sending again`);
+          const assignee = this.store.nodes.get(task.assignee);
+          try {
+            if (assignee?.sessionId === void 0) throw new Error("the assignee has no session");
+            const sent = await this.agents.send(refOf(assignee), `${markerText({ kind: "task", id: task.id })} ${task.title}
+\u505A\u4EC0\u4E48\uFF1A${task.brief.what}
+\u7ED9\u8C01\uFF1A${task.brief.forWhom}
+\u6700\u5728\u4E4E\uFF1A${task.brief.caresMost}`, { kind: "task", id: task.id });
+            await this.store.tasks.update(task.id, (t) => ({ ...t, promptMessageId: sent.messageId }));
+          } catch (error123) {
+            this.log.error(`kernel: task ${task.id} could not be redelivered to ${assignee?.name ?? "its assignee"}: ${String(error123)}`);
+            const failed = { ...task, delivery: "done", outcome: "failed", note: "\u91CD\u542F\u540E\u4EFB\u52A1\u5355\u8FD8\u662F\u6CA1\u9001\u5230\u961F\u5458\u624B\u91CC", leases: [], updatedAt: this.clock.now() };
+            await this.commitFlowInQueue(sheet, { kind: "system" }, "task.done", say("\u4E07\u795E\u6BBF", "\u4E00\u4EF6\u6D3B\u6CA1\u9001\u5230", task.title, `${excerpt(task.title)}\u91CD\u542F\u540E\u8FD8\u662F\u6CA1\u9001\u5230`), [{ table: "tasks", key: task.id, value: failed }]);
+          }
+        }
+        await this.wakeQueue(sheet);
+      });
+    }
+    if (bySheet.size > 0) this.log.info(`kernel: re-sent unconfirmed task prompts on ${bySheet.size} sheet(s)`);
+  }
+  dispose() {
+    for (const off of this.offs) off();
+    this.offs = [];
+    this.listeners.clear();
+  }
+  async ensureMother() {
+    if (this.store.sheets.get(MOTHER_ID) !== void 0) return;
+    const now = this.clock.now();
+    const skills = await this.agents.listSkills();
+    await this.store.sheets.put(MOTHER_ID, motherSheet(now));
+    for (const record3 of initialMotherRecords(skills)) await this.store.mother.put(motherKey(record3), record3);
+    this.log.info("kernel: mother created");
+  }
+  indexesOf(sheetId) {
+    let ix = this.indexes.get(sheetId);
+    if (ix === void 0) {
+      ix = { nodes: /* @__PURE__ */ new Set(), edges: /* @__PURE__ */ new Set(), domains: /* @__PURE__ */ new Set(), annotations: /* @__PURE__ */ new Set(), negotiations: /* @__PURE__ */ new Set(), tasks: /* @__PURE__ */ new Set() };
+      this.indexes.set(sheetId, ix);
+    }
+    return ix;
+  }
+  listIndexed(sheetId, table) {
+    const out = [];
+    for (const key of this.indexesOf(sheetId)[table]) {
+      const record3 = this.store[table].get(key);
+      if (record3 !== void 0) out.push(record3);
+    }
+    return out;
+  }
+  /** 启动时扫一遍各表，把索引立起来（图纸只有几十个元素，扫得起）。 */
+  rebuildIndexes() {
+    this.indexes.clear();
+    this.nodeDomains.clear();
+    this.nodeBySession.clear();
+    const tables = ["nodes", "edges", "domains", "annotations", "negotiations", "tasks"];
+    for (const table of tables) {
+      const rows = this.store[table].entries();
+      for (const [key, record3] of rows) {
+        this.indexesOf(record3.sheetId)[table].add(key);
+        if (table === "nodes" && record3.sessionId !== void 0) this.nodeBySession.set(record3.sessionId, record3);
+        if (table === "domains") for (const member of record3.members ?? []) this.indexNodeDomain(member.nodeId, key);
+      }
+    }
+  }
+  indexNodeDomain(nodeId, domainId) {
+    const list = this.nodeDomains.get(nodeId) ?? [];
+    if (!list.includes(domainId)) list.push(domainId);
+    this.nodeDomains.set(nodeId, list);
+  }
+  // ================================================================
+  // 没办完的改动（persistence §5.2）：先记后写，写到一半崩了，重启时补齐或标出来
+  // ================================================================
+  async recover() {
+    const pending = allOf(this.store.changes).filter((c) => c.applied !== true).sort((a, b) => a.seq - b.seq);
+    for (const change of pending) {
+      const state = this.inspectWrites(change);
+      if (state === "after") {
+        await this.store.changes.update(change.id, (c) => ({ ...c, applied: true }));
+        this.log.info(`kernel: change ${change.id} had landed; marked done`);
+      } else if (state === "before") {
+        await this.applyWrites(change.after);
+        await this.store.changes.update(change.id, (c) => ({ ...c, applied: true }));
+        this.log.info(`kernel: change ${change.id} was recorded but not applied; applied now`);
+      } else {
+        await this.store.changes.update(change.id, (c) => ({ ...c, applied: "unknown" }));
+        this.log.error(`kernel: change ${change.id} is half applied and cannot be told apart; left as unknown`);
+      }
+    }
+    if (pending.length > 0) this.rebuildIndexes();
+  }
+  /** 各表现在是改之前的样子、改之后的样子，还是分不出来。 */
+  inspectWrites(change) {
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    let sawBefore = 0;
+    let sawAfter = 0;
+    for (let i = 0; i < change.after.length; i++) {
+      const after = change.after[i];
+      const before = change.before[i];
+      const current = this.store[after.table].get(after.key);
+      if (same(current, after.value)) sawAfter += 1;
+      else if (same(current, before?.value)) sawBefore += 1;
+      else return "unknown";
+    }
+    return sawBefore > 0 ? "before" : "after";
+  }
+  async applyWrites(writes) {
+    for (const write of writes) {
+      if (write.value === void 0) await this.store[write.table].delete(write.key);
+      else await this.store[write.table].put(write.key, write.value);
+    }
+  }
+  async beforeOf(writes, inheritFrom) {
+    return writes.map((w) => {
+      const inherited = inheritFrom?.before.find((b) => b.table === w.table && b.key === w.key);
+      const current = inherited !== void 0 ? inherited.value : this.store[w.table].get(w.key);
+      return { table: w.table, key: w.key, ...current === void 0 ? {} : { value: current } };
+    });
+  }
+  // ================================================================
+  // 通道要的三样：读、命令、订阅
+  // ================================================================
+  subscribe(listener) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  emit(push) {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(push);
+      } catch (error123) {
+        this.log.warn(`kernel: a push listener threw: ${String(error123)}`);
+      }
+    }
+  }
+  async read(op, args) {
+    switch (op) {
+      case "listSheets":
+        return this.ctx.allSheets().map((s) => projectSummary(this.ctx, s));
+      case "getSheet":
+        return this.requireView(args["id"]);
+      case "listDeliveries":
+        return [];
+      case "getConversation":
+        return this.readConversation(args);
+      case "getNode": {
+        const view = this.requireView(args["sheetId"]);
+        const node3 = this.requireNode(args["sheetId"], args["nodeId"]);
+        const nodeView = view.nodes.find((n) => n.id === node3.id);
+        if (nodeView === void 0) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
+        const detail = {
+          view: nodeView,
+          cognition: node3.cognition.filter((c) => !c.undone).map(({ at: at2, because, changed }) => ({ at: at2, because, changed })),
+          tools: node3.tools.map((t) => ({ name: toolLabel(t), present: this.hostTools.includes(t) }))
+        };
+        return detail;
+      }
+      case "getNegotiation": {
+        const n = this.store.negotiations.get(args["id"] ?? "");
+        if (n === void 0) throw new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+        const view = projectNegotiation(this.ctx, n);
+        return view;
+      }
+      case "getLog":
+        return this.readLog(args);
+      case "getAnnotations": {
+        const annotations = this.requireView(args["sheetId"]).annotations;
+        return annotations;
+      }
+      case "getMother":
+        return this.readMother();
+      case "previewDepart": {
+        const node3 = this.requireNode(args["sheetId"], args["nodeId"]);
+        const edges = this.ctx.edgesOf(node3.sheetId).filter((e) => e.from === node3.id || e.to === node3.id);
+        const others = this.ctx.nodesOf(node3.sheetId).filter((n) => n.id !== node3.id && n.kind !== "captain" && n.departedAt === void 0);
+        const preview = { pendingTasks: 0, edgesAffected: edges.length, keepDays: 30, handOverOptions: others.map((n) => ({ id: n.id, name: n.name })) };
+        return preview;
+      }
+      case "previewChange": {
+        const change = this.store.changes.get(args["changeId"] ?? "");
+        if (change === void 0) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4E00\u5904\u6539\u52A8\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+        return { beforeText: this.describeWrites(change.before), afterText: this.describeWrites(change.after), note: change.note };
+      }
+      case "getPhraseBook": {
+        const book = {
+          annotate: ["\u5B57\u592A\u591A", "\u6362\u4E2A\u8BF4\u6CD5", "\u8FD9\u4E00\u5757\u4E0D\u8981\u4E86", "\u91CD\u753B"],
+          talk: ["\u4F60\u73B0\u5728\u5728\u505A\u4EC0\u4E48\uFF1F", "\u63D0\u4E00\u4E2A\u65B0\u8981\u6C42", "\u8BA9\u5B83\u6539\u56DE\u6765"],
+          negotiate: ["\u8BA9\u5B83\u4EEC\u7EE7\u7EED", "\u6211\u6765\u5B9A", "\u5148\u505C\u4E0B"]
+        };
+        return [...book[args["context"]] ?? book.talk];
+      }
+      case "listVersions": {
+        const sheet = this.store.sheets.get(args["sheetId"] ?? "");
+        if (sheet === void 0) throw new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
+        const majors = allOf(this.store.changes).filter((c) => c.sheetId === sheet.id && isMajor(c.kind)).sort((a, b) => a.seq - b.seq);
+        let version3 = sheet.version - majors.length;
+        return majors.map((c) => ({ version: version3 += 1, at: c.at, note: c.note }));
+      }
+      default:
+        throw notDone();
+    }
+  }
+  requireView(sheetId) {
+    if (sheetId === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8BF4\u7684\u662F\u54EA\u5F20\u56FE\u7EB8", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u5F20");
+    const view = projectSheet(this.ctx, sheetId);
+    if (view === void 0) throw new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
+    return view;
+  }
+  requireNode(sheetId, nodeId) {
+    if (sheetId === void 0 || nodeId === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8BF4\u7684\u662F\u54EA\u4F4D\u961F\u5458", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+    const node3 = this.store.nodes.get(nodeId);
+    if (node3 === void 0 || node3.sheetId !== sheetId) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
+    return node3;
+  }
+  requireEdge(sheetId, edgeId) {
+    const edge = edgeId === void 0 ? void 0 : this.store.edges.get(edgeId);
+    if (edge === void 0 || edge.sheetId !== sheetId) throw new KernelError("edge-missing", "\u8FD9\u6839\u7EBF\u4E0D\u5728\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
+    return edge;
+  }
+  requireDomain(sheetId, domainId) {
+    const domain3 = domainId === void 0 ? void 0 : this.store.domains.get(domainId);
+    if (domain3 === void 0 || domain3.sheetId !== sheetId) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4E2A\u5708\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
+    return domain3;
+  }
+  requireAnnotation(sheetId, annotationId) {
+    const record3 = annotationId === void 0 ? void 0 : this.store.annotations.get(annotationId);
+    if (record3 === void 0 || record3.sheetId !== sheetId) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u6761\u6279\u6CE8\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
+    return record3;
+  }
+  requireNegotiation(sheetId, negotiationId) {
+    const record3 = negotiationId === void 0 ? void 0 : this.store.negotiations.get(negotiationId);
+    if (record3 === void 0 || record3.sheetId !== sheetId) throw new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+    return record3;
+  }
+  requireTask(sheetId, taskId) {
+    const record3 = taskId === void 0 ? void 0 : this.store.tasks.get(taskId);
+    if (record3 === void 0 || record3.sheetId !== sheetId) throw new KernelError("unknown", "\u8FD9\u4EF6\u6D3B\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+    return record3;
+  }
+  /** 一笔改动动了什么，说成人话（“连线「甲」→「乙」：先断开、批注「…」：在改”）。 */
+  describeWrites(writes) {
+    if (writes.length === 0) return "\uFF08\u6CA1\u6709\u4E1C\u897F\uFF09";
+    const words = { sheets: "\u8FD9\u5F20\u56FE\u7EB8", nodes: "\u961F\u5458", edges: "\u8FDE\u7EBF", domains: "\u5708", annotations: "\u6279\u6CE8", negotiations: "\u4E00\u573A\u5546\u91CF", tasks: "\u4E00\u4EF6\u6D3B", mother: "\u6BCD\u4F53", roles: "\u89D2\u8272" };
+    const states = { connected: "\u63A5\u7740", disconnected: "\u5148\u65AD\u5F00", cut: "\u65AD\u5728\u539F\u5730" };
+    const statuses = { pending: "\u5F85\u770B", fixing: "\u5728\u6539", done: "\u6539\u597D\u4E86", cancelled: "\u7B97\u4E86", open: "\u8E29\u4E86", filled: "\u586B\u597D\u4E86", returned: "\u5DF2\u4EA4\u56DE\u6BCD\u4F53" };
+    const deliveries = { "waiting-lock": "\u5728\u7B49\u9501", delivered: "\u5DF2\u6295\u9012", running: "\u5728\u5E72", done: "\u5DF2\u5B8C\u6210", shelved: "\u5148\u653E\u7740" };
+    return writes.map((w) => {
+      if (w.value === void 0) return `${words[w.table]}\uFF08\u53BB\u6389\uFF09`;
+      const record3 = w.value;
+      let who = record3.name !== void 0 ? named(record3.name) : record3.title !== void 0 ? `\u300C${record3.title}\u300D` : "";
+      if (w.table === "edges" && record3.from !== void 0) who = this.edgeShort({ from: record3.from, to: record3.to ?? "" });
+      const detail = typeof record3.state === "string" ? states[record3.state] : typeof record3.delivery === "string" ? deliveries[record3.delivery] : typeof record3.status === "string" ? statuses[record3.status] : void 0;
+      return `${words[w.table]}${who}${detail !== void 0 ? `\uFF1A${detail}` : ""}`;
+    }).join("\u3001");
+  }
+  readMother() {
+    const domains = [];
+    const skills = [];
+    const lessons = [];
+    for (const record3 of allOf(this.store.mother)) {
+      if (record3.kind === "domain") {
+        domains.push({
+          id: record3.id,
+          name: record3.name,
+          gives: record3.gives,
+          settings: record3.adjustable.map((spec) => ({
+            key: spec.key,
+            label: spec.label,
+            value: spec.choices?.[0]?.value ?? spec.min ?? 0,
+            kind: spec.kind,
+            ...spec.unit === void 0 ? {} : { unit: spec.unit },
+            ...spec.min === void 0 ? {} : { min: spec.min },
+            ...spec.max === void 0 ? {} : { max: spec.max },
+            ...spec.choices === void 0 ? {} : { choices: spec.choices },
+            scope: spec.scope,
+            locked: true
+          }))
+        });
+      } else if (record3.kind === "skill") {
+        skills.push({ id: record3.id, name: record3.name, description: record3.description, source: record3.source });
+      } else if (record3.kind === "lesson" && !record3.deprecated) {
+        lessons.push({ id: record3.id, pit: record3.pit, fix: record3.fix, fromSheetName: this.store.sheets.get(record3.fromSheet)?.name ?? "\u4E00\u652F\u961F\u4F0D", usedBy: record3.usedBy.map((u) => ({ sheetName: this.store.sheets.get(u.sheetId)?.name ?? "\u4E00\u652F\u961F\u4F0D", how: u.how })), version: record3.version });
+      }
+    }
+    return { domains, lessons, newLessonCount: 0, skills, captains: this.captainLoads() };
+  }
+  readLog(args) {
+    const sheetId = args["sheetId"];
+    if (sheetId === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8BF4\u7684\u662F\u54EA\u5F20\u56FE\u7EB8", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u5F20");
+    const fromSeq = Number(args["fromSeq"] ?? 0);
+    return allOf(this.store.changes).filter((c) => c.sheetId === sheetId && c.seq > fromSeq).sort((a, b) => a.seq - b.seq).map((c) => ({ at: c.at, text: c.note, kind: logKindOf(c.kind) }));
+  }
+  /** 对话面板要的东西。队员说的话在宿主的会话日志里，内核只在这里把它们和自己的几句说明拼起来。 */
+  async readConversation(args) {
+    let target;
+    try {
+      target = JSON.parse(args["target"] ?? "");
+    } catch {
+      throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8981\u8DDF\u8C01\u8BF4\u8BDD", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+    }
+    const node3 = this.resolveTarget(args["sheetId"], target);
+    const page = await this.conversationOf(node3, args["beforeMessageId"] ?? args["before"]);
+    const ownView = this.requireView(node3.sheetId);
+    const nodeView = ownView.nodes.find((n) => n.id === node3.id);
+    const conversation = {
+      conversationId: this.conversationIdOf(node3),
+      title: target.kind === "domain" ? this.store.domains.get(target.id)?.name ?? node3.name : node3.name,
+      subtitle: node3.kind === "captain" && node3.sheetId === args["sheetId"] ? "\u8FD9\u4E2A\u9879\u76EE\u7684\u603B\u7BA1\uFF0C\u5E2E\u4F60\u5F20\u7F57\u5168\u961F" : node3.duty,
+      // 读取快照的状态保持对象形（§12.2）；推送里的 status 才是字符串。
+      ...nodeView === void 0 ? {} : { status: { state: nodeView.badge.state, note: nodeView.badge.note } },
+      messages: page.messages.map(({ seq: _seq, ...m }) => m),
+      more: page.more,
+      requirements: node3.requirements.map(({ text, at: at2, fresh }) => ({ text, at: at2, fresh })),
+      quickReplies: ["\u4F60\u73B0\u5728\u5728\u505A\u4EC0\u4E48\uFF1F", "\u63D0\u4E00\u4E2A\u65B0\u8981\u6C42", "\u8BA9\u5B83\u6539\u56DE\u6765"],
+      canSend: (nodeView?.can.talk ?? false) && node3.sessionId !== void 0
+    };
+    return conversation;
+  }
+  /**
+   * 对话目标 → 那位队员（§12.2、§12.4）。队长就是这张图纸的队长；圈有圈主找圈主，
+   * 没有圈主找母体队长——不悄悄改派给这张图纸的队长。
+   */
+  resolveTarget(sheetId, target) {
+    if (sheetId === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u4F60\u8BF4\u7684\u662F\u54EA\u5F20\u56FE\u7EB8", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u5F20");
+    if (target.kind === "node") return this.requireNode(sheetId, target.id);
+    if (target.kind === "captain") {
+      const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
+      if (captain === void 0) throw new KernelError("assembling", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
+      return captain;
+    }
+    const domain3 = this.requireDomain(sheetId, target.id);
+    if (domain3.ownerId !== void 0) return this.requireNode(sheetId, domain3.ownerId);
+    return this.motherCaptain();
+  }
+  /**
+   * 母体队长：看管母体定义的万神殿队伍的队长（§12.4、ADR-008）。是谁记在 meta 里
+   * （部署把队伍搬进来时指定，不硬编码名字或编号）；万神殿图纸上的队长入口和
+   * 项目图纸的圈入口指向同一段会话。还没就位就如实说，不虚报送达。
+   */
+  motherCaptain() {
+    const meta5 = this.store.meta.get("motherCaptain");
+    const captain = meta5?.kind === "mother-captain" ? this.store.nodes.get(meta5.nodeId) : void 0;
+    if (captain === void 0 || captain.kind !== "captain" || captain.departedAt !== void 0) {
+      throw new KernelError("assembling", "\u6682\u65F6\u627E\u4E0D\u5230\u8D1F\u8D23\u8FD9\u9879\u672C\u4E8B\u7684\u961F\u5458", "\u4F60\u7684\u8BDD\u6CA1\u4E22\uFF1A\u7B49\u4E00\u4F1A\u513F\u518D\u8BF4\u4E00\u6B21\uFF1B\u8FD8\u4E0D\u884C\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55");
+    }
+    return captain;
+  }
+  /**
+   * 指定母体队长（部署把万神殿队伍搬进来时调一次）。已经指定过就是空操作——
+   * 第一位是看管母体定义的那位，不被后来的队伍悄悄顶替。
+   */
+  designateMotherCaptain(nodeId) {
+    const node3 = this.store.nodes.get(nodeId);
+    if (node3 === void 0 || node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u6BCD\u4F53\u961F\u957F\u5F97\u662F\u4E00\u4F4D\u961F\u957F", "\u770B\u770B\u961F\u4F0D\u6863\u6848"));
+    const existing = this.store.meta.get("motherCaptain");
+    if (existing?.kind === "mother-captain") {
+      if (existing.nodeId !== nodeId) this.log.warn(`kernel: mother captain stays ${existing.nodeId}; ignored ${nodeId}`);
+      return Promise.resolve();
+    }
+    return this.store.meta.put("motherCaptain", { kind: "mother-captain", nodeId }).then(() => {
+      this.log.info(`kernel: mother captain is ${nodeId}`);
+    });
+  }
+  /** 一段真实会话的编号（§12.5）：有原生会话就用它的编号，各入口相同；还没出生先拿队员编号顶，出生换了原生会话就换编号。 */
+  conversationIdOf(node3) {
+    return node3.sessionId ?? `unborn:${node3.id}`;
+  }
+  /**
+   * 翻一页对话。带 beforeMessageId 时往前翻，游标找不到如实报错（不悄悄退回第一页）；
+   * 返回这一页（最多 limit 条，从旧到新）和“前面还有没有”。
+   * 系统说明和会话消息按同一顺序混排、同一个游标翻页（§12.2）：说明拿它出生时会话里
+   * 最新的 seq 加一小步，排在说它那句话之后、下一句之前。
+   */
+  async conversationOf(node3, beforeMessageId, limit = 50) {
+    const notes = this.systemNotes.get(node3.id) ?? [];
+    let spoken = [];
+    if (node3.sessionId !== void 0) {
+      const all = await this.agents.conversation(refOf(node3), { limit: Number.MAX_SAFE_INTEGER });
+      const maxSeq = all.reduce((max, m) => Math.max(max, m.seq ?? 0), 0);
+      if (maxSeq > (this.lastSeq.get(node3.id) ?? 0)) this.lastSeq.set(node3.id, maxSeq);
+      spoken = all.filter((m) => m.text.trim() !== "").map((m) => ({ ...m, text: m.by === "user" ? m.text.replace(MARKER_LEADING, "") : m.text }));
+    }
+    const merged = [...spoken, ...notes].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+    if (beforeMessageId !== void 0 && beforeMessageId !== "") {
+      const at2 = merged.findIndex((m) => m.id === beforeMessageId);
+      if (at2 === -1) throw new KernelError("unknown", "\u7FFB\u4E0D\u5230\u90A3\u4E00\u9875\u4E86", "\u56DE\u5230\u6700\u65B0\u7684\u5BF9\u8BDD\u518D\u6765");
+      const start = Math.max(0, at2 - limit);
+      return { messages: merged.slice(start, at2), more: start > 0 };
+    }
+    const messages = merged.slice(-limit);
+    return { messages, more: merged.length > messages.length };
+  }
+  /** 系统说明排在哪：会话里最新一句之后一小步；同一底数上几句说明依次再挪一小步。 */
+  async noteSeqFor(node3) {
+    let base = this.lastSeq.get(node3.id);
+    if (base === void 0) {
+      base = 0;
+      if (node3.sessionId !== void 0) {
+        try {
+          const latest = await this.agents.conversation(refOf(node3), { limit: 1 });
+          base = latest.at(-1)?.seq ?? 0;
+        } catch (error123) {
+          this.log.warn(`kernel: could not place a note in ${node3.id}'s conversation: ${String(error123)}`);
+        }
+      }
+      this.lastSeq.set(node3.id, base);
+    }
+    const entry = this.noteTicks.get(node3.id);
+    const tick = entry !== void 0 && entry.base === base ? entry.tick + 1 : 1;
+    this.noteTicks.set(node3.id, { base, tick });
+    return base + Math.min(tick, 999) / 1e3;
+  }
+  // ================================================================
+  // 命令：每张图纸一条队，按到的顺序办
+  // ================================================================
+  enqueue(sheetId, task) {
+    const tail = this.queues.get(sheetId) ?? Promise.resolve();
+    const run = tail.then(task, task);
+    this.queues.set(sheetId, run.catch(() => {
+    }));
+    return run;
+  }
+  async command(envelope) {
+    const sheet = this.store.sheets.get(envelope.sheetId);
+    if (sheet === void 0) return this.fail(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    if (sheet.id === MOTHER_ID) return this.fail(new KernelError("locked", "\u6BCD\u4F53\u53EA\u80FD\u770B\uFF0C\u4E0D\u80FD\u76F4\u63A5\u6539", "\u60F3\u6539\uFF0C\u8DDF\u4E07\u795E\u6BBF\u8BF4"));
+    return this.enqueue(sheet.id, async () => {
+      try {
+        const plan = await this.planOf(envelope, sheet);
+        if (plan === void 0) throw notDone();
+        return await this.commit(sheet, envelope, plan);
+      } catch (error123) {
+        return this.fail(error123);
+      }
+    });
+  }
+  fail(error123) {
+    if (error123 instanceof KernelError) {
+      return { ok: false, error: { code: error123.code, message: error123.message, ...error123.whatYouCanDo === void 0 ? {} : { whatYouCanDo: error123.whatYouCanDo } } };
+    }
+    this.log.error(`kernel: command failed: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+    return { ok: false, error: { code: "unknown", message: "\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF0C\u5B83\u4EEC\u6B63\u5728\u6574\u7406", whatYouCanDo: "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } };
+  }
+  /** 下一步该记几号。游标在 meta 里，不用时间戳（时钟会倒）。 */
+  async nextSeq() {
+    const meta5 = await this.store.meta.update("cursor", (c) => c.kind === "cursor" ? { ...c, seq: c.seq + 1 } : c);
+    return meta5.kind === "cursor" ? meta5.seq : 0;
+  }
+  /**
+   * 记一笔、写各表、标做完（persistence §5.2 的次序，一步都不省）：
+   *   1. 游标 +1，得到编号；
+   *   2. 先把改动记下来（applied: false），带上改之前、改之后每条记录的样子；
+   *   3. 一张表一张表地写，每一笔落了盘才写下一笔；
+   *   4. 再标 applied: true；
+   *   5. 推送、办后面的事。
+   * 必须在图纸的队里跑。
+   */
+  async commit(sheet, envelope, planOrFactory) {
+    const seq = await this.nextSeq();
+    const changeId = `${sheet.id}_${seq}`;
+    const plan = typeof planOrFactory === "function" ? planOrFactory(changeId) : planOrFactory;
+    if (plan.beforeCommit !== void 0) await plan.beforeCommit();
+    const at2 = this.clock.now();
+    const undoable = plan.undoable ?? (isUndoableKind(plan.kind) && !FLOW.has(plan.kind));
+    const writes = [...plan.writes, { table: "sheets", key: sheet.id, value: { ...sheet, version: sheet.version + (isMajor(plan.kind) ? 1 : 0), updatedAt: at2 } }];
+    let mergedInto;
+    if (plan.mergeKey !== void 0) {
+      const top = latestUndoable(this.store.changes, sheet.id);
+      if (top !== void 0 && top.kind === plan.kind && this.mergeKeyOf(top) === plan.mergeKey) mergedInto = top;
+    }
+    const change = {
+      id: changeId,
+      sheetId: sheet.id,
+      seq,
+      at: at2,
+      by: plan.by,
+      kind: plan.kind,
+      before: await this.beforeOf(writes, mergedInto),
+      after: writes,
+      command: { commandId: envelope.commandId, type: envelope.type },
+      note: plan.said.text,
+      ...plan.undoOf === void 0 ? {} : { undoOf: plan.undoOf },
+      applied: false
+    };
+    await this.store.changes.put(changeId, change);
+    await this.applyWrites(writes);
+    await this.store.changes.update(changeId, (c) => ({ ...c, applied: true }));
+    this.rebuildIndexes();
+    if (mergedInto !== void 0) await this.store.changes.update(mergedInto.id, (c) => ({ ...c, supersededBy: changeId }));
+    const echo = typeof plan.echo === "function" ? plan.echo() : plan.echo;
+    const receipt = { ok: true, changeId, note: plan.said.text, parts: plan.said.parts, ...echo === void 0 ? {} : { echo } };
+    this.pushChange(sheet.id, { id: changeId, note: plan.said.text, undoable, parts: plan.said.parts }, FLOW.has(plan.kind) ? [] : void 0);
+    if (plan.toast) this.emit({ kind: "toast", sheetId: sheet.id, changeId, text: plan.toast === true ? plan.said.text : plan.toast, undoable, parts: plan.said.parts });
+    if (plan.after !== void 0) {
+      try {
+        await plan.after();
+      } catch (error123) {
+        this.log.warn(`kernel: after-commit step of ${changeId} failed: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+        const message = error123 instanceof KernelError ? error123.message : "\u6709\u4E00\u53E5\u8BDD\u6CA1\u9001\u5230";
+        this.emit({ kind: "error", sheetId: sheet.id, error: { code: "unknown", message: `${plan.said.text}\uFF0C\u4F46${message}`, whatYouCanDo: "\u518D\u8BD5\u4E00\u6B21\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } });
+      }
+    }
+    return receipt;
+  }
+  /** 改动落盘之后告诉界面：整份图纸、总目录、状态栏。 */
+  pushChange(sheetId, change, changes) {
+    const sheet = this.store.sheets.get(sheetId);
+    const view = projectSheet(this.ctx, sheetId);
+    if (sheet === void 0 || view === void 0) return;
+    this.emit({ kind: "sheet.changed", sheetId, view, changes: changes ?? (change === void 0 ? [] : [change]) });
+    this.emit({ kind: "sheet.list", sheets: this.ctx.allSheets().map((s) => projectSummary(this.ctx, s)) });
+    this.emit({ kind: "sheet.status", sheetId, status: view.sheet.status, statusLine: view.statusLine });
+  }
+  mergeKeyOf(change) {
+    if (change.kind !== "layout.node-moved") return void 0;
+    const first = change.after.find((w) => w.table === "nodes");
+    return first === void 0 ? void 0 : `move:${first.key}`;
+  }
+  // ================================================================
+  // 每条命令办成什么样（contracts.md 第 3 节）。没做的如实回“还没做好”。
+  // ================================================================
+  async planOf(envelope, sheet) {
+    const by = { kind: "user" };
+    const sheetId = sheet.id;
+    switch (envelope.type) {
+      // ---------- 图纸 ----------
+      case "sheet.open":
+        return () => ({ kind: "sheet.opened", by, said: say("\u4F60", "\u6253\u5F00\u4E86\u56FE\u7EB8", named(sheet.name), `\u6253\u5F00\u4E86${named(sheet.name)}`), writes: [{ table: "sheets", key: sheetId, value: { ...sheet, openedAt: this.clock.now() } }] });
+      case "sheet.rename": {
+        const name2 = envelope.payload.name.trim();
+        if (name2 === "") throw new KernelError("unknown", "\u56FE\u7EB8\u8981\u6709\u4E2A\u540D\u5B57", "\u5199\u4E00\u4E2A\u540D\u5B57");
+        return () => ({ kind: "sheet.renamed", by, said: say("\u4F60", "\u7ED9\u56FE\u7EB8\u6539\u4E86\u540D", named(name2), `\u56FE\u7EB8\u6539\u540D\u4E3A${named(name2)}`), writes: [{ table: "sheets", key: sheetId, value: { ...sheet, name: name2 } }] });
+      }
+      case "sheet.reorder":
+        return () => ({ kind: "sheet.reordered", by, said: say("\u4F60", "\u8C03\u6574\u4E86\u56FE\u518C\u7684\u987A\u5E8F", "", "\u8C03\u6574\u4E86\u56FE\u518C\u7684\u987A\u5E8F"), writes: [{ table: "sheets", key: sheetId, value: { ...sheet, order: envelope.payload.toIndex } }] });
+      // ---------- 队员 ----------
+      case "node.talk": {
+        if ((envelope.payload.attachments?.length ?? 0) > 0) throw notDone();
+        const node3 = this.requireNode(sheetId, envelope.payload.nodeId);
+        if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
+        if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+        const text = envelope.payload.text;
+        let messageId;
+        return {
+          kind: "flow.user-said",
+          by,
+          said: say("\u4F60", "\u8DDF\u961F\u5458\u8BF4\u4E86\u4E00\u53E5\u8BDD", named(node3.name), `\u8DDF${named(node3.name)}\u8BF4\u4E86\u4E00\u53E5\u8BDD`),
+          writes: [],
+          // 话先送到，才算说过；送不到就不记。
+          beforeCommit: async () => {
+            messageId = (await this.agents.send(refOf(node3), `${markerText({ kind: "talk" })} ${text}`, { kind: "talk" })).messageId;
+          },
+          echo: () => ({ id: messageId ?? newId("m"), by: "user", text, at: this.clock.now() }),
+          after: async () => {
+            this.activity.set(node3.id, "\u6B63\u5728\u60F3\u4F60\u521A\u624D\u8BF4\u7684\u8BDD");
+            await this.pushConversation(node3);
+          }
+        };
+      }
+      case "node.setRequirements": {
+        const node3 = this.requireNode(sheetId, envelope.payload.nodeId);
+        const { texts, mode } = envelope.payload;
+        return (changeId) => {
+          const at2 = this.clock.now();
+          const added = texts.map((text) => ({ text, at: at2, by: "user", changeId, fresh: true }));
+          const requirements = mode === "append" ? [...node3.requirements, ...added] : mode === "replace" ? added : node3.requirements.filter((r) => !texts.includes(r.text));
+          return {
+            kind: "node.requirements-changed",
+            by,
+            said: say("\u4F60", "\u6539\u4E86\u961F\u5458\u7684\u8981\u6C42", named(node3.name), `\u5DF2\u6539\uFF1A${named(node3.name)}\u7684\u8981\u6C42`),
+            writes: [{ table: "nodes", key: node3.id, value: { ...node3, requirements } }],
+            toast: `\u5DF2\u6539\uFF1A${named(node3.name)}\u7684\u8981\u6C42`,
+            after: async () => {
+              if (node3.sessionId !== void 0 && mode !== "remove") {
+                for (const text of texts) await this.agents.send(refOf(node3), `${markerText({ kind: "talk" })} \u8BF7\u8BB0\u4F4F\u8FD9\u6761\u8981\u6C42\uFF0C\u4EE5\u540E\u7167\u5B83\u505A\uFF1A${text}`, { kind: "talk" });
+              }
+              await this.pushConversation({ ...node3, requirements });
+            }
+          };
+        };
+      }
+      case "node.rename": {
+        const node3 = this.requireNode(sheetId, envelope.payload.nodeId);
+        const name2 = envelope.payload.name.trim();
+        if (name2 === "" || name2 === node3.name) throw new KernelError("unknown", "\u8FD9\u4E2A\u540D\u5B57\u4E0D\u884C", "\u6362\u4E00\u4E2A");
+        return () => ({ kind: "node.renamed", by, said: say("\u4F60", "\u7ED9\u961F\u5458\u6539\u4E86\u540D", named(name2), `\u7ED9${named(node3.name)}\u6539\u540D\u4E3A${named(name2)}`), writes: [{ table: "nodes", key: node3.id, value: { ...node3, name: name2 } }] });
+      }
+      case "node.move": {
+        const node3 = this.requireNode(sheetId, envelope.payload.nodeId);
+        const layout = { ...node3.layout, x: envelope.payload.x, y: envelope.payload.y };
+        return () => ({ kind: "layout.node-moved", by, said: say("\u4F60", "\u632A\u4E86\u961F\u5458", named(node3.name), `\u632A\u4E86${named(node3.name)}`), writes: [{ table: "nodes", key: node3.id, value: { ...node3, layout } }], mergeKey: `move:${node3.id}` });
+      }
+      case "node.add": {
+        if (this.agents.spawn === void 0) throw notDone();
+        const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
+        if (captain === void 0 || captain.sessionId === void 0) throw new KernelError("assembling", "\u961F\u957F\u8FD8\u6CA1\u51FA\u751F\uFF0C\u52A0\u4E0D\u4E86\u4EBA", "\u7A0D\u7B49");
+        if (sheet.assembling) throw new KernelError("assembling", "\u6B63\u5728\u7EC4\u961F\uFF0C\u8FD8\u6CA1\u597D", "\u7A0D\u7B49");
+        const { name: name2, duty, at: at2 } = envelope.payload;
+        const role = envelope.payload.fromRole === void 0 ? void 0 : allOf(this.store.roles).find((r) => r.id === envelope.payload.fromRole);
+        const id2 = newId("n");
+        const node3 = {
+          id: id2,
+          sheetId,
+          kind: "worker",
+          ...role === void 0 ? {} : { roleId: role.id },
+          name: name2,
+          duty,
+          charter: role?.charter ?? `\u4F60\u662F${named(name2)}\u3002${duty}`,
+          bounds: role?.bounds ?? "",
+          requirements: [],
+          tools: role?.tools ?? ["fs.read", "fs.write", "skill.use"],
+          modelRequest: role?.modelRequest,
+          cognition: [],
+          assembling: false,
+          accent: this.nextAccent(sheetId),
+          layout: { x: at2.x, y: at2.y }
+        };
+        const edgeId = newId("e");
+        const captainDomain = this.ctx.domainsOf(sheetId).find((d) => d.ownerId === captain.id);
+        const inherited = this.ctx.domainsOf(sheetId).filter((d) => d.origin.kind === "inherited");
+        return (changeId) => {
+          const stamp = { since: this.clock.now(), changeId };
+          const writes = [
+            { table: "nodes", key: id2, value: node3 },
+            { table: "edges", key: edgeId, value: { id: edgeId, sheetId, from: captain.id, to: id2, state: "connected", contract: { what: "\u4EFB\u52A1\u5355", terms: ["\u5199\u660E\u627E\u8C01\u3001\u505A\u4EC0\u4E48\u3001\u4EA4\u56DE\u4EC0\u4E48"], version: 1, changedBy: "user", changeId }, hoarded: [], annotations: [] } }
+          ];
+          if (captainDomain !== void 0) writes.push({ table: "domains", key: captainDomain.id, value: { ...captainDomain, members: [...captainDomain.members, { nodeId: id2, ...stamp }] } });
+          for (const domain3 of inherited) writes.push({ table: "domains", key: domain3.id, value: { ...domain3, members: [...domain3.members, { nodeId: id2, ...stamp }] } });
+          return {
+            kind: "node.born",
+            by,
+            said: say("\u4F60", "\u52A0\u4E86\u4E00\u4F4D\u961F\u5458", named(name2), `\u5DF2\u52A0\u8FDB\u961F\u4F0D\uFF1A${name2}`),
+            writes,
+            toast: true,
+            after: async () => {
+              const born = await this.agents.spawn(refOf(node3), refOf(captain), node3.charter);
+              await this.attachSession(id2, born.sessionId);
+              this.emit({ kind: "sheet.changed", sheetId, view: this.requireView(sheetId), changes: [], say: `${name2}\uFF1A\u4F60\u597D\uFF0C\u6211\u8D1F\u8D23${duty}` });
+            }
+          };
+        };
+      }
+      // ---------- 连线 ----------
+      case "edge.connect": {
+        const { from, to, what } = envelope.payload;
+        if (from === to) throw new KernelError("not-connected", "\u8FD9\u6837\u8FDE\u4E0D\u4E0A\uFF1A\u4E0D\u80FD\u8FDE\u5230\u81EA\u5DF1", "\u6362\u4E00\u4F4D\u63A5");
+        this.requireNode(sheetId, from);
+        this.requireNode(sheetId, to);
+        if (this.ctx.edgesOf(sheetId).some((e) => e.from === from && e.to === to)) throw new KernelError("conflict", "\u8FD9\u4E24\u4F4D\u4E4B\u95F4\u5DF2\u7ECF\u6709\u4E00\u6839\u7EBF\u4E86", "\u4E0D\u7528\u518D\u8FDE");
+        if (this.reaches(sheetId, to, from)) throw new KernelError("not-connected", "\u8FD9\u6837\u8FDE\u4E0D\u4E0A\uFF1A\u4F1A\u7ED5\u6210\u4E00\u4E2A\u5708", "\u6362\u4E2A\u63A5\u7684\u4EBA");
+        return (changeId) => {
+          const edge = { id: newId("e"), sheetId, from, to, state: "connected", contract: { what, terms: [], version: 1, changedBy: "user", changeId }, hoarded: [], annotations: [] };
+          const short = this.edgeShort(edge);
+          return { kind: "edge.connected", by, said: say("\u4F60", "\u8FDE\u4E86\u4E00\u6839\u7EBF", short, `\u8FDE\u4E0A\u4E86\uFF1A${short}\uFF0C\u4EA4\u7684\u662F${what}`), writes: [{ table: "edges", key: edge.id, value: edge }], toast: true };
+        };
+      }
+      case "edge.disconnect": {
+        const edge = this.requireEdge(sheetId, envelope.payload.edgeId);
+        if (edge.state !== "connected") throw new KernelError("conflict", "\u8FD9\u6839\u7EBF\u6CA1\u6709\u63A5\u7740\uFF0C\u4E0D\u7528\u65AD", "");
+        return () => ({ kind: "edge.disconnected", by, said: say("\u4F60", "\u628A\u4E00\u6839\u7EBF\u5148\u65AD\u5F00\u4E86", this.edgeShort(edge), `\u5148\u65AD\u5F00\u4E86\uFF1A${this.edgeShort(edge)}`), writes: [{ table: "edges", key: edge.id, value: { ...edge, state: "disconnected" } }], toast: true });
+      }
+      case "edge.reconnect": {
+        const edge = this.requireEdge(sheetId, envelope.payload.edgeId);
+        if (edge.state !== "disconnected") throw new KernelError("conflict", "\u8FD9\u6839\u7EBF\u6CA1\u6709\u65AD\u5F00", "\u4E0D\u7528\u63A5");
+        const { delivered, failed } = await this.deliverHoarded(edge);
+        const short = this.edgeShort(edge);
+        const note = delivered.length > 0 ? `\u5DF2\u63A5\u56DE\uFF1A${short} \xB7 \u6512\u7740\u7684 ${delivered.length} \u4EF6\u6D3B\u4EA4\u8FC7\u53BB\u4E86` : `\u5DF2\u63A5\u56DE\uFF1A${short}`;
+        if (failed.length > 0) this.emit({ kind: "error", sheetId, error: { code: "unknown", message: `\u6709 ${failed.length} \u4EF6\u6D3B\u6CA1\u4EA4\u5230\uFF0C\u8FD8\u6512\u5728\u7EBF\u4E0A`, whatYouCanDo: "\u7A0D\u540E\u518D\u63A5\u4E00\u6B21" } });
+        return () => ({
+          kind: "edge.reconnected",
+          by,
+          said: say("\u4F60", "\u628A\u4E00\u6839\u7EBF\u63A5\u56DE\u6765\u4E86", short, note),
+          writes: [{ table: "edges", key: edge.id, value: { ...edge, state: "connected", hoarded: edge.hoarded.filter((t) => !delivered.includes(t)) } }],
+          toast: note
+        });
+      }
+      case "edge.remove": {
+        const edge = this.requireEdge(sheetId, envelope.payload.edgeId);
+        return () => ({ kind: "edge.removed", by, said: say("\u4F60", "\u62C6\u6389\u4E86\u4E00\u6839\u7EBF", this.edgeShort(edge), `\u62C6\u6389\u4E86\u8FD9\u6839\u7EBF\uFF1A${this.edgeShort(edge)}`), writes: [{ table: "edges", key: edge.id }], toast: true });
+      }
+      case "edge.setContract": {
+        const edge = this.requireEdge(sheetId, envelope.payload.edgeId);
+        return (changeId) => {
+          const contract = { what: envelope.payload.what, terms: envelope.payload.terms, version: edge.contract.version + 1, changedBy: "user", changeId };
+          return {
+            kind: "edge.contract-changed",
+            by,
+            said: say("\u4F60", "\u6539\u4E86\u7EBF\u4E0A\u7684\u7EA6\u5B9A", this.edgeShort(edge), `\u6539\u4E86\u8FD9\u6839\u7EBF\u4E0A\u7684\u7EA6\u5B9A\uFF1A${this.edgeShort(edge)}\u73B0\u5728\u4EA4\u7684\u662F${contract.what}`),
+            writes: [{ table: "edges", key: edge.id, value: { ...edge, contract } }],
+            after: () => this.notifyEnds(edge, `${markerText({ kind: "notice" })} \u7EA6\u5B9A\u6539\u4E86\u3002\u4EE5\u540E\u8FD9\u6839\u7EBF\u4E0A\u4EA4\u7684\u662F\uFF1A${contract.what}${contract.terms.length > 0 ? `\u3002\u4EA4\u7684\u65F6\u5019\u7EA6\u5B9A\uFF1A${contract.terms.join("\uFF1B")}` : ""}`)
+          };
+        };
+      }
+      // ---------- 圈 ----------
+      case "domain.rename": {
+        const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
+        if (domain3.locked) throw new KernelError("locked", "\u8FD9\u662F\u6BCD\u4F53\u5B9A\u7684\uFF0C\u540D\u5B57\u6539\u4E0D\u4E86", "\u60F3\u6539\uFF0C\u8DDF\u4E07\u795E\u6BBF\u8BF4");
+        return () => ({ kind: "domain.renamed", by, said: say("\u4F60", "\u7ED9\u5708\u6539\u4E86\u540D", named(envelope.payload.name), `\u5708\u6539\u540D\u4E3A${named(envelope.payload.name)}`), writes: [{ table: "domains", key: domain3.id, value: { ...domain3, name: envelope.payload.name } }] });
+      }
+      case "domain.setShape": {
+        const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
+        if (domain3.locked) throw new KernelError("locked", "\u8FD9\u662F\u6BCD\u4F53\u5B9A\u7684\uFF0C\u6539\u4E0D\u4E86", "\u60F3\u6539\uFF0C\u8DDF\u4E07\u795E\u6BBF\u8BF4");
+        const shape = envelope.payload.shape;
+        const boxed = shape === "frame" ? domain3.members.filter((m) => this.ctx.domainsOf(sheetId).some((d) => d.id !== domain3.id && d.shape === "frame" && d.members.some((x) => x.nodeId === m.nodeId))) : [];
+        const finalShape = boxed.length > 0 ? "loop" : shape;
+        const note = boxed.length > 0 ? `${named(this.store.nodes.get(boxed[0].nodeId)?.name ?? "\u4E00\u4F4D\u961F\u5458")}\u5DF2\u7ECF\u5728\u522B\u7684\u6846\u91CC\u4E86\uFF0C\u6240\u4EE5\u8FD9\u4E2A\u5708\u753B\u6210\u4E86\u73AF\u7ED5\u5708` : `\u8FD9\u4E2A\u5708${finalShape === "frame" ? "\u6574\u7406\u6210\u4E86\u65B9\u6846" : "\u753B\u6210\u4E86\u73AF\u7ED5\u5708"}`;
+        return () => ({ kind: "domain.shape-changed", by, said: say("\u4F60", "\u6539\u4E86\u5708\u7684\u753B\u6CD5", named(domain3.name), note), writes: [{ table: "domains", key: domain3.id, value: { ...domain3, shape: finalShape } }], toast: boxed.length > 0 ? note : false });
+      }
+      case "domain.setSetting": {
+        const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
+        const mother = domain3.origin.kind === "own" ? void 0 : this.ctx.motherDomain(domain3.origin.from);
+        const spec = mother?.adjustable.find((s) => s.key === envelope.payload.key);
+        if (spec === void 0) throw new KernelError("locked", "\u8FD9\u4E00\u9879\u4E0D\u662F\u80FD\u8C03\u7684", "\u60F3\u6539\uFF0C\u8DDF\u4E07\u795E\u6BBF\u8BF4");
+        const value = envelope.payload.value;
+        const inRange = spec.kind === "number" ? typeof value === "number" && (spec.min === void 0 || value >= spec.min) && (spec.max === void 0 || value <= spec.max) : spec.choices?.some((c) => c.value === value) === true;
+        if (!inRange) throw new KernelError("locked", "\u8FD9\u662F\u6BCD\u4F53\u5B9A\u7684\u8303\u56F4\uFF0C\u8C03\u4E0D\u4E86", `\u80FD\u8C03\u7684\u8303\u56F4\uFF1A${spec.kind === "number" ? `${spec.min ?? 0} \u5230 ${spec.max ?? "\u4E0D\u9650"} ${spec.unit ?? ""}` : (spec.choices ?? []).map((c) => c.label).join("\u3001")}`);
+        const nodeId = envelope.payload.nodeId;
+        if (spec.scope === "node" && nodeId === void 0) throw new KernelError("unknown", "\u8981\u8BF4\u662F\u8C03\u7ED9\u54EA\u4F4D\u961F\u5458\u7684", "\u9009\u4E00\u4F4D\u961F\u5458");
+        const settings = spec.scope === "sheet" ? { ...domain3.settings, sheet: { ...domain3.settings.sheet, [spec.key]: value } } : { ...domain3.settings, node: { ...domain3.settings.node, [nodeId]: { ...domain3.settings.node[nodeId] ?? {}, [spec.key]: value } } };
+        const label = spec.kind === "number" ? `${value} ${spec.unit ?? ""}`.trim() : (spec.choices ?? []).find((c) => c.value === value)?.label ?? String(value);
+        const who = nodeId === void 0 ? "" : named(this.store.nodes.get(nodeId)?.name ?? "\u961F\u5458");
+        return () => ({ kind: "domain.settings-changed", by, said: say("\u4F60", "\u8C03\u4E86\u4E00\u9879", `${named(domain3.name)}\u7684${spec.label}`, `\u8C03\u4E86${named(domain3.name)}\uFF1A${spec.label}${who}\u6539\u4E3A${label}`), writes: [{ table: "domains", key: domain3.id, value: { ...domain3, settings } }] });
+      }
+      case "domain.talk": {
+        const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
+        const node3 = this.resolveTarget(sheetId, { kind: "domain", id: domain3.id });
+        if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
+        if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+        const text = envelope.payload.text;
+        let messageId;
+        return {
+          kind: "flow.user-said",
+          by,
+          said: say("\u4F60", "\u8DDF\u5708\u8BF4\u4E86\u4E00\u53E5\u8BDD", named(domain3.name), `\u8DDF${named(domain3.name)}\u8BF4\u4E86\u4E00\u53E5\u8BDD`),
+          writes: [],
+          // 话先送到，才算说过；送不到就不记。
+          beforeCommit: async () => {
+            messageId = (await this.agents.send(refOf(node3), `${markerText({ kind: "talk" })} ${text}`, { kind: "talk" })).messageId;
+          },
+          echo: () => ({ id: messageId ?? newId("m"), by: "user", text, at: this.clock.now() }),
+          after: async () => {
+            this.activity.set(node3.id, "\u6B63\u5728\u60F3\u4F60\u521A\u624D\u8BF4\u7684\u8BDD");
+            await this.pushConversation(node3);
+          }
+        };
+      }
+      // ---------- 批注 ----------
+      case "annotation.create": {
+        const anchor3 = this.requireAnchor(sheetId, envelope.payload.anchor);
+        const id2 = newId("a");
+        const label = this.anchorNamed(anchor3);
+        return (changeId) => {
+          const record3 = { id: id2, sheetId, kind: "note", anchor: anchor3, text: envelope.payload.text, author: "user", createdAt: this.clock.now(), status: "pending", replies: [], changes: [changeId] };
+          const writes = [{ table: "annotations", key: id2, value: record3 }];
+          if (anchor3.kind === "edge" && anchor3.id !== void 0) {
+            const edge = this.store.edges.get(anchor3.id);
+            writes.push({ table: "edges", key: edge.id, value: { ...edge, annotations: [...edge.annotations, id2] } });
+          }
+          return {
+            kind: "annotation.created",
+            by,
+            said: say("\u4F60", "\u8D34\u4E86\u4E00\u6761\u6279\u6CE8", label, `\u5DF2\u8D34\u4E0A\u6279\u6CE8\uFF1A\u8D34\u5728${label}\u4E0A`),
+            writes,
+            toast: "\u5DF2\u8D34\u4E0A\u6279\u6CE8",
+            after: () => this.notifyAnchor(sheet, anchor3, `${markerText({ kind: "annotation", id: id2 })} ${record3.text}`, id2)
+          };
+        };
+      }
+      case "annotation.cancel": {
+        const record3 = this.requireAnnotation(sheetId, envelope.payload.annotationId);
+        if (record3.status !== "pending" && record3.status !== "fixing") throw new KernelError("conflict", "\u8FD9\u6761\u6279\u6CE8\u5DF2\u7ECF\u6536\u5C3E\u4E86", "\u4E0D\u7528\u518D\u7BA1\u5B83");
+        return () => ({ kind: "annotation.cancelled", by, said: say("\u4F60", "\u7B97\u4E86\u4E00\u6761\u6279\u6CE8", "", "\u7B97\u4E86\u4E00\u6761\u6279\u6CE8"), writes: [{ table: "annotations", key: record3.id, value: { ...record3, status: "cancelled" } }], toast: true, after: () => this.notifyAnchor(sheet, record3.anchor, `${markerText({ kind: "annotation", id: record3.id })} \u7B97\u4E86\uFF0C\u4E0D\u7528\u6539\u4E86\u3002`, record3.id) });
+      }
+      case "annotation.reply": {
+        const record3 = this.requireAnnotation(sheetId, envelope.payload.annotationId);
+        if (record3.status === "cancelled" || record3.status === "done") throw new KernelError("conflict", "\u8FD9\u6761\u6279\u6CE8\u5DF2\u7ECF\u6536\u5C3E\u4E86", "\u4E0D\u7528\u518D\u56DE");
+        const text = envelope.payload.text;
+        return () => ({ kind: "annotation.status", by, said: say("\u4F60", "\u56DE\u4E86\u4E00\u53E5\u6279\u6CE8", "", "\u56DE\u4E86\u4E00\u53E5\u6279\u6CE8"), writes: [{ table: "annotations", key: record3.id, value: { ...record3, replies: [...record3.replies, { by: "user", at: this.clock.now(), text }] } }], after: () => this.notifyAnchor(sheet, record3.anchor, `${markerText({ kind: "annotation", id: record3.id })} \u4F60\u53C8\u8BF4\u4E86\u4E00\u53E5\uFF1A${text}`, record3.id) });
+      }
+      case "negotiation.decide": {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
+        if (negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u8FD8\u6CA1\u8F6E\u5230\u7528\u6237\u5B9A", "\u7B49\u961F\u957F\u628A\u5B83\u5E26\u6765");
+        const chosenText = envelope.payload.choice === "a" || envelope.payload.choice === "b" ? negotiation.rounds.flatMap((round) => round.turns).filter((turn) => turn.by === negotiation.parties[envelope.payload.choice === "a" ? 0 : 1]).at(-1)?.text : envelope.payload.choice.text;
+        const answer = chosenText ?? negotiation.topic;
+        const edge = negotiation.about.kind === "edge" ? this.store.edges.get(negotiation.about.id) : void 0;
+        return (changeId) => {
+          const said = say("\u4F60", "\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF", negotiation.topic, `\u4F60\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF\uFF1A${excerpt(answer)}`);
+          const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "decided", outcome: { kind: edge === void 0 ? "external-question" : "contract-change", changeId } } }];
+          if (edge !== void 0) writes.push({ table: "edges", key: edge.id, value: { ...edge, contract: { ...edge.contract, what: answer, version: edge.contract.version + 1, changedBy: "negotiation", changeId } } });
+          return {
+            kind: "negotiation.decided",
+            by,
+            said,
+            writes,
+            toast: said.text,
+            after: async () => {
+              await this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u4F60\u5B9A\u4E86\uFF1A${answer}\u3002\u63A5\u7740\u5E72\u3002`);
+              this.pushNegotiation(negotiation.id);
+            }
+          };
+        };
+      }
+      case "negotiation.grant": {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
+        if (negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u8FD8\u4E0D\u7528\u52A0\u8F6E", "\u7B49\u5B83\u505C\u4F4F\u518D\u5B9A");
+        const added = envelope.payload.rounds;
+        return () => ({
+          kind: "negotiation.budget-granted",
+          by,
+          said: say("\u4F60", "\u591A\u7ED9\u4E86\u5546\u91CF\u6B21\u6570", negotiation.topic, `\u4F60\u591A\u7ED9\u4E86${added}\u6B21\u5546\u91CF`),
+          writes: [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, budget: negotiation.budget + added, status: "open", awaitingNodeId: negotiation.openedBy } }],
+          toast: true,
+          after: async () => {
+            const current = this.store.negotiations.get(negotiation.id);
+            const opener = this.store.nodes.get(current.openedBy);
+            if (opener?.sessionId !== void 0) {
+              const other = this.store.nodes.get(current.parties.find((p) => p !== opener.id) ?? "");
+              await this.agents.send(refOf(opener), `[\u5546\u91CF #${current.id} \u7B2C ${current.rounds.length + 1} \u8F6E \xB7 \u56DE\u590D\u65F6\u8BF7\u4EE5\u300C\u5546\u91CF ${current.id}\u300D\u5F00\u5934] \u7528\u6237\u591A\u7ED9\u4E86${added}\u6B21\u5546\u91CF\u3002\u8BF7\u7EE7\u7EED\u3002`, { kind: "negotiation", id: current.id, round: current.rounds.length + 1 });
+              if (other !== void 0 && other.sessionId !== void 0) await this.agents.send(refOf(other), `[\u5546\u91CF #${current.id} \u7B2C ${current.rounds.length + 1} \u8F6E] \u7528\u6237\u591A\u7ED9\u4E86${added}\u6B21\u5546\u91CF\u3002`, { kind: "notice" });
+            }
+            this.pushNegotiation(negotiation.id);
+          }
+        });
+      }
+      case "negotiation.talk": {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
+        if (negotiation.status !== "open" && negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u5DF2\u7ECF\u6536\u5C3E\u4E86", "");
+        return () => ({
+          kind: "flow.user-said",
+          by,
+          said: say("\u4F60", "\u53C2\u4E0E\u5546\u91CF", negotiation.topic, `\u4F60\u63D2\u4E86\u4E00\u53E5\uFF1A${excerpt(envelope.payload.text)}`),
+          writes: [],
+          after: () => this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u7528\u6237\u8BF4\uFF1A${envelope.payload.text}`)
+        });
+      }
+      case "negotiation.pause": {
+        const negotiation = this.requireNegotiation(sheetId, envelope.payload.id);
+        if (negotiation.status !== "open" && negotiation.status !== "escalated") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u5DF2\u7ECF\u6536\u5C3E\u4E86", "");
+        return () => ({
+          kind: "negotiation.cancelled",
+          by,
+          said: say("\u4F60", "\u53EB\u505C\u4E86\u8FD9\u573A\u5546\u91CF", negotiation.topic, `\u4F60\u53EB\u505C\u4E86\u8FD9\u573A\u5546\u91CF`),
+          writes: [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "cancelled", awaitingNodeId: void 0 } }],
+          toast: true,
+          after: () => this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u7528\u6237\u53EB\u505C\u4E86\u8FD9\u573A\u5546\u91CF\u3002\u5148\u4E0D\u7EE7\u7EED\u4E86\u3002`)
+        });
+      }
+      // ---------- 任务与锁：用户在“在等锁”的活上能按的三下，外加重新排队（contracts §3.9）----------
+      // 四条都是流改动，不可撤销（“叫停”不能靠“撤销”变成“没叫停过”），但都进过程记录。
+      // after() 跑在图纸的队里（command → enqueue → commit → after），所以里面直接调 finishTask / wakeQueue，不再 enqueue。
+      case "task.stop": {
+        const task = this.requireTask(sheetId, envelope.payload.taskId);
+        if (task.delivery === "done") throw new KernelError("conflict", "\u8FD9\u4EF6\u6D3B\u5DF2\u7ECF\u6536\u5C3E\u4E86", "\u4E0D\u7528\u518D\u7BA1\u5B83");
+        const assignee = this.store.nodes.get(task.assignee);
+        return () => ({
+          kind: "task.done",
+          by,
+          said: say("\u4F60", "\u53EB\u505C\u4E86\u4E00\u4EF6\u6D3B", task.title, `\u5DF2\u53EB\u505C\uFF1A${excerpt(task.title)}`),
+          writes: [{ table: "tasks", key: task.id, value: { ...task, delivery: "done", outcome: "stopped", leases: [], waitingFor: void 0, updatedAt: this.clock.now() } }],
+          after: async () => {
+            this.activity.delete(task.assignee);
+            if ((task.delivery === "delivered" || task.delivery === "running") && assignee?.sessionId !== void 0) {
+              await this.agents.send(refOf(assignee), `[\u4EFB\u52A1\u5355 #${task.id}] \u8FD9\u4EF6\u4E0D\u7528\u505A\u4E86\uFF1A${task.title}\u3002\u7528\u6237\u53EB\u505C\u4E86\u3002`, { kind: "notice" });
+            }
+            await this.notifyCaptain(sheet, `\u7528\u6237\u53EB\u505C\u4E86\u300C${excerpt(task.title)}\u300D${assignee !== void 0 ? `\uFF08${named(assignee.name)}\u7684\u6D3B\uFF09` : ""}\u3002`);
+            await this.wakeQueue(sheet);
+          }
+        });
+      }
+      case "task.reassign": {
+        const task = this.requireTask(sheetId, envelope.payload.taskId);
+        if (task.delivery === "done") throw new KernelError("conflict", "\u8FD9\u4EF6\u6D3B\u5DF2\u7ECF\u6536\u5C3E\u4E86", "\u4E0D\u7528\u518D\u6362\u4EBA");
+        if (task.delivery === "shelved") throw new KernelError("conflict", "\u8FD9\u4EF6\u6D3B\u5148\u653E\u7740\uFF0C\u5148\u8BA9\u5B83\u91CD\u65B0\u6392\u961F\u518D\u6362\u4EBA", "\u70B9\u201C\u91CD\u65B0\u6392\u961F\u201D");
+        const to = this.store.nodes.get(envelope.payload.to);
+        if (to === void 0 || to.sheetId !== sheetId) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+        if (to.departedAt !== void 0) throw new KernelError("node-busy", `${named(to.name)}\u4E0D\u5728\u4E86`, "\u6362\u4E2A\u4EBA");
+        if (to.sessionId === void 0) throw new KernelError("assembling", `${named(to.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+        const from = this.store.nodes.get(task.assignee);
+        return () => ({
+          kind: "task.reassigned",
+          by,
+          said: say("\u4F60", "\u7ED9\u4E00\u4EF6\u6D3B\u6362\u4E86\u4EBA", task.title, `\u300C${excerpt(task.title)}\u300D\u6539\u4EA4\u7ED9${named(to.name)}\u4E86`),
+          writes: [{ table: "tasks", key: task.id, value: { ...task, assignee: to.id, delivery: "waiting-lock", leases: [], waitingFor: void 0, promptMessageId: void 0, updatedAt: this.clock.now() } }],
+          after: async () => {
+            if ((task.delivery === "delivered" || task.delivery === "running") && from?.sessionId !== void 0 && from.id !== to.id) {
+              this.activity.delete(from.id);
+              await this.agents.send(refOf(from), `[\u4EFB\u52A1\u5355 #${task.id}] \u8FD9\u4EF6\u4EA4\u7ED9\u522B\u4EBA\u4E86\uFF0C\u4E0D\u7528\u4F60\u505A\u4E86\uFF1A${task.title}\u3002`, { kind: "notice" });
+            }
+            await this.notifyCaptain(sheet, `\u7528\u6237\u628A\u300C${excerpt(task.title)}\u300D\u6539\u4EA4\u7ED9${named(to.name)}\u4E86\u3002`);
+            await this.wakeQueue(sheet);
+          }
+        });
+      }
+      case "task.shelve": {
+        const task = this.requireTask(sheetId, envelope.payload.taskId);
+        if (task.delivery !== "waiting-lock") throw new KernelError("conflict", task.delivery === "done" ? "\u8FD9\u4EF6\u6D3B\u5DF2\u7ECF\u6536\u5C3E\u4E86" : "\u8FD9\u4EF6\u6D3B\u5DF2\u7ECF\u9001\u5230\u961F\u5458\u624B\u91CC\u4E86\uFF0C\u4E0D\u80FD\u5148\u653E\u7740\uFF0C\u53EF\u4EE5\u53EB\u505C", task.delivery === "done" ? "" : "\u70B9\u201C\u53EB\u505C\u201D");
+        const assignee = this.store.nodes.get(task.assignee);
+        return () => ({
+          kind: "task.shelved",
+          by,
+          said: say("\u4F60", "\u8BA9\u4E00\u4EF6\u6D3B\u5148\u653E\u7740", task.title, `\u300C${excerpt(task.title)}\u300D\u5148\u653E\u7740${assignee !== void 0 ? `\uFF0C${named(assignee.name)}\u53BB\u5E72\u522B\u7684\u4E86` : ""}`),
+          writes: [{ table: "tasks", key: task.id, value: { ...task, delivery: "shelved", waitingFor: void 0, leases: [], updatedAt: this.clock.now() } }],
+          after: async () => {
+            await this.notifyCaptain(sheet, `\u7528\u6237\u8BA9\u300C${excerpt(task.title)}\u300D\u5148\u653E\u7740${assignee !== void 0 ? `\uFF0C${named(assignee.name)}\u53EF\u4EE5\u53BB\u5E72\u522B\u7684` : ""}\u3002\u8981\u5B83\u56DE\u6765\u5C31\u7528 task.resume\u3002`);
+            await this.wakeQueue(sheet);
+          }
+        });
+      }
+      case "task.resume": {
+        const task = this.requireTask(sheetId, envelope.payload.taskId);
+        if (task.delivery !== "shelved") throw new KernelError("conflict", task.delivery === "done" ? "\u8FD9\u4EF6\u6D3B\u5DF2\u7ECF\u6536\u5C3E\u4E86" : "\u8FD9\u4EF6\u6D3B\u6CA1\u5728\u653E\u7740\uFF0C\u4E0D\u7528\u91CD\u65B0\u6392\u961F", task.delivery === "done" ? "" : "");
+        return () => ({
+          kind: "task.resumed",
+          by,
+          said: say("\u4F60", "\u8BA9\u4E00\u4EF6\u6D3B\u91CD\u65B0\u6392\u961F", task.title, `\u300C${excerpt(task.title)}\u300D\u91CD\u65B0\u6392\u961F\u4E86`),
+          writes: [{ table: "tasks", key: task.id, value: { ...task, delivery: "waiting-lock", leases: [], updatedAt: this.clock.now() } }],
+          after: async () => {
+            await this.wakeQueue(sheet);
+          }
+        });
+      }
+      // ---------- 撤销与重做 ----------
+      case "undo":
+        return this.planUndo(sheet, envelope.payload.changeId);
+      case "redo":
+        return this.planRedo(sheet);
+      default:
+        return void 0;
+    }
+  }
+  /** 钉的地方必须真的在（contracts §3.5）。界面给的标签不算数，内核自己认。 */
+  requireAnchor(sheetId, anchor3) {
+    if (anchor3.kind === "captain") {
+      if (!this.ctx.nodesOf(sheetId).some((n) => n.kind === "captain")) throw new KernelError("assembling", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
+      return { kind: "captain" };
+    }
+    if (anchor3.id === void 0) throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u6279\u6CE8\u8981\u8D34\u5728\u54EA", "\u56DE\u5230\u56FE\u7EB8\u518D\u8D34\u4E00\u6B21");
+    if (anchor3.kind === "node") {
+      this.requireNode(sheetId, anchor3.id);
+      return { kind: "node", id: anchor3.id };
+    }
+    if (anchor3.kind === "edge") {
+      this.requireEdge(sheetId, anchor3.id);
+      return { kind: "edge", id: anchor3.id };
+    }
+    if (anchor3.kind === "domain") {
+      this.requireDomain(sheetId, anchor3.id);
+      return { kind: "domain", id: anchor3.id };
+    }
+    throw new KernelError("unknown", "\u4E0D\u77E5\u9053\u6279\u6CE8\u8981\u8D34\u5728\u54EA", "\u56DE\u5230\u56FE\u7EB8\u518D\u8D34\u4E00\u6B21");
+  }
+  anchorNamed(anchor3) {
+    const label = anchorLabel(this.ctx, anchor3);
+    return label.startsWith("\u300C") ? label : named(label);
+  }
+  /** 顺着箭头走下去，看 from 能不能走到 target（连成圈就不让连）。 */
+  reaches(sheetId, from, target) {
+    const seen = /* @__PURE__ */ new Set();
+    const stack = [from];
+    while (stack.length > 0) {
+      const current = stack.pop();
+      if (current === target) return true;
+      if (seen.has(current)) continue;
+      seen.add(current);
+      for (const edge of this.ctx.edgesOf(sheetId)) if (edge.from === current) stack.push(edge.to);
+    }
+    return false;
+  }
+  edgeShort(edge) {
+    return `${named(this.store.nodes.get(edge.from)?.name ?? "\u4E00\u4F4D\u961F\u5458")}\u2192${named(this.store.nodes.get(edge.to)?.name ?? "\u4E00\u4F4D\u961F\u5458")}`;
+  }
+  handoverText(edge, thing) {
+    const from = this.store.nodes.get(edge.from);
+    const terms = edge.contract.terms.length > 0 ? `\u3002\u7EA6\u5B9A\uFF1A${edge.contract.terms.join("\uFF1B")}` : "";
+    return `${named(from?.name ?? "\u4E0A\u6E38")}\u4EA4\u6765\uFF1A${thing.what}${thing.detail === void 0 ? "" : `\uFF08${thing.detail}\uFF09`}${terms}`;
+  }
+  /** 钉在哪，谁收到（negotiation-runtime §4.4）。只发活着、没被请走的。 */
+  anchorRecipients(sheet, anchor3) {
+    const live = (id2) => {
+      const node3 = this.store.nodes.get(id2);
+      return node3 !== void 0 && node3.sheetId === sheet.id && node3.departedAt === void 0 ? node3 : void 0;
+    };
+    if (anchor3.kind === "captain") return this.ctx.nodesOf(sheet.id).filter((n) => n.kind === "captain" && n.departedAt === void 0);
+    if (anchor3.kind === "node") {
+      const n = live(anchor3.id ?? "");
+      return n === void 0 ? [] : [n];
+    }
+    if (anchor3.kind === "edge") {
+      const edge = anchor3.id === void 0 ? void 0 : this.store.edges.get(anchor3.id);
+      if (edge === void 0) return [];
+      return [live(edge.from), live(edge.to)].filter((n) => n !== void 0);
+    }
+    const domain3 = anchor3.id === void 0 ? void 0 : this.store.domains.get(anchor3.id);
+    if (domain3 === void 0) return [];
+    const members3 = domain3.members.map((m) => live(m.nodeId)).filter((n) => n !== void 0);
+    const owner = domain3.ownerId === void 0 ? void 0 : live(domain3.ownerId);
+    return owner === void 0 || members3.some((m) => m.id === owner.id) ? members3 : [owner, ...members3];
+  }
+  async notifyAnchor(sheet, anchor3, text, annotationId) {
+    for (const node3 of this.anchorRecipients(sheet, anchor3)) {
+      if (node3.sessionId === void 0) continue;
+      await this.agents.send(refOf(node3), text, { kind: "annotation", id: annotationId });
+    }
+  }
+  async notifyEnds(edge, text) {
+    for (const id2 of [edge.from, edge.to]) {
+      const node3 = this.store.nodes.get(id2);
+      if (node3 === void 0 || node3.sessionId === void 0 || node3.departedAt !== void 0) continue;
+      await this.agents.send(refOf(node3), text, { kind: "notice" });
+    }
+  }
+  /** 把线上攒着的活交到下游手里。交到的回出来，没交到的也回出来（它们还攒在线上）。 */
+  async deliverHoarded(edge) {
+    const delivered = [];
+    const failed = [];
+    const to = this.store.nodes.get(edge.to);
+    if (to === void 0 || to.sessionId === void 0 || edge.hoarded.length === 0) return { delivered, failed: edge.hoarded };
+    for (const thing of edge.hoarded) {
+      try {
+        await this.agents.send(refOf(to), `${markerText({ kind: "handover" })} ${this.handoverText(edge, thing)}`, { kind: "handover" });
+        delivered.push(thing);
+      } catch (error123) {
+        failed.push(thing);
+        this.log.warn(`kernel: could not deliver hoarded thing ${thing.key} on ${edge.id}: ${String(error123)}`);
+      }
+    }
+    return { delivered, failed };
+  }
+  /** 撤销 = 再追加一条反着的：把每条记录写回改之前的样子。历史一笔不删。 */
+  planUndo(sheet, changeId) {
+    let target;
+    if (changeId === void 0) {
+      const latest = allOf(this.store.changes).filter((c) => c.sheetId === sheet.id && c.supersededBy === void 0 && isUndoableKind(c.kind) && c.applied !== false).sort((a, b) => b.seq - a.seq)[0];
+      if (latest === void 0) throw new KernelError("unknown", "\u524D\u9762\u6CA1\u6709\u53EF\u4EE5\u64A4\u9500\u7684\u4E86", "");
+      if (latest.undoOf !== void 0) return this.planRedo(sheet);
+      target = latest;
+    } else {
+      target = this.store.changes.get(changeId);
+      if (target === void 0 || target.sheetId !== sheet.id) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4E00\u5904\u6539\u52A8\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
+      if (!isUndoableKind(target.kind)) throw new KernelError("unknown", "\u8FD9\u4E00\u6B65\u64A4\u4E0D\u4E86\uFF0C\u53EA\u80FD\u518D\u505A\u4E00\u6B21", "");
+      const later = allOf(this.store.changes).some((c) => c.sheetId === sheet.id && c.seq > target.seq && isMajor(c.kind) && c.supersededBy === void 0);
+      if (later) throw new KernelError("conflict", "\u540E\u6765\u53C8\u6539\u8FC7\u4E86\uFF0C\u64A4\u4E0D\u4E86\u8FD9\u4E00\u6761", "\u64A4\u9500\u6700\u8FD1\u7684\u90A3\u4E00\u6761\uFF0C\u6216\u8005\u6062\u590D\u5230\u8FD9\u4E00\u523B");
+      if (target.supersededBy !== void 0 || target.undoOf !== void 0) throw new KernelError("conflict", "\u8FD9\u4E00\u5904\u5DF2\u7ECF\u64A4\u8FC7\u4E86", "");
+    }
+    const finalTarget = target;
+    if (finalTarget.kind === "annotation.created") {
+      const key = finalTarget.after.find((w) => w.table === "annotations")?.key;
+      const annotation = key === void 0 ? void 0 : this.store.annotations.get(key);
+      if (annotation !== void 0 && (annotation.status !== "pending" || annotation.replies.length > 0)) {
+        throw new KernelError("conflict", `${named(this.store.nodes.get(annotation.anchor.id ?? "")?.name ?? "\u961F\u5458")}\u5DF2\u7ECF\u5728\u6539\u4E86\uFF0C\u64A4\u4E0D\u4E86\u8FD9\u4E00\u6761`, "\u8981\u6536\u5C31\u9009\u201C\u7B97\u4E86\u201D");
+      }
+    }
+    const writes = finalTarget.before.filter((w) => w.table !== "sheets").map((w) => ({ table: w.table, key: w.key, ...w.value === void 0 ? {} : { value: w.value } }));
+    const said = say("\u4F60", "\u64A4\u9500\u4E86\u4E00\u6B65", "", `\u64A4\u9500\u4E86\uFF1A${finalTarget.note}`);
+    return (id2) => ({
+      kind: finalTarget.kind,
+      by: { kind: "user" },
+      said,
+      writes,
+      toast: said.text,
+      undoOf: finalTarget.id,
+      after: async () => {
+        await this.store.changes.update(finalTarget.id, (c) => ({ ...c, supersededBy: id2 }));
+      }
+    });
+  }
+  /** 重做 = 把被撤的那一笔再写回去。 */
+  planRedo(sheet) {
+    const lastUndo = allOf(this.store.changes).filter((c) => c.sheetId === sheet.id && c.undoOf !== void 0 && c.supersededBy === void 0).sort((a, b) => b.seq - a.seq)[0];
+    if (lastUndo === void 0) throw new KernelError("unknown", "\u6CA1\u6709\u521A\u64A4\u9500\u7684\u90A3\u4E00\u6B65", "");
+    const original = this.store.changes.get(lastUndo.undoOf);
+    if (original === void 0) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u88AB\u64A4\u9500\u7684\u90A3\u4E00\u5904\u4E86", "\u5237\u65B0\u4E00\u4E0B\u518D\u8BD5");
+    const writes = original.after.filter((w) => w.table !== "sheets").map((w) => ({ table: w.table, key: w.key, ...w.value === void 0 ? {} : { value: w.value } }));
+    const said = say("\u4F60", "\u91CD\u505A\u4E86\u4E00\u6B65", "", `\u6062\u590D\u4E86\uFF1A${original.note}`);
+    return (id2) => ({
+      kind: original.kind,
+      by: { kind: "user" },
+      said,
+      writes,
+      toast: said.text,
+      undoOf: lastUndo.id,
+      after: async () => {
+        await this.store.changes.update(lastUndo.id, (c) => ({ ...c, supersededBy: id2 }));
+      }
+    });
+  }
+  // ================================================================
+  // 队员那边的动静
+  // ================================================================
+  onAgentStatus(sessionId, status) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0) return;
+    if (!status.running) this.activity.delete(node3.id);
+    if (status.running) this.markRunning(node3.sheetId, node3.id);
+    else this.lastTurnEndAt.set(node3.id, Date.parse(this.clock.now()));
+    this.pushChange(node3.sheetId);
+    void this.pushConversation(node3);
+    const sheet = this.store.sheets.get(node3.sheetId);
+    if (sheet !== void 0) void this.superviseCaptain(sheet).catch((error123) => {
+      this.log.error(`kernel: could not supervise the captain of ${node3.sheetId}: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+    });
+  }
+  onAgentMessage(sessionId, message) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0) return;
+    if (message.seq !== void 0 && message.seq > (this.lastSeq.get(node3.id) ?? 0)) this.lastSeq.set(node3.id, message.seq);
+    if (message.by !== "node") return;
+    const sheet = this.store.sheets.get(node3.sheetId);
+    if (sheet === void 0) return;
+    void this.onNegotiationReply(node3, message).catch((error123) => {
+      this.log.error(`kernel: negotiation reply failed: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+    });
+    void this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.node-said", say(named(node3.name), "\u8BF4\u4E86\u4E00\u53E5\u8BDD", "", `${named(node3.name)}\u56DE\u4E86\u4E00\u53E5\u8BDD`), []);
+    void this.pushConversation(node3);
+  }
+  onAgentError(sessionId, problem) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0) return;
+    const said = say(named(node3.name), "\u9047\u5230\u4E00\u4E2A\u95EE\u9898", "", `${named(node3.name)}\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF1A${problem}`);
+    void this.noteSeqFor(node3).then((seq) => {
+      const notes = this.systemNotes.get(node3.id) ?? [];
+      notes.push({ id: newId("s"), by: "system", text: said.text, at: this.clock.now(), seq });
+      this.systemNotes.set(node3.id, notes);
+      this.emit({ kind: "error", sheetId: node3.sheetId, error: { code: "unknown", message: said.text, whatYouCanDo: "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } });
+      const sheet = this.store.sheets.get(node3.sheetId);
+      if (sheet !== void 0) {
+        void this.commitFlow(sheet, { kind: "system" }, "flow.problem", said, []);
+        void this.enqueue(sheet.id, () => this.finishTasksOf(sheet, node3.id, "failed", { kind: "system" })).catch((error123) => {
+          this.log.error(`kernel: could not release the locks of ${node3.id} after an error: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+        });
+      }
+      void this.pushConversation(node3);
+    }).catch((error123) => {
+      this.log.error(`kernel: could not note a problem for ${node3.id}: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+    });
+  }
+  /**
+   * 有新话了，把这位队员的对话推给界面。目标一律是它实际的 node 编号（对账 §1.2）；
+   * 兼容期再推旧 captain 别名，旧界面靠它识别队长。
+   */
+  async pushConversation(node3) {
+    const page = await this.conversationOf(node3);
+    const messages = page.messages.map(({ seq: _seq, ...m }) => m);
+    const badge = projectSheet(this.ctx, node3.sheetId)?.nodes.find((n) => n.id === node3.id)?.badge;
+    const base = {
+      kind: "conversation",
+      sheetId: node3.sheetId,
+      conversationId: this.conversationIdOf(node3),
+      messages,
+      requirements: node3.requirements.map(({ text, at: at2, fresh }) => ({ text, at: at2, fresh })),
+      ...badge === void 0 ? {} : { status: badge.state, statusNote: badge.note }
+    };
+    this.emit({ ...base, target: { kind: "node", id: node3.id } });
+    if (node3.kind === "captain") this.emit({ ...base, target: { kind: "captain" } });
+  }
+  /** 流改动：只给过程记录看，不可撤销。也走图纸的队。 */
+  commitFlow(sheet, by, kind, said, writes) {
+    return this.enqueue(sheet.id, () => this.commitInQueue(sheet, () => ({ kind, by, said, writes }), false));
+  }
+  /** 和 commitFlow 同形，但**假设已在图纸的队里**（见 commitInQueue）。 */
+  commitFlowInQueue(sheet, by, kind, said, writes) {
+    return this.commitInQueue(sheet, () => ({ kind, by, said, writes }), false);
+  }
+  /** 队员那一侧触发的改动：和用户的是同一条流水、同一套撤销。必须在图纸的队里跑。 */
+  commitAs(sheet, by, kind, said, writes, withPush = true) {
+    return this.commitPlanAs(sheet, (id2) => ({ kind, by, said, writes: typeof writes === "function" ? writes(id2) : writes }), withPush);
+  }
+  /**
+   * 和 commitAs 一样，但整份计划（含“现在是什么状态”的核对）都在图纸的队里才做：
+   * 排队期间状态变了（比如用户刚叫停了这场商量），计划当场抛出来，不拿进队前的旧样子写。
+   */
+  commitPlanAs(sheet, plan, withPush = true) {
+    return this.enqueue(sheet.id, () => this.commitInQueue(sheet, plan, withPush));
+  }
+  /**
+   * 记一笔、写各表、标做完——**假设此刻已经在图纸的队里**，不再进队。
+   * 给那些自己管 enqueue 的调用方用（任务与锁：拿锁和记账要在同一个队列条目里）。
+   * 在队外调它是错的：会和别人写到一半的改动撞车。
+   */
+  async commitInQueue(sheet, plan, withPush = true) {
+    {
+      const seq = await this.nextSeq();
+      const id2 = `${sheet.id}_${seq}`;
+      const at2 = this.clock.now();
+      const current = this.store.sheets.get(sheet.id);
+      const { kind, by, said, writes } = plan(id2);
+      const suppliedSheet = writes.find((w) => w.table === "sheets")?.value;
+      const otherWrites = writes.filter((w) => w.table !== "sheets");
+      const all = [...otherWrites, { table: "sheets", key: sheet.id, value: { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at2 } }];
+      const change = { id: id2, sheetId: sheet.id, seq, at: at2, by, kind, before: await this.beforeOf(all), after: all, note: said.text, applied: false };
+      await this.store.changes.put(id2, change);
+      await this.applyWrites(all);
+      await this.store.changes.update(id2, (c) => ({ ...c, applied: true }));
+      this.rebuildIndexes();
+      this.pushChange(sheet.id, void 0, withPush ? [{ id: id2, note: said.text, undoable: isUndoableKind(kind), parts: said.parts }] : []);
+      return change;
+    }
+  }
+  /** 队员在宿主里出生了：把它的会话编号记上（适配层调）。这是内部对照，不是队伍的改动，不进改动流。 */
+  attachSession(nodeId, sessionId) {
+    const node3 = this.store.nodes.get(nodeId);
+    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    return this.enqueue(node3.sheetId, async () => {
+      const current = this.store.nodes.get(nodeId);
+      if (current.sessionId === sessionId) return;
+      await this.store.nodes.put(nodeId, { ...current, sessionId });
+      this.rebuildIndexes();
+      this.pushChange(current.sheetId);
+    });
+  }
+  /** 这个会话是哪位队员的（适配层挂工具、认消息时用）。 */
+  nodeOfSession(sessionId) {
+    const node3 = this.nodeBySession.get(sessionId);
+    return node3 === void 0 ? void 0 : { ...refOf(node3), duty: node3.duty };
+  }
+  /** 这位队员是什么种类（适配层在它刚出生、会话还没记进档案时，按编号问它该挂哪套工具）。 */
+  nodeKind(nodeId) {
+    return this.store.nodes.get(nodeId)?.kind;
+  }
+  // 两个只读查询，给外面（适配层、测试）看图纸上已存的记录。以前测试直接伸进私有的 ctx 拿，
+  // 运行时能跑只是因为 JS 不拦——那样绕过了封装，也让 ctx 的私有性名存实亡。
+  /** 这张图纸的连线，按存的顺序。 */
+  edgesOf(sheetId) {
+    return this.ctx.edgesOf(sheetId);
+  }
+  /** 这张图纸的商量（含已取消的），按存的顺序。 */
+  negotiationsOf(sheetId) {
+    return this.ctx.negotiationsOf(sheetId);
+  }
+  /** 给队员写“你是谁、管什么、连线通到谁”的底稿（适配层放进它的系统提示里）。 */
+  briefing(sessionId) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0) return void 0;
+    return {
+      name: node3.name,
+      kind: node3.kind,
+      duty: node3.duty,
+      charter: node3.charter,
+      bounds: node3.bounds,
+      requirements: node3.requirements.map((r) => r.text),
+      edges: this.ctx.edgesOf(node3.sheetId).filter((e) => e.from === node3.id).map((e) => ({ id: e.id, what: e.contract.what, terms: [...e.contract.terms], toName: this.store.nodes.get(e.to)?.name ?? "", state: e.state }))
+    };
+  }
+  /** 一张图纸上的队长和队员（搬家、出生时用）。 */
+  teamOf(sheetId) {
+    const sheet = this.store.sheets.get(sheetId);
+    if (sheet === void 0) return void 0;
+    const nodes = this.ctx.nodesOf(sheetId);
+    return { sheet, captain: nodes.find((n) => n.kind === "captain"), members: nodes.filter((n) => n.kind !== "captain") };
+  }
+  /** 一支队伍搬进来（validate-pantheon §0.2 第 1–6 步）：只搬档案，不搬老对话。图纸已经有了就什么都不做。 */
+  importTeam(spec) {
+    if (!SAFE_SHEET_ID.test(spec.id)) return Promise.reject(new KernelError("unknown", "\u56FE\u7EB8\u7684\u7F16\u53F7\u53EA\u80FD\u662F\u5C0F\u5199\u5B57\u6BCD\u548C\u6570\u5B57", "\u6362\u4E00\u4E2A\u7F16\u53F7"));
+    const existing = this.store.sheets.get(spec.id);
+    if (existing !== void 0) return Promise.resolve(existing);
+    const now = this.clock.now();
+    const columns = Math.max(1, Math.ceil(Math.sqrt(spec.members.length)));
+    const rows = Math.max(1, Math.ceil(spec.members.length / columns));
+    const frame = { x: 96, y: 120, w: Math.max(560, columns * 280 - 40), h: rows * 180 + 90 };
+    return this.enqueue(spec.id, async () => {
+      const seq = await this.nextSeq();
+      const id2 = `${spec.id}_${seq}`;
+      const sheet = { id: spec.id, name: spec.name, purpose: spec.purpose, createdAt: now, updatedAt: now, version: 1, order: spec.order ?? this.ctx.allSheets().filter((s) => s.id !== MOTHER_ID).length, paused: false, assembling: true };
+      const captainId = `${spec.id}-lead`;
+      const captain = { id: captainId, sheetId: spec.id, kind: "captain", name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: { x: frame.x + frame.w / 2 - 80, y: 36 }, ...spec.captain.cwd === void 0 ? {} : { cwd: spec.captain.cwd } };
+      const writes = [{ table: "sheets", key: sheet.id, value: sheet }, { table: "nodes", key: captain.id, value: captain }];
+      const members3 = [];
+      spec.members.forEach((member, i) => {
+        const nodeId = `${spec.id}-m${i + 1}`;
+        members3.push({ nodeId, since: now, changeId: id2 });
+        const node3 = { id: nodeId, sheetId: spec.id, kind: "worker", name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? i % 4 + 1, layout: { x: frame.x + 24 + i % columns * 280, y: frame.y + 30 + Math.floor(i / columns) * 180 }, ...member.cwd === void 0 ? {} : { cwd: member.cwd } };
+        writes.push({ table: "nodes", key: nodeId, value: node3 });
+      });
+      writes.push(
+        { table: "domains", key: `${spec.id}-captain`, value: { id: `${spec.id}-captain`, sheetId: spec.id, name: spec.name, gives: "\u5E26\u961F\u4F0D\u7684\u89C4\u77E9\uFF1A\u5206\u6D3E\u3001\u5B88\u4E0A\u9650\u3001\u4EF2\u88C1\u3001\u5E26\u56DE\u51B3\u7B56", accent: 0, origin: { kind: "derived", from: "mother/lead" }, ownerId: captainId, members: members3, settings: { sheet: { maxRounds: 5 }, node: {} }, locked: false, shape: "frame", layout: frame } },
+        ...INHERITED.map((circle) => ({ table: "domains", key: `${spec.id}-${circle.key}`, value: { id: `${spec.id}-${circle.key}`, sheetId: spec.id, name: circle.name, gives: circle.gives, accent: circle.accent, origin: { kind: "inherited", from: `mother/${circle.key}` }, members: members3, settings: { sheet: {}, node: {} }, locked: true, shape: "frame", layout: { x: frame.x - circle.inset, y: frame.y - circle.inset, w: frame.w + circle.inset * 2, h: frame.h + circle.inset * 2 } } }))
+      );
+      members3.forEach((member, i) => {
+        writes.push({ table: "edges", key: `${spec.id}-task-${i + 1}`, value: { id: `${spec.id}-task-${i + 1}`, sheetId: spec.id, from: captainId, to: member.nodeId, state: "connected", contract: { what: "\u4EFB\u52A1\u5355", terms: ["\u5199\u660E\u627E\u8C01\u3001\u505A\u4EC0\u4E48\u3001\u4EA4\u56DE\u4EC0\u4E48"], version: 1, changedBy: "captain", changeId: id2 }, hoarded: [], annotations: [] } });
+      });
+      const said = say("\u4E07\u795E\u6BBF", "\u642C\u8FDB\u6765\u4E00\u652F\u961F\u4F0D", named(spec.name), `${named(spec.name)}\u8FD9\u652F\u961F\u4F0D\u642C\u8FDB\u6765\u4E86`);
+      const change = { id: id2, sheetId: spec.id, seq, at: now, by: { kind: "system" }, kind: "sheet.imported", before: [], after: writes, note: said.text, applied: false };
+      await this.store.changes.put(id2, change);
+      await this.applyWrites(writes);
+      await this.store.changes.update(id2, (c) => ({ ...c, applied: true }));
+      this.rebuildIndexes();
+      this.pushChange(spec.id, { id: id2, note: said.text, undoable: false, parts: said.parts });
+      return this.store.sheets.get(spec.id);
+    });
+  }
+  /** 队员都到齐了，队长“合上”（ADR-010）。 */
+  sealCaptain(sheetId) {
+    const sheet = this.store.sheets.get(sheetId);
+    const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
+    if (sheet === void 0 || captain === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49"));
+    return this.commitAs(
+      sheet,
+      { kind: "system" },
+      "captain.sealed",
+      say("\u4E07\u795E\u6BBF", "\u628A\u961F\u4F0D\u5408\u4E0A\u4E86", named(sheet.name), `${named(sheet.name)}\u7EC4\u597D\u4E86`),
+      [{ table: "sheets", key: sheet.id, value: { ...sheet, assembling: false } }, { table: "nodes", key: captain.id, value: { ...captain, assembling: false } }]
+    ).then(() => void 0);
+  }
+  // ================================================================
+  // 队员手里的工具回头调内核（适配层把工具挂到队员身上）
+  // ================================================================
+  /** 队员交来一件活。线断着就攒着，一样不丢；接着就送到下游手里。 */
+  handOver(sessionId, edgeId, thing) {
+    const node3 = this.nodeBySession.get(sessionId);
+    const edge = this.store.edges.get(edgeId);
+    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
+    if (edge === void 0 || edge.from !== node3.id) return Promise.reject(new KernelError("edge-missing", "\u8FD9\u6839\u7EBF\u4E0D\u662F\u4ECE\u4F60\u8FD9\u513F\u51FA\u53BB\u7684", "\u770B\u770B\u8FDE\u5230\u54EA\u4E86"));
+    const sheet = this.store.sheets.get(edge.sheetId);
+    if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    const full = { ...thing, from: node3.id, at: this.clock.now() };
+    const to = this.store.nodes.get(edge.to);
+    if (edge.state !== "connected") {
+      const said2 = say(named(node3.name), "\u628A\u4E00\u4EF6\u6D3B\u6512\u5728\u7EBF\u4E0A", named(to?.name ?? "\u4E0B\u6E38"), `\u7EBF\u5148\u65AD\u5F00\u7740\uFF0C${named(node3.name)}\u4EA4\u6765\u7684\u4E00\u4EF6\u6D3B\u6512\u5728\u7EBF\u4E0A\u4E86`);
+      return this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.hoarded", said2, [{ table: "edges", key: edge.id, value: { ...edge, hoarded: [...edge.hoarded, full] } }]).then(() => ({ hoarded: true }));
+    }
+    if (to?.sessionId === void 0) return Promise.reject(new KernelError("assembling", "\u4E0B\u6E38\u8FD9\u4F4D\u8FD8\u6CA1\u51FA\u751F", "\u7A0D\u7B49"));
+    const said = say(named(node3.name), "\u628A\u4E00\u4EF6\u6D3B\u4EA4\u4E86\u8FC7\u53BB", named(to.name), `${named(node3.name)}\u628A${excerpt(full.what)}\u4EA4\u7ED9\u4E86${named(to.name)}`);
+    return this.agents.send(refOf(to), `${markerText({ kind: "handover" })} ${this.handoverText(edge, full)}`, { kind: "handover" }).then(() => this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.handed-over", said, [])).then(async () => {
+      await this.enqueue(sheet.id, async () => {
+        for (const task of this.ctx.tasksOf(sheet.id).filter((t) => t.assignee === node3.id && t.edgeId === edge.id && t.delivery !== "done" && t.delivery !== "shelved")) {
+          await this.finishTask(sheet, task.id, "handed-over", void 0, say(named(node3.name), "\u505A\u5B8C\u4E86\u4E00\u4EF6\u6D3B", task.title, `${excerpt(task.title)}\u505A\u5B8C\u4E86\uFF0C\u4EA4\u7ED9\u4E86${named(to.name)}`), { kind: "node", id: node3.id });
+        }
+      });
+    }).then(() => ({ hoarded: false }));
+  }
+  /** 队员说：收到批注，我先回一句。 */
+  async ackAnnotation(sessionId, annotationId, reply) {
+    const node3 = this.requireLiveNode(sessionId);
+    const record3 = this.requireAnnotation(node3.sheetId, annotationId);
+    if (record3.status !== "pending") throw new KernelError("conflict", "\u8FD9\u6761\u6279\u6CE8\u5DF2\u7ECF\u5728\u6539\u4E86", "");
+    const sheet = this.store.sheets.get(node3.sheetId);
+    const said = say(named(node3.name), "\u63A5\u4E86\u6279\u6CE8", excerpt(record3.text), `${named(node3.name)}\u5728\u6539\uFF1A${excerpt(record3.text)}`);
+    await this.commitAs(sheet, { kind: "node", id: node3.id }, "annotation.status", said, [{ table: "annotations", key: record3.id, value: { ...record3, status: "fixing", replies: [...record3.replies, { by: node3.id, at: this.clock.now(), text: reply }] } }]);
+    this.activity.set(node3.id, `\u6B63\u5728\u7167\u6279\u6CE8\u6539\uFF1A${excerpt(record3.text)}`);
+    await this.pushConversation(node3);
+    return this.store.annotations.get(record3.id);
+  }
+  /** 队员说：照批注改好了。 */
+  async resolveAnnotation(sessionId, annotationId, summary, changes = []) {
+    const node3 = this.requireLiveNode(sessionId);
+    const record3 = this.requireAnnotation(node3.sheetId, annotationId);
+    if (record3.status !== "fixing" && record3.status !== "pending") throw new KernelError("conflict", "\u8FD9\u6761\u6279\u6CE8\u5DF2\u7ECF\u6536\u5C3E\u4E86", "");
+    for (const changeId of changes) if (this.store.changes.get(changeId) === void 0) throw new KernelError("unknown", "\u4F60\u8BF4\u7684\u4E00\u5904\u6539\u52A8\u627E\u4E0D\u5230", "\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55");
+    const sheet = this.store.sheets.get(node3.sheetId);
+    const said = say(named(node3.name), "\u7167\u6279\u6CE8\u6539\u597D\u4E86", excerpt(record3.text), `${named(node3.name)}\u6539\u597D\u4E86\uFF1A${excerpt(summary)}`);
+    await this.commitAs(sheet, { kind: "node", id: node3.id }, "annotation.resolved", said, [{ table: "annotations", key: record3.id, value: { ...record3, status: "done", fix: summary, changes: [...record3.changes, ...changes], replies: [...record3.replies, { by: node3.id, at: this.clock.now(), text: summary }] } }]);
+    this.activity.delete(node3.id);
+    await this.enqueue(sheet.id, () => this.finishTasksOf(sheet, node3.id, "handed-over", { kind: "node", id: node3.id }));
+    await this.pushConversation(node3);
+    return this.store.annotations.get(record3.id);
+  }
+  requireLiveNode(sessionId) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0) throw new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4");
+    return node3;
+  }
+  // ================================================================
+  // 商量中继（negotiation-runtime §3，ADR-006）：内核数轮、到点拦、往上转
+  // ================================================================
+  /** 进行中或刚收尾的商量，界面点气泡用。 */
+  liveNegotiations(sheetId) {
+    return this.ctx.negotiationsOf(sheetId).filter((n) => n.status !== "cancelled");
+  }
+  /** 商量的预算：先看这根线 to 队员"所在的框"的 maxRounds，没有用默认 5（negotiation-runtime §3.2）。 */
+  budgetFor(edge) {
+    const boxed = this.ctx.domainsOfNode(edge.to).find((d) => d.shape === "frame");
+    const value = boxed?.settings.sheet["maxRounds"];
+    return typeof value === "number" && value >= 1 ? Math.floor(value) : 5;
+  }
+  /** 队员接不了，开始一场商量（raise_issue 工具调它）。第 1 轮的上半句当场发给对方。 */
+  raiseIssue(sessionId, edgeId, topic, want, promptMessageId) {
+    const node3 = this.nodeBySession.get(sessionId);
+    const edge = this.store.edges.get(edgeId);
+    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
+    if (edge === void 0 || edge.to !== node3.id) return Promise.reject(new KernelError("edge-missing", "\u8FD9\u6839\u7EBF\u4E0D\u662F\u4EA4\u5230\u4F60\u624B\u4E0A\u7684", "\u770B\u770B\u8FDE\u5230\u54EA\u4E86"));
+    const from = this.store.nodes.get(edge.from);
+    if (from === void 0 || from.departedAt !== void 0) return Promise.reject(new KernelError("node-busy", "\u4E0A\u6E38\u90A3\u4F4D\u4E0D\u5728\u4E86", "\u8DDF\u961F\u957F\u8BF4"));
+    if (from.sessionId === void 0) return Promise.reject(new KernelError("assembling", `${named(from.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49"));
+    const sheet = this.store.sheets.get(edge.sheetId);
+    const id2 = newId("n");
+    const short = this.edgeShort(edge);
+    const negotiation = {
+      id: id2,
+      sheetId: sheet.id,
+      about: { kind: "edge", id: edge.id, label: this.edgeShort(edge) },
+      parties: [from.id, node3.id],
+      openedBy: node3.id,
+      topic,
+      rounds: [{ n: 1, turns: [{ by: node3.id, text: `\u5173\u4E8E${short}\uFF1A${topic}\u3002\u6211\u8981\u7684\u662F\uFF1A${want}`, messageId: promptMessageId, at: this.clock.now() }], at: this.clock.now() }],
+      budget: this.budgetFor(edge),
+      awaitingNodeId: from.id,
+      status: "open",
+      startedAt: this.clock.now()
+    };
+    const said = say(named(node3.name), "\u5F00\u4E86\u4E00\u573A\u5546\u91CF", short, `${named(node3.name)}\u63A5\u4E0D\u4E86${short}\u4E0A\u7684\u6D3B\uFF0C\u548C${named(from.name)}\u5546\u91CF\u8D77\u6765\u4E86`);
+    return this.commitAs(sheet, { kind: "node", id: node3.id }, "negotiation.opened", said, [{ table: "negotiations", key: id2, value: negotiation }]).then(async (change) => {
+      await this.forwardTurn(negotiation, from, `[\u5546\u91CF #${id2} \u7B2C 1 \u8F6E \xB7 \u56DE\u590D\u65F6\u8BF7\u4EE5\u300C\u5546\u91CF ${id2}\u300D\u5F00\u5934] \u5173\u4E8E${short}\uFF1A${topic}\u3002\u6211\u8981\u7684\u662F\uFF1A${want}`);
+      return { negotiationId: id2, changeId: change.id };
+    });
+  }
+  /**
+   * 队员说：谈成了（agree 工具调它）。带提案就写回线上的约定；带坑就记一条填好的坑。
+   * 记账要确定信号，所以只认工具调用，不认话里的"行/好"（negotiation-runtime §3.4）。
+   */
+  agree(sessionId, negotiationId, proposal = {}) {
+    const node3 = this.nodeBySession.get(sessionId);
+    const negotiation = this.store.negotiations.get(negotiationId);
+    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
+    if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId) return Promise.reject(new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21"));
+    if (!negotiation.parties.includes(node3.id)) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u573A\u5546\u91CF\u7684\u90A3\u4E00\u65B9", ""));
+    if (negotiation.status !== "open") return Promise.reject(new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u5DF2\u7ECF\u6536\u5C3E\u4E86", ""));
+    const sheet = this.store.sheets.get(negotiation.sheetId);
+    const edge = negotiation.about.kind === "edge" ? this.store.edges.get(negotiation.about.id) : void 0;
+    const agreedWhat = proposal.what ?? negotiation.rounds.flatMap((round) => round.turns).at(-1)?.text ?? negotiation.topic;
+    const said = say(named(node3.name), "\u548C\u5BF9\u65B9\u5546\u91CF\u597D\u4E86", negotiation.topic, `${named(node3.name)}\u548C${named(this.store.nodes.get(negotiation.parties.find((p) => p !== node3.id) ?? "")?.name ?? "\u5BF9\u65B9")}\u5546\u91CF\u597D\u4E86\uFF1A${excerpt(agreedWhat)}`);
+    const pitId = proposal.pit !== void 0 && proposal.fix !== void 0 ? newId("a") : void 0;
+    return this.commitAs(sheet, { kind: "negotiation", id: negotiation.id }, "negotiation.agreed", said, (changeId) => {
+      const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "agreed", awaitingNodeId: void 0, outcome: { kind: "contract-change", changeId } } }];
+      if (edge !== void 0) {
+        writes.push({ table: "edges", key: edge.id, value: { ...edge, contract: { ...edge.contract, what: agreedWhat, terms: proposal.terms ?? edge.contract.terms, version: edge.contract.version + 1, changedBy: "negotiation", changeId } } });
+      }
+      if (pitId !== void 0 && proposal.pit !== void 0 && proposal.fix !== void 0) {
+        writes.push({ table: "annotations", key: pitId, value: { id: pitId, sheetId: sheet.id, kind: "pit", anchor: { kind: "edge", id: negotiation.about.id }, text: proposal.pit, fix: proposal.fix, author: "user", createdAt: this.clock.now(), status: "filled", replies: [], changes: [changeId] } });
+      }
+      return writes;
+    }).then(async (change) => {
+      const newContract = edge !== void 0 ? `\u4EE5\u540E\u8FD9\u6839\u7EBF\u4E0A\u4EA4\u7684\u662F\uFF1A${agreedWhat}${(proposal.terms ?? edge.contract.terms).length > 0 ? `\u3002\u7EA6\u5B9A\uFF1A${(proposal.terms ?? edge.contract.terms).join("\uFF1B")}` : ""}` : "";
+      await this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u5546\u91CF\u597D\u4E86\u3002${newContract}\u63A5\u7740\u5E72\u3002`);
+      await this.pushNegotiation(negotiation.id);
+      return { changeId: change.id };
+    });
+  }
+  /** 队长（树根）能处理的仲裁直接写回连线；只有用户知道的事由队长调用 DSH 的 ask_user_question。 */
+  decideNegotiation(sessionId, negotiationId, decision, reason) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0 || node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u5B9A\u8FD9\u573A\u5546\u91CF", "\u628A\u4E24\u8FB9\u7684\u4E3B\u610F\u4EA4\u7ED9\u961F\u957F"));
+    const negotiation = this.store.negotiations.get(negotiationId);
+    if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId) return Promise.reject(new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21"));
+    if (negotiation.status !== "escalated") return Promise.reject(new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u8FD8\u6CA1\u5347\u7ED9\u961F\u957F", "\u7B49\u5B83\u4EEC\u8C08\u6EE1\u6B21\u6570"));
+    const edge = negotiation.about.kind === "edge" ? this.store.edges.get(negotiation.about.id) : void 0;
+    const sheet = this.store.sheets.get(node3.sheetId);
+    const said = say(named(node3.name), "\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF", negotiation.topic, `${named(node3.name)}\u5B9A\u4E86\u8FD9\u573A\u5546\u91CF\uFF1A${excerpt(decision)}`);
+    return this.commitAs(sheet, { kind: "node", id: node3.id }, "negotiation.decided", said, (changeId) => {
+      const writes = [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, status: "decided", outcome: { kind: edge === void 0 ? "external-question" : "contract-change", changeId } } }];
+      if (edge !== void 0) writes.push({ table: "edges", key: edge.id, value: { ...edge, contract: { ...edge.contract, what: decision, version: edge.contract.version + 1, changedBy: "negotiation", changeId } } });
+      return writes;
+    }).then(async (change) => {
+      await this.notifyParties(negotiation, `[\u5546\u91CF #${negotiation.id}] \u961F\u957F\u5B9A\u4E86\uFF1A${decision}\u3002\u7406\u7531\uFF1A${reason}\u3002\u63A5\u7740\u5E72\u3002`);
+      this.pushNegotiation(negotiation.id);
+      return { changeId: change.id };
+    });
+  }
+  /** 队员回话落在会话里时，内核从这边接手记轮（negotiation-runtime §3.3）：
+   * 只认 awaitingNodeId 那位、以「商量 #id」开头的话——确定信号，不靠猜。
+   * 一轮 = 双方各一句；记满 budget 轮没人 agree → escalated，不再转发，报队长。
+   * 读、核对、记全在图纸的队里做：排队期间用户叫停了，这句迟到的回话就丢掉，
+   * 不拿进队前的旧样子把「叫停」写回去。
+   */
+  async onNegotiationReply(node3, message) {
+    const match = /^\s*商量\s*(n-[0-9a-f]+)/.exec(message.text);
+    if (match === null) return;
+    const id2 = match[1];
+    const known = this.store.negotiations.get(id2);
+    if (known === void 0 || known.sheetId !== node3.sheetId) return;
+    const body = message.text.replace(/^\s*商量\s*n-[0-9a-f]+[:：]?\s*/, "").trim() || message.text;
+    const sheet = this.store.sheets.get(known.sheetId);
+    let recorded;
+    try {
+      recorded = await this.recordTurn(sheet, node3, id2, body, message.id);
+    } catch (error123) {
+      if (error123 instanceof KernelError) {
+        this.log.info(`kernel: a late reply to negotiation ${id2} was not recorded: ${error123.message}`);
+        return;
+      }
+      throw error123;
+    }
+    const { current, other } = recorded;
+    if (current.status === "escalated") {
+      const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === "captain");
+      const parties = current.parties.map((p) => this.store.nodes.get(p)).filter((n) => n !== void 0);
+      const summaryFor = (nodeId) => excerpt(current.rounds.flatMap((r) => r.turns).filter((t) => t.by === nodeId).at(-1)?.text ?? "", 80);
+      const summary = `${parties.map((p) => `${named(p.name)}\u7684\u4E3B\u610F\uFF1A${summaryFor(p.id)}`).join("\uFF1B")}\u3002\u4F60\u80FD\u5B9A\u5417\uFF1F\u5B9A\u4E0D\u4E86\uFF0C\u628A\u95EE\u9898\u5E26\u7ED9\u7528\u6237\u3002`;
+      if (captain?.sessionId !== void 0) {
+        await this.agents.send(refOf(captain), `${markerText({ kind: "task", id: current.id })} ${named(parties[0]?.name ?? "")}\u548C${named(parties[1]?.name ?? "")}\u4E3A${current.about.label}\u5546\u91CF\u4E86${current.budget}\u8F6E\u6CA1\u8C08\u62E2\u3002${summary} \u53EF\u7528 negotiation_status \u5DE5\u5177\u67E5\u8BE6\u60C5\u3002`, { kind: "task", id: current.id });
+      }
+    } else if (other !== void 0 && other.sessionId !== void 0) {
+      await this.agents.send(refOf(other), `[\u5546\u91CF #${current.id} \u7B2C ${current.rounds.length} \u8F6E] ${body}`, { kind: "negotiation", id: current.id, round: current.rounds.length });
+    }
+    await this.pushNegotiation(id2);
+  }
+  /**
+   * 把一句回话记成一轮（negotiation.round / negotiation.escalated）。
+   * 核对（还在不在、轮到谁）和记都在图纸的队里；过了队这关，状态就是写下时的样子。
+   */
+  async recordTurn(sheet, node3, negotiationId, body, messageId) {
+    let other;
+    await this.commitPlanAs(sheet, () => {
+      const negotiation = this.store.negotiations.get(negotiationId);
+      if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId) throw new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+      if (negotiation.status !== "open") throw new KernelError("conflict", "\u8FD9\u573A\u5546\u91CF\u5DF2\u7ECF\u6536\u5C3E\u4E86", "");
+      if (negotiation.awaitingNodeId !== node3.id) throw new KernelError("conflict", "\u8FD9\u4F1A\u513F\u8F6E\u4E0D\u5230\u5B83\u8BF4", "");
+      const at2 = this.clock.now();
+      const lastRound = negotiation.rounds.at(-1);
+      let rounds;
+      let base;
+      if (lastRound !== void 0 && lastRound.turns.length === 1 && lastRound.turns[0]?.by !== node3.id) {
+        const first = this.store.nodes.get(lastRound.turns[0]?.by ?? "");
+        rounds = negotiation.rounds.slice(0, -1).concat({ ...lastRound, turns: [...lastRound.turns, { by: node3.id, text: body, messageId, at: at2 }] });
+        base = say("\u5B83\u4EEC", "\u5546\u91CF\u4E86\u4E00\u53E5", negotiation.topic, `${named(node3.name)}\u56DE\u4E86${first !== void 0 ? named(first.name) : "\u5BF9\u65B9"}\u4E00\u53E5`);
+      } else {
+        rounds = [...negotiation.rounds, { n: negotiation.rounds.length + 1, turns: [{ by: node3.id, text: body, messageId, at: at2 }], at: at2 }];
+        base = say(named(node3.name), "\u53C8\u5F00\u53E3\u5546\u91CF\u4E86", negotiation.topic, `${named(node3.name)}\u5728\u5546\u91CF\u91CC\u8BF4\u4E86\u4E00\u53E5`);
+      }
+      const closed = rounds.length >= negotiation.budget && rounds.at(-1)?.turns.length === 2;
+      const nextAwaiting = closed ? void 0 : this.store.nodes.get(negotiation.parties.find((p) => p !== node3.id) ?? "")?.id;
+      other = nextAwaiting === void 0 ? void 0 : this.store.nodes.get(nextAwaiting);
+      const said = closed ? say(base.parts.who, base.parts.did, base.parts.what, `${base.text}\uFF1B\u5546\u91CF\u6B21\u6570\u7528\u5B8C\u4E86\uFF0C\u9700\u8981\u961F\u957F\u5B9A`) : base;
+      return {
+        kind: closed ? "negotiation.escalated" : "negotiation.round",
+        by: { kind: "node", id: node3.id },
+        said,
+        writes: [{ table: "negotiations", key: negotiation.id, value: { ...negotiation, rounds, status: closed ? "escalated" : "open", awaitingNodeId: nextAwaiting } }]
+      };
+    });
+    const current = this.store.negotiations.get(negotiationId);
+    if (current === void 0) throw new Error(`negotiation '${negotiationId}' disappeared after recording a round`);
+    return { current, other };
+  }
+  /** 转发一轮的开场话给对方。 */
+  async forwardTurn(negotiation, to, text) {
+    await this.agents.send(refOf(to), text, { kind: "negotiation", id: negotiation.id, round: negotiation.rounds.length + 1 });
+    await this.store.negotiations.update(negotiation.id, (n) => ({ ...n, awaitingNodeId: to.id }));
+  }
+  async notifyParties(negotiation, text) {
+    for (const partyId of negotiation.parties) {
+      const node3 = this.store.nodes.get(partyId);
+      if (node3 === void 0 || node3.sessionId === void 0) continue;
+      await this.agents.send(refOf(node3), text, { kind: "notice" });
+    }
+  }
+  /** 商量变了，推给界面（气泡和面板的数据源是 Negotiation.rounds，不读会话）。 */
+  pushNegotiation(id2) {
+    const record3 = this.store.negotiations.get(id2);
+    if (record3 === void 0) return;
+    const view = projectNegotiation(this.ctx, record3);
+    this.emit({ kind: "negotiation.turn", id: id2, view, ...record3.status === "open" && record3.awaitingNodeId !== void 0 ? { speaking: record3.parties[0] === record3.awaitingNodeId ? "A" : "B" } : { speaking: null } });
+    this.pushChange(record3.sheetId);
+  }
+  /** 队长（仲裁）用：全队进行中的商量，谁跟谁、第几轮、上限、双方最后一句（negotiation.status 工具的数据）。 */
+  negotiationStatus(sessionId, negotiationId) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
+    const sheet = this.store.sheets.get(node3.sheetId);
+    if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    const list = this.liveNegotiations(sheet.id).filter((n) => negotiationId === void 0 || n.id === negotiationId);
+    return Promise.resolve(list.map((n) => ({
+      id: n.id,
+      parties: n.parties.map((p) => this.store.nodes.get(p)?.name ?? "?"),
+      about: n.about.label,
+      topic: n.topic,
+      round: n.rounds.length,
+      budget: n.budget,
+      status: n.status,
+      lastTurns: n.rounds.at(-1)?.turns.map((t) => `${this.store.nodes.get(t.by)?.name ?? "?"}\uFF1A${excerpt(t.text, 60)}`) ?? []
+    })));
+  }
+  // ================================================================
+  // 任务与锁（hypergraph-model §2.10、negotiation-runtime §2.5，W87）
+  // 内核记账、内核拿锁、内核放锁——队员不自己拿锁，同“队员不自己数轮”。
+  // ================================================================
+  /** 这把 fact 锁占的是图上哪样东西，说成人话（给界面和队长看）。 */
+  factLabelOf(anchor3) {
+    try {
+      return anchorLabel(this.ctx, anchor3);
+    } catch {
+      return "\u56FE\u4E0A\u7684\u4E00\u6837\u4E1C\u897F";
+    }
+  }
+  /**
+   * 队长派一件活（task.assign 工具调它）。内核先拿锁、拿齐了再送（§2.10 第 2 条）。
+   * 拿锁和记账都在图纸的队里做——队外读锁的状态再进队写，会把别人刚拿的锁覆盖掉。
+   */
+  assignTask(sessionId, input3) {
+    const by = this.nodeBySession.get(sessionId);
+    if (by === void 0 || by.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u6D3E\u6D3B", "\u8BA9\u961F\u957F\u6765\u6D3E"));
+    const sheet = this.store.sheets.get(by.sheetId);
+    if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    return this.enqueue(sheet.id, async () => {
+      const assignee = this.store.nodes.get(input3.nodeId);
+      if (assignee === void 0 || assignee.sheetId !== sheet.id) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+      if (assignee.departedAt !== void 0) throw new KernelError("node-busy", `${named(assignee.name)}\u4E0D\u5728\u4E86`, "\u6362\u4E2A\u4EBA");
+      if (assignee.sessionId === void 0) throw new KernelError("assembling", `${named(assignee.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+      const now = this.clock.now();
+      const taskId = newId("t");
+      const task = {
+        id: taskId,
+        sheetId: sheet.id,
+        by: by.id,
+        assignee: assignee.id,
+        title: input3.title,
+        brief: input3.brief,
+        ...input3.deadlineMs === void 0 ? {} : { deadlineMs: input3.deadlineMs },
+        ...input3.costCap === void 0 ? {} : { costCap: input3.costCap },
+        ...input3.edgeId === void 0 ? {} : { edgeId: input3.edgeId },
+        // 没声明的默认 facts: []、workspace: 'own'（§2.10 第 2 条）。
+        writeScope: { facts: input3.writeScope?.facts ?? [], workspace: input3.writeScope?.workspace ?? "own" },
+        delivery: "waiting-lock",
+        leases: [],
+        since: now,
+        updatedAt: now
+      };
+      await this.commitFlowInQueue(sheet, { kind: "node", id: by.id }, "task.assigned", say(named(by.name), "\u6D3E\u4E86\u4E00\u4EF6\u6D3B", named(assignee.name), `${named(by.name)}\u7ED9${named(assignee.name)}\u6D3E\u4E86\u4E00\u4EF6\u6D3B\uFF1A${excerpt(task.title)}`), [{ table: "tasks", key: taskId, value: task }]);
+      const current = await this.tryLocks(sheet, taskId);
+      return { taskId, delivery: current.delivery };
+    });
+  }
+  /**
+   * 试着给一件活拿锁。拿齐 → delivered + 发任务单；拿不齐 → waiting-lock，写明在等谁、排第几。
+   * 必须在图纸的队里调。
+   */
+  async tryLocks(sheet, taskId) {
+    const task = this.store.tasks.get(taskId);
+    if (task === void 0 || task.sheetId !== sheet.id) throw new KernelError("unknown", "\u8FD9\u4EF6\u6D3B\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
+    if (task.delivery !== "waiting-lock") return task;
+    const assignee = this.store.nodes.get(task.assignee);
+    if (assignee?.sessionId === void 0) {
+      const failed = { ...task, delivery: "done", outcome: "failed", note: `${named(assignee?.name ?? "\u8FD9\u4F4D\u961F\u5458")}\u4E0D\u5728\u4E86`, updatedAt: this.clock.now() };
+      await this.commitFlowInQueue(sheet, { kind: "system" }, "task.done", say("\u4E07\u795E\u6BBF", "\u4E00\u4EF6\u6D3B\u6CA1\u505A\u6210", task.title, `${excerpt(task.title)}\u6CA1\u505A\u6210\uFF1A\u961F\u5458\u4E0D\u5728\u4E86`), [{ table: "tasks", key: task.id, value: failed }]);
+      return failed;
+    }
+    const tasks = this.ctx.tasksOf(sheet.id);
+    const wanted = wantedLeases(task, {
+      teammateTarget: assignee.sessionId,
+      teammateLabel: named(assignee.name),
+      factLabel: (a) => this.factLabelOf(a),
+      // 名额：只在这位队员是冷的（要唤醒）时才要。上限读不到就不要这把锁（不拿假数字冒充）。
+      wantsCapacity: this.agents.capacity !== void 0 && !this.agents.status(refOf(assignee)).live
+    });
+    const blocked = firstBlocked(wanted, heldIndex(tasks), tasks.filter((t) => t.id !== task.id), task, (id2) => named(this.store.nodes.get(id2)?.name ?? "\u4E00\u4F4D\u961F\u5458"));
+    if (blocked !== void 0) {
+      const waiting = {
+        ...task,
+        waitingFor: { kind: blocked.kind, target: blocked.target, holderName: blocked.holderName, position: blocked.position, since: task.updatedAt },
+        updatedAt: task.updatedAt
+      };
+      await this.store.tasks.put(task.id, waiting);
+      this.pushChange(sheet.id);
+      return waiting;
+    }
+    const locked = { ...task, delivery: "delivered", leases: grant(wanted, task.id, this.clock.now()), waitingFor: void 0, updatedAt: this.clock.now() };
+    await this.commitFlowInQueue(sheet, { kind: "system" }, "task.delivered", say("\u4E07\u795E\u6BBF", "\u628A\u4E00\u4EF6\u6D3B\u9001\u5230\u4E86", task.title, `${excerpt(task.title)}\u9001\u5230\u4E86${named(assignee.name)}\u624B\u91CC`), [{ table: "tasks", key: task.id, value: locked }]);
+    try {
+      const sent = await this.agents.send(refOf(assignee), `${markerText({ kind: "task", id: task.id })} ${task.title}
+\u505A\u4EC0\u4E48\uFF1A${task.brief.what}
+\u7ED9\u8C01\uFF1A${task.brief.forWhom}
+\u6700\u5728\u4E4E\uFF1A${task.brief.caresMost}`, { kind: "task", id: task.id });
+      const delivered = await this.store.tasks.update(task.id, (t) => ({ ...t, promptMessageId: sent.messageId }));
+      this.activity.set(assignee.id, `\u62FF\u5230\u4E86\u6D3B\uFF1A${excerpt(task.title)}`);
+      this.pushChange(sheet.id);
+      return delivered;
+    } catch (error123) {
+      this.log.error(`kernel: task ${task.id} was locked but the prompt did not reach ${assignee.name}: ${String(error123)}`);
+      const failed = { ...locked, delivery: "done", outcome: "failed", note: "\u4EFB\u52A1\u5355\u6CA1\u9001\u5230\u961F\u5458\u624B\u91CC", leases: [], updatedAt: this.clock.now() };
+      await this.commitFlowInQueue(sheet, { kind: "system" }, "task.done", say("\u4E07\u795E\u6BBF", "\u4E00\u4EF6\u6D3B\u6CA1\u9001\u5230", task.title, `${excerpt(task.title)}\u6CA1\u9001\u5230${named(assignee.name)}\u624B\u91CC`), [{ table: "tasks", key: task.id, value: failed }]);
+      await this.wakeQueue(sheet);
+      return failed;
+    }
+  }
+  /** 宿主报这位队员在干活：它身上已投递的活转 running（§2.5 最后一行）。 */
+  markRunning(sheetId, assigneeId) {
+    const sheet = this.store.sheets.get(sheetId);
+    if (sheet === void 0) return;
+    void this.enqueue(sheetId, async () => {
+      let changed = false;
+      for (const task of this.ctx.tasksOf(sheetId)) {
+        if (task.assignee !== assigneeId || task.delivery !== "delivered") continue;
+        const running = { ...task, delivery: "running", updatedAt: this.clock.now() };
+        await this.commitFlowInQueue(sheet, { kind: "node", id: assigneeId }, "task.started", say(named(this.store.nodes.get(assigneeId)?.name ?? "\u961F\u5458"), "\u5F00\u59CB\u5E72\u6D3B", task.title, `${named(this.store.nodes.get(assigneeId)?.name ?? "\u961F\u5458")}\u5F00\u59CB\u505A\uFF1A${excerpt(task.title)}`), [{ table: "tasks", key: task.id, value: running }]);
+        changed = true;
+      }
+      if (changed) this.pushChange(sheetId);
+    }).catch((error123) => {
+      this.log.error(`kernel: could not mark tasks of ${assigneeId} as running: ${String(error123)}`);
+    });
+  }
+  /**
+   * 放锁的四种时候（§2.10 第 7 条）：完工、叫停、换人、出错/被请走。都走这里。
+   * 放完叫醒队首。必须在图纸的队里调。
+   */
+  async finishTask(sheet, taskId, outcome, note, said, by) {
+    const task = this.store.tasks.get(taskId);
+    if (task === void 0 || task.sheetId !== sheet.id || task.delivery === "done") return;
+    const done = { ...task, delivery: "done", outcome, ...note === void 0 ? {} : { note }, leases: [], waitingFor: void 0, updatedAt: this.clock.now() };
+    await this.commitFlowInQueue(sheet, by, "task.done", said, [{ table: "tasks", key: task.id, value: done }]);
+    this.activity.delete(task.assignee);
+    await this.wakeQueue(sheet);
+  }
+  /** 这位队员身上的活都收了（完工 / 出错 / 请走）：放掉它的全部锁。 */
+  async finishTasksOf(sheet, assigneeId, outcome, by) {
+    for (const task of this.ctx.tasksOf(sheet.id).filter((t) => t.assignee === assigneeId && t.delivery !== "done" && t.delivery !== "shelved")) {
+      const said = outcome === "failed" ? say(named(this.store.nodes.get(assigneeId)?.name ?? "\u961F\u5458"), "\u4E00\u4EF6\u6D3B\u6CA1\u505A\u6210", task.title, `${excerpt(task.title)}\u6CA1\u505A\u6210`) : say(named(this.store.nodes.get(assigneeId)?.name ?? "\u961F\u5458"), "\u505A\u5B8C\u4E86\u4E00\u4EF6\u6D3B", task.title, `${excerpt(task.title)}\u505A\u5B8C\u4E86`);
+      await this.finishTask(sheet, task.id, outcome, void 0, said, by);
+    }
+  }
+  /** 有锁放出来了：按先来后到重试在等的活。拿齐的送去，拿不齐的更新排位。必须在图纸的队里调。 */
+  async wakeQueue(sheet) {
+    const waiting = this.ctx.tasksOf(sheet.id).filter((t) => t.delivery === "waiting-lock").sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+    for (const task of waiting) await this.tryLocks(sheet, task.id);
+    this.pushChange(sheet.id);
+  }
+  /** 用户动了某件活（叫停/换人/先放着/重新排队）：内核办了，也要告诉队长（contracts §3.9）。 */
+  async notifyCaptain(sheet, text) {
+    const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === "captain");
+    if (captain?.sessionId === void 0) return;
+    await this.agents.send(refOf(captain), `${markerText({ kind: "notice" })} ${text}`, { kind: "notice" });
+  }
+  /** 队长用：这张图纸的锁和队——谁占着什么、谁在等、排第几（task.status 工具的数据）。 */
+  taskStatus(sessionId) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
+    const sheet = this.store.sheets.get(node3.sheetId);
+    if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    const tasks = this.ctx.tasksOf(sheet.id);
+    const nameOf = (id2) => named(this.store.nodes.get(id2)?.name ?? "\u4E00\u4F4D\u961F\u5458");
+    return Promise.resolve([
+      ...[...heldIndex(tasks).entries()].map(([key, holder]) => ({ lock: key, heldBy: nameOf(holder.assignee), task: holder.title })),
+      ...tasks.filter((t) => t.delivery === "waiting-lock" && t.waitingFor !== void 0).map((t) => ({ waiting: t.title, who: nameOf(t.assignee), waitingFor: `${LEASE_KIND_LABEL[t.waitingFor.kind]}`, holder: t.waitingFor.holderName, position: t.waitingFor.position }))
+    ]);
+  }
+  // ================================================================
+  // 母体督察队长（negotiation-runtime §3.9，W87 第 3 块）
+  // 内核记账、过线自动报；母体队长拿到数字再决定，不靠转述。
+  // ================================================================
+  /**
+   * 这张图纸队长的三个数 + 级别。都从活的真相算，不另存：
+   *   unreadReports    收件箱里此刻躺着的（宿主的 Inbox）
+   *   openDelegations  派出去没完成的活（tasks 表）
+   *   silenceSeconds   距上次干完一轮多久；正在跑是 0；读不到是 undefined（不算静默，不拿 0 冒充“刚干完”）
+   */
+  captainLoadOf(sheetId) {
+    const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
+    if (captain === void 0) return { unreadReports: 0, openDelegations: 0, silenceSeconds: 0, level: "ok" };
+    const unread = this.agents.inboxSize === void 0 ? 0 : this.agents.inboxSize(refOf(captain)) ?? 0;
+    const open3 = this.ctx.tasksOf(sheetId).filter((t) => t.delivery === "waiting-lock" || t.delivery === "delivered" || t.delivery === "running").length;
+    let silence;
+    if (this.agents.status(refOf(captain)).running) silence = 0;
+    else {
+      const last = this.lastTurnEndAt.get(captain.id);
+      if (last !== void 0) silence = Math.max(0, Math.floor((Date.parse(this.clock.now()) - last) / 1e3));
+    }
+    return judgeCaptainLoad({ unreadReports: unread, openDelegations: open3, silenceSeconds: silence });
+  }
+  /** 每张图纸队长的负荷，给母体（MotherView.captains）。 */
+  captainLoads() {
+    return this.ctx.allSheets().filter((s) => s.id !== MOTHER_ID).map((s) => ({ sheetId: s.id, name: s.name, ...this.captainLoadOf(s.id) }));
+  }
+  /**
+   * 队长的负荷变了：过线就记一条 captain.load、给母体队长发一条；不刷屏（§3.9）。
+   * 报的是数字不是评价，怎么处置是母体队长的事。每次图纸有动静时调一遍，便宜的。
+   */
+  async superviseCaptain(sheet) {
+    await this.enqueue(sheet.id, async () => {
+      const load = this.captainLoadOf(sheet.id);
+      const last = this.loadReported.get(sheet.id);
+      const now = Date.parse(this.clock.now());
+      const verdict = shouldReport(load.level, last, now);
+      if (verdict === "quiet") return;
+      this.loadReported.set(sheet.id, { level: load.level, at: now });
+      const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === "captain");
+      const said = verdict === "eased" ? say(named(captain?.name ?? "\u961F\u957F"), "\u7F13\u8FC7\u6765\u4E86", sheet.name, `\u300C${sheet.name}\u300D\u7684\u961F\u957F\u7F13\u8FC7\u6765\u4E86`) : say(named(captain?.name ?? "\u961F\u957F"), "\u538B\u4E0D\u4F4F\u4E86", sheet.name, describeCaptainLoad(sheet.name, load));
+      await this.commitInQueue(sheet, () => ({ kind: "captain.load", by: { kind: "system" }, said, writes: [] }), false);
+      const mother = this.tryMotherCaptain();
+      if (mother?.sessionId === void 0) {
+        this.log.error(`kernel: captain of "${sheet.id}" ${verdict === "eased" ? "eased" : "is overloaded"} but the mother has no captain to tell: ${said.text}`);
+        return;
+      }
+      const text = verdict === "eased" ? `${markerText({ kind: "notice" })} [\u7763\u5BDF] \u300C${sheet.name}\u300D\u7684\u961F\u957F\u7F13\u8FC7\u6765\u4E86\u3002` : `${markerText({ kind: "notice" })} [\u7763\u5BDF] ${describeCaptainLoad(sheet.name, load)} \u53EF\u7528 captain_load \u5DE5\u5177\u770B\u5168\u8C8C\u3002`;
+      try {
+        await this.agents.send(refOf(mother), text, { kind: "notice" });
+      } catch (error123) {
+        this.log.error(`kernel: could not tell the mother captain about "${sheet.id}" (${verdict}): ${String(error123)}`);
+      }
+    });
+  }
+  /** 母体图纸的队长是谁；找不到回 undefined、不抛。督察用：找不到母体队长该出声，但不该把状态事件带崩。 */
+  tryMotherCaptain() {
+    try {
+      return this.motherCaptain();
+    } catch {
+      return void 0;
+    }
+  }
+  /** 队长自己喊“我压不住了，卡在……”（escalate_load 工具）。同一条通道送到母体队长，不改账。 */
+  async escalateLoad(sessionId, reason) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0 || node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u558A\u538B\u4E0D\u4F4F\u4E86", "\u8DDF\u961F\u957F\u8BF4"));
+    const sheet = this.store.sheets.get(node3.sheetId);
+    if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    const load = this.captainLoadOf(sheet.id);
+    const said = say(named(node3.name), "\u558A\u4E86\u538B\u4E0D\u4F4F\u4E86", sheet.name, `${named(node3.name)}\u8BF4\u538B\u4E0D\u4F4F\u4E86\uFF1A${excerpt(reason)}`);
+    await this.enqueue(sheet.id, () => this.commitInQueue(sheet, () => ({ kind: "captain.load", by: { kind: "node", id: node3.id }, said, writes: [] }), false));
+    const mother = this.tryMotherCaptain();
+    if (mother?.sessionId === void 0) {
+      this.log.error(`kernel: ${node3.name} escalated load but the mother has no captain to tell: ${reason}`);
+      return { sent: false };
+    }
+    await this.agents.send(refOf(mother), `${markerText({ kind: "notice" })} [\u7763\u5BDF] ${named(node3.name)}\u81EA\u5DF1\u558A\u538B\u4E0D\u4F4F\u4E86\uFF1A${reason}\u3002\u6B64\u523B${describeCaptainLoad(sheet.name, load)}`, { kind: "notice" });
+    return { sent: true };
+  }
+  /** 母体队长用：每张图纸队长的三个数（captain.load 工具的数据）。督察靠它，不靠转述。 */
+  async captainLoadSheet(sessionId, sheetId) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
+    const isMotherCaptain = this.tryMotherCaptain()?.id === node3.id;
+    if (!isMotherCaptain && node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u770B\u8D1F\u8377", "\u8DDF\u961F\u957F\u8BF4"));
+    const rows = isMotherCaptain ? this.captainLoads() : this.captainLoads().filter((r) => r.sheetId === node3.sheetId);
+    return rows.filter((r) => sheetId === void 0 || r.sheetId === sheetId).map((r) => ({
+      sheetId: r.sheetId,
+      name: r.name,
+      unreadReports: r.unreadReports,
+      openDelegations: r.openDelegations,
+      silenceSeconds: r.silenceSeconds,
+      level: r.level,
+      waiting: this.ctx.tasksOf(r.sheetId).filter((t) => t.delivery === "waiting-lock").map((t) => ({ task: t.title, who: named(this.store.nodes.get(t.assignee)?.name ?? "\u4E00\u4F4D\u961F\u5458"), for: t.waitingFor?.holderName ?? "", position: t.waitingFor?.position ?? 0 })),
+      locks: [...heldIndex(this.ctx.tasksOf(r.sheetId)).entries()].map(([key, holder]) => ({ lock: key, heldBy: named(this.store.nodes.get(holder.assignee)?.name ?? "\u4E00\u4F4D\u961F\u5458") }))
+    }));
+  }
+  nextAccent(sheetId) {
+    const used = new Set(this.ctx.nodesOf(sheetId).map((n) => n.accent));
+    for (const accent of [1, 2, 3, 4, 0]) if (!used.has(accent)) return accent;
+    return this.ctx.nodesOf(sheetId).length % 5;
+  }
+};
+var DEFAULT_TOOLS = ["fs.read", "fs.write", "web.search", "web.fetch", "skill.use", "file.deliver"];
+var INHERITED = [
+  { key: "canvas", name: "\u753B\u5E03", gives: "\u6D3B\u5728\u56FE\u7EB8\u4E0A\uFF1A\u88AB\u770B\u89C1\u3001\u88AB\u70B9\u5230\u3001\u63A5\u6279\u6CE8\u3001\u53EF\u64A4\u9500", accent: 1, inset: 24 },
+  { key: "llm", name: "\u5927\u6A21\u578B\u7BA1\u7406", gives: "\u4F1A\u60F3\uFF1A\u7528\u54EA\u4E2A AI\u3001\u7528\u591A\u806A\u660E\u3001\u6700\u591A\u5546\u91CF\u51E0\u8F6E\u3001\u82B1\u4E86\u591A\u5C11\u8BB0\u7740\u8D26", accent: 0, inset: 12 },
+  { key: "toolbox", name: "\u5DE5\u5177\u7BB1", gives: "\u4F1A\u52A8\u624B\uFF1A\u8BFB\u6587\u4EF6\u3001\u5199\u6587\u4EF6\u3001\u4E0A\u7F51\u67E5\u3001\u8BFB\u7F51\u9875\u3001\u7528\u5DE5\u4F5C\u53F0\u81EA\u5E26\u7684\u6280\u80FD\u3001\u4EA4\u51FA\u4E00\u4EFD\u6587\u4EF6", accent: 2, inset: 0 }
+];
 
 // ../contract/node_modules/zod/v4/classic/external.js
 var external_exports2 = {};
@@ -41871,7 +42549,40 @@ var FrameSchema2 = external_exports2.object({ x: external_exports2.number(), y: 
 var LoopPathSchema2 = external_exports2.object({ points: external_exports2.array(external_exports2.object({ x: external_exports2.number(), y: external_exports2.number() })) });
 var PartsSchema = external_exports2.object({ who: external_exports2.string(), did: external_exports2.string(), what: external_exports2.string() });
 var SheetStatusSchema = external_exports2.enum(["idle", "working", "negotiating", "needs-you", "paused", "done", "assembling"]);
-var NodeStateSchema = external_exports2.enum(["idle", "working", "negotiating", "needs-you", "fixing", "done", "paused", "queued"]);
+var NodeStateSchema = external_exports2.enum(["idle", "working", "negotiating", "needs-you", "fixing", "done", "paused", "queued", "waiting-lock"]);
+var TaskIdSchema = external_exports2.string().min(1);
+var LeaseKindSchema2 = external_exports2.enum(["teammate", "fact", "workspace", "capacity"]);
+var TaskDeliverySchema2 = external_exports2.enum(["waiting-lock", "delivered", "running", "done", "shelved"]);
+var TaskViewSchema = external_exports2.object({
+  id: TaskIdSchema,
+  /** 人话：「重排第 3 页」。 */
+  title: external_exports2.string(),
+  delivery: TaskDeliverySchema2,
+  /** 只有 done 时有：已交出去 / 叫停了 / 没做成。 */
+  outcome: external_exports2.enum(["handed-over", "stopped", "failed"]).optional(),
+  /** 「在等「会调研」改完那根线 · 排第 2」。label 是整句人话，界面照抄。 */
+  waitingFor: external_exports2.object({
+    kind: LeaseKindSchema2,
+    holderName: external_exports2.string(),
+    position: external_exports2.number().int().positive(),
+    since: external_exports2.string(),
+    label: external_exports2.string()
+  }).optional(),
+  /** 这件活此刻占着什么。 */
+  locks: external_exports2.array(external_exports2.object({ kind: external_exports2.enum(["fact", "workspace"]), label: external_exports2.string() })),
+  since: external_exports2.string(),
+  updatedAt: external_exports2.string(),
+  /** 后台算，界面不自己判断。 */
+  can: external_exports2.object({ stop: external_exports2.boolean(), reassign: external_exports2.boolean(), shelve: external_exports2.boolean() })
+});
+var LockViewSchema = external_exports2.object({
+  kind: LeaseKindSchema2,
+  label: external_exports2.string(),
+  holderTaskId: TaskIdSchema,
+  holderName: external_exports2.string(),
+  since: external_exports2.string(),
+  waiting: external_exports2.number().int().nonnegative()
+});
 var AccentSchema2 = external_exports2.union([external_exports2.literal(0), external_exports2.literal(1), external_exports2.literal(2), external_exports2.literal(3), external_exports2.literal(4)]);
 var DeliveryViewSchema = external_exports2.object({
   name: external_exports2.string(),
@@ -41905,6 +42616,8 @@ var SheetViewSchema = external_exports2.object({
   annotations: external_exports2.array(external_exports2.lazy(() => AnnotationViewSchema)),
   /** 进行中的 + 刚结束的。 */
   negotiations: external_exports2.array(external_exports2.lazy(() => NegotiationViewSchema)),
+  /** 这张图纸此刻的锁：谁占着什么、后面排着几件（W87）。必填：忘了投影要当场暴露，不悄悄显示空闲。 */
+  locks: external_exports2.array(LockViewSchema),
   undo: external_exports2.object({ available: external_exports2.boolean(), label: external_exports2.string() }),
   canRun: external_exports2.boolean(),
   run: external_exports2.object({ id: RunIdSchema, startedAt: external_exports2.string(), costSoFar: external_exports2.string() }).optional(),
@@ -41929,6 +42642,8 @@ var NodeViewSchema = external_exports2.object({
   fixingEta: external_exports2.number().optional(),
   /** 「缺：会画图」——宿主没有这项本事。 */
   missingTools: external_exports2.array(external_exports2.string()).optional(),
+  /** 这位队员身上的活（W87）。没有活、也不在等锁才是“空闲”。必填，同 locks。 */
+  tasks: external_exports2.array(TaskViewSchema),
   can: external_exports2.object({ talk: external_exports2.boolean(), annotate: external_exports2.boolean(), depart: external_exports2.boolean(), requirements: external_exports2.boolean() })
 });
 var EdgeViewSchema = external_exports2.object({
@@ -42024,6 +42739,13 @@ var NegotiationViewSchema = external_exports2.object({
   outcome: external_exports2.object({ note: external_exports2.string(), changeId: ChangeIdSchema }).optional(),
   canGrant: external_exports2.boolean()
 });
+var CaptainLoadSchema = external_exports2.object({
+  unreadReports: external_exports2.number().int().nonnegative(),
+  openDelegations: external_exports2.number().int().nonnegative(),
+  silenceSeconds: external_exports2.number().int().nonnegative(),
+  /** ok 正常；watch 留意（“队长有点忙”）；over 过载（“需要母体”，内核已报给母体队长）。 */
+  level: external_exports2.enum(["ok", "watch", "over"])
+});
 var SheetSummarySchema = external_exports2.object({
   id: SheetIdSchema,
   name: external_exports2.string(),
@@ -42041,7 +42763,9 @@ var SheetSummarySchema = external_exports2.object({
   domains: external_exports2.number().int().nonnegative(),
   inherited: external_exports2.number().int().nonnegative(),
   openedAt: external_exports2.string(),
-  isMother: external_exports2.boolean()
+  isMother: external_exports2.boolean(),
+  /** 这位队长的负荷（W87）。必填：忘了算要当场暴露，不悄悄显示“一切正常”。 */
+  captain: CaptainLoadSchema
 });
 var ConversationTargetSchema = external_exports2.discriminatedUnion("kind", [
   external_exports2.object({ kind: external_exports2.literal("node"), id: NodeIdSchema }),
@@ -42095,7 +42819,9 @@ var MotherViewSchema = external_exports2.object({
   domains: external_exports2.array(external_exports2.object({ id: DomainIdSchema, name: external_exports2.string(), gives: external_exports2.string(), settings: external_exports2.array(SettingViewSchema) })),
   lessons: external_exports2.array(LessonViewSchema),
   newLessonCount: external_exports2.number().int().nonnegative(),
-  skills: external_exports2.array(external_exports2.object({ id: external_exports2.string(), name: external_exports2.string(), description: external_exports2.string(), source: external_exports2.string() }))
+  skills: external_exports2.array(external_exports2.object({ id: external_exports2.string(), name: external_exports2.string(), description: external_exports2.string(), source: external_exports2.string() })),
+  /** 母体督察各队长的全貌（W87）。必填，同 SheetSummary.captain。 */
+  captains: external_exports2.array(CaptainLoadSchema.extend({ sheetId: SheetIdSchema, name: external_exports2.string() }))
 });
 var DepartPreviewSchema = external_exports2.object({
   pendingTasks: external_exports2.number().int().nonnegative(),
@@ -42207,6 +42933,11 @@ var CommandSchema = external_exports2.discriminatedUnion("type", [
   external_exports2.object({ type: external_exports2.literal("negotiation.grant"), payload: external_exports2.object({ id: NegotiationIdSchema, rounds: external_exports2.number().int().positive() }) }),
   external_exports2.object({ type: external_exports2.literal("negotiation.talk"), payload: external_exports2.object({ id: NegotiationIdSchema, text: external_exports2.string().min(1) }) }),
   external_exports2.object({ type: external_exports2.literal("negotiation.pause"), payload: external_exports2.object({ id: NegotiationIdSchema }) }),
+  // 任务与锁（contracts §3.9，W87）：用户在“在等锁”的活上能按的三下，外加重新排队
+  external_exports2.object({ type: external_exports2.literal("task.stop"), payload: external_exports2.object({ taskId: TaskIdSchema }) }),
+  external_exports2.object({ type: external_exports2.literal("task.reassign"), payload: external_exports2.object({ taskId: TaskIdSchema, to: NodeIdSchema }) }),
+  external_exports2.object({ type: external_exports2.literal("task.shelve"), payload: external_exports2.object({ taskId: TaskIdSchema }) }),
+  external_exports2.object({ type: external_exports2.literal("task.resume"), payload: external_exports2.object({ taskId: TaskIdSchema }) }),
   // 认知与回流
   external_exports2.object({ type: external_exports2.literal("pit.return"), payload: external_exports2.object({ pitId: AnnotationIdSchema }) }),
   external_exports2.object({ type: external_exports2.literal("pit.keepLocal"), payload: external_exports2.object({ pitId: AnnotationIdSchema }) }),
@@ -42609,6 +43340,13 @@ function createDshAgents(options) {
       const agent = registry3().get(node3.sessionId);
       return { live: agent !== void 0, running: agent?.status === "running" };
     },
+    // 没读走的回报 = 收件箱里此刻躺着的（dsh-agent Inbox：nextTurn + nextStep）。读活的，不另存。
+    inboxSize(node3) {
+      if (node3.sessionId === void 0) return void 0;
+      const agent = registry3().get(node3.sessionId);
+      if (agent?.inbox === void 0) return void 0;
+      return agent.inbox.nextTurn.length + agent.inbox.nextStep.length;
+    },
     async conversation(node3, opts) {
       return last(await eventsOf(node3.sessionId), opts);
     },
@@ -42695,6 +43433,7 @@ function pantheonDomainSpec() {
       domains: domainTable(PANTHEON_TABLES.domains),
       annotations: domainTable(PANTHEON_TABLES.annotations),
       negotiations: domainTable(PANTHEON_TABLES.negotiations),
+      tasks: domainTable(PANTHEON_TABLES.tasks),
       changes: domainTable(PANTHEON_TABLES.changes),
       mother: domainTable(PANTHEON_TABLES.mother),
       meta: domainTable(PANTHEON_TABLES.meta)
@@ -42713,6 +43452,7 @@ async function openPantheonStore(ctx) {
     domains: domain3.table("domains"),
     annotations: domain3.table("annotations"),
     negotiations: domain3.table("negotiations"),
+    tasks: domain3.table("tasks"),
     changes: domain3.table("changes"),
     mother: domain3.table("mother"),
     meta: domain3.table("meta")
@@ -42722,6 +43462,34 @@ async function openPantheonStore(ctx) {
 
 // ../dsh-adapter/src/tools.ts
 import { defineTool } from "@deepseek-ai/dsh-tools";
+
+// ../dsh-adapter/src/tool-args.ts
+var ANCHOR_KINDS = /* @__PURE__ */ new Set(["edge", "node", "domain"]);
+function translateAssign(args) {
+  const scope = args["write_scope"] ?? {};
+  const rawFacts = Array.isArray(scope.facts) ? scope.facts : [];
+  const facts = [];
+  for (const f of rawFacts) {
+    const r = f;
+    if (r !== null && typeof r?.kind === "string" && ANCHOR_KINDS.has(r.kind) && typeof r?.id === "string") {
+      facts.push({ kind: r.kind, id: r.id });
+    }
+  }
+  return {
+    input: {
+      nodeId: String(args["node_id"] ?? ""),
+      title: String(args["title"] ?? ""),
+      brief: { what: String(args["what"] ?? ""), forWhom: String(args["for_whom"] ?? ""), caresMost: String(args["cares_most"] ?? "") },
+      ...args["edge_id"] === void 0 ? {} : { edgeId: String(args["edge_id"]) },
+      writeScope: { facts, workspace: scope.workspace === "shared" ? "shared" : "own" },
+      ...typeof args["deadline_ms"] === "number" ? { deadlineMs: args["deadline_ms"] } : {},
+      ...typeof args["cost_cap"] === "number" ? { costCap: args["cost_cap"] } : {}
+    },
+    droppedFacts: rawFacts.length - facts.length
+  };
+}
+
+// ../dsh-adapter/src/tools.ts
 var output3 = {
   schema: { type: "string" },
   render: (_args, value) => [{ type: "text", text: String(value) }]
@@ -42817,25 +43585,6 @@ function memberTools(kernel, log) {
       }
     }),
     defineTool({
-      name: "decide_negotiation",
-      description: "\u4F60\u662F\u8FD9\u5F20\u56FE\u7EB8\u7684\u961F\u957F\uFF0C\u5546\u91CF\u6EE1\u9884\u7B97\u5347\u7EA7\u7ED9\u4F60\u540E\uFF0C\u7528\u8FD9\u4E2A\u5DE5\u5177\u7ED9\u51FA\u4F60\u80FD\u51B3\u5B9A\u7684\u4EA4\u4ED8\u7EA6\u5B9A\u548C\u7B80\u77ED\u7406\u7531\u3002\u53EA\u6709\u53D6\u51B3\u4E8E\u7528\u6237\u672C\u4EBA\u610F\u613F\u7684\u4E8B\u624D\u5411\u4E0A\u62A5\u544A\uFF0C\u8BF7\u7528\u5BBF\u4E3B\u7684 ask_user_question \u5DE5\u5177\u8BA9\u6811\u6839\u95EE\u7528\u6237\u3002",
-      parameters: {
-        negotiation_id: { type: "string", required: true, description: "\u5546\u91CF\u7F16\u53F7" },
-        decision: { type: "string", required: true, description: "\u6700\u7EC8\u91C7\u7528\u7684\u4EA4\u4ED8\u7EA6\u5B9A" },
-        reason: { type: "string", required: true, description: "\u4E3A\u4EC0\u4E48\u8FD9\u6837\u5B9A" }
-      },
-      output: output3,
-      async execute(args, exec) {
-        try {
-          await kernel.decideNegotiation(sessionOf(exec), String(args.negotiation_id), String(args.decision), String(args.reason));
-          return "\u4F60\u7684\u51B3\u5B9A\u5DF2\u5199\u56DE\u8FDE\u7EBF\uFF0C\u53CC\u65B9\u4F1A\u6536\u5230\u901A\u77E5\uFF1B\u5B83\u8BB0\u5728\u6539\u52A8\u91CC\uFF0C\u53EF\u4EE5\u64A4\u9500\u3002";
-        } catch (error123) {
-          log.warn(`pantheon: decide_negotiation failed: ${String(error123)}`);
-          return refusal(error123);
-        }
-      }
-    }),
-    defineTool({
       name: "ack_annotation",
       description: "\u4F60\u6536\u5230\u4E86\u4E00\u6761\u4EE5\u300C[\u6279\u6CE8 #\u7F16\u53F7]\u300D\u5F00\u5934\u7684\u8BDD\uFF1A\u5148\u56DE\u4E00\u53E5\u4F60\u6253\u7B97\u600E\u4E48\u6539\uFF0C\u7136\u540E\u53BB\u6539\u3002",
       parameters: {
@@ -42872,6 +43621,110 @@ function memberTools(kernel, log) {
     })
   ];
 }
+function captainTools(kernel, log) {
+  const sessionOf = (exec) => {
+    if (exec.agent === void 0) throw new Error("no agent in this tool call");
+    return exec.agent.id;
+  };
+  return [
+    defineTool({
+      name: "task_assign",
+      description: "\u7ED9\u4E00\u4F4D\u961F\u5458\u6D3E\u4E00\u4EF6\u6D3B\u3002\u5185\u6838\u5148\u62FF\u9501\u3001\u62FF\u9F50\u4E86\u624D\u9001\u53BB\uFF1A\u8981\u5360\u54EA\u4F4D\u961F\u5458\u3001\u8981\u6539\u56FE\u4E0A\u54EA\u6837\u4E1C\u897F\u3001\u8981\u4E0D\u8981\u5199\u5171\u7528\u7684\u6587\u4EF6\u5939\uFF0C\u90FD\u5728 write_scope \u91CC\u58F0\u660E\u3002\u62FF\u4E0D\u5230\u9501\u7684\u6D3B\u4F1A\u6392\u961F\uFF0C\u56FE\u4E0A\u5199\u660E\u5728\u7B49\u8C01\u3001\u6392\u7B2C\u51E0\u2014\u2014\u4F60\u7528 task_status \u67E5\u5F97\u5230\u3002",
+      parameters: {
+        node_id: { type: "string", required: true, description: "\u6D3E\u7ED9\u8C01\uFF08\u961F\u5458\u7F16\u53F7\uFF0C\u7CFB\u7EDF\u63D0\u793A\u91CC\u7684\u8FDE\u7EBF\u90A3\u5934\uFF09" },
+        title: { type: "string", required: true, description: "\u8FD9\u4EF6\u6D3B\u7684\u4EBA\u8BDD\u77ED\u540D\uFF0C\u6BD4\u5982\u300C\u91CD\u6392\u7B2C 3 \u9875\u300D" },
+        what: { type: "string", required: true, description: "\u505A\u4EC0\u4E48" },
+        for_whom: { type: "string", required: true, description: "\u7ED9\u8C01\u505A\u7684" },
+        cares_most: { type: "string", required: true, description: "\u6700\u5728\u4E4E\u4EC0\u4E48" },
+        edge_id: { type: "string", description: "\u505A\u597D\u4E86\u6CBF\u54EA\u6839\u7EBF\u4EA4\u56DE\u53BB\uFF08\u4ECE\u90A3\u4F4D\u961F\u5458\u51FA\u53D1\u7684\u8FDE\u7EBF\u7F16\u53F7\uFF09" },
+        write_scope: {
+          type: "object",
+          description: "\u8FD9\u4EF6\u6D3B\u8981\u5360\u4EC0\u4E48\u3002\u4E0D\u586B\u5C31\u662F\u53EA\u5199\u5B83\u81EA\u5DF1\u7684\u6587\u4EF6\u5939\u3001\u4E0D\u6539\u56FE\u4E0A\u7684\u4E1C\u897F\u3002",
+          properties: {
+            facts: { type: "array", items: { type: "object", properties: { kind: { type: "string", description: "edge / node / domain" }, id: { type: "string" } }, required: ["kind", "id"] }, description: "\u56FE\u4E0A\u8981\u6539\u7684\u4E1C\u897F" },
+            workspace: { type: "string", description: "own\uFF08\u53EA\u5199\u81EA\u5DF1\u7684\u6587\u4EF6\u5939\uFF09\u6216 shared\uFF08\u8981\u5199\u961F\u4F0D\u5171\u7528\u7684\u90A3\u68F5\u6811\uFF09" }
+          }
+        },
+        deadline_ms: { type: "number", description: "\u7B49\u591A\u4E45\u7B97\u592A\u4E45\uFF08\u6BEB\u79D2\uFF09\u3002\u4E0D\u586B\u7528\u9ED8\u8BA4" },
+        cost_cap: { type: "number", description: "\u82B1\u8D39\u4E0A\u9650" }
+      },
+      output: output3,
+      async execute(args, exec) {
+        try {
+          const { input: input3, droppedFacts } = translateAssign(args);
+          const result = await kernel.assignTask(sessionOf(exec), input3);
+          const dropped = droppedFacts > 0 ? ` \u6CE8\u610F\uFF1Awrite_scope \u91CC\u6709 ${droppedFacts} \u6761\u4E0D\u5408\u89C4\u7684 fact \u6CA1\u88AB\u91C7\u7EB3\uFF08\u8981\u6709 kind \u548C id\uFF09\u3002` : "";
+          return (result.delivery === "waiting-lock" ? `\u6D3B\u8BB0\u4E0B\u4E86\uFF08${result.taskId}\uFF09\uFF0C\u4F46\u8981\u5360\u7684\u4E1C\u897F\u6B63\u88AB\u522B\u4EBA\u5360\u7740\uFF0C\u5148\u6392\u5728\u961F\u91CC\u3002\u7528 task_status \u770B\u5728\u7B49\u8C01\u3002` : `\u6D3B\u8BB0\u4E0B\u5E76\u9001\u5230\u4E86\uFF08${result.taskId}\uFF09\u3002`) + dropped;
+        } catch (error123) {
+          log.warn(`pantheon: task_assign failed: ${String(error123)}`);
+          return refusal(error123);
+        }
+      }
+    }),
+    defineTool({
+      name: "task_status",
+      description: "\u770B\u8FD9\u5F20\u56FE\u7EB8\u6B64\u523B\u7684\u9501\u548C\u961F\uFF1A\u8C01\u5360\u7740\u4EC0\u4E48\u3001\u8C01\u5728\u7B49\u3001\u6392\u7B2C\u51E0\u3002\u6D3E\u6D3B\u524D\u5148\u770B\u4E00\u773C\uFF0C\u5C31\u77E5\u9053\u54EA\u4E9B\u6D3B\u4F1A\u6392\u961F\u3002",
+      parameters: {},
+      output: output3,
+      async execute(_args, exec) {
+        try {
+          return JSON.stringify(await kernel.taskStatus(sessionOf(exec)));
+        } catch (error123) {
+          log.warn(`pantheon: task_status failed: ${String(error123)}`);
+          return refusal(error123);
+        }
+      }
+    }),
+    defineTool({
+      name: "decide_negotiation",
+      description: "\u5546\u91CF\u6EE1\u9884\u7B97\u5347\u7EA7\u7ED9\u4F60\u540E\uFF0C\u7528\u8FD9\u4E2A\u5DE5\u5177\u7ED9\u51FA\u4F60\u80FD\u51B3\u5B9A\u7684\u4EA4\u4ED8\u7EA6\u5B9A\u548C\u7B80\u77ED\u7406\u7531\u3002\u53EA\u6709\u53D6\u51B3\u4E8E\u7528\u6237\u672C\u4EBA\u610F\u613F\u7684\u4E8B\u624D\u5411\u4E0A\u62A5\u544A\uFF0C\u8BF7\u7528\u5BBF\u4E3B\u7684 ask_user_question \u5DE5\u5177\u8BA9\u6811\u6839\u95EE\u7528\u6237\u3002",
+      parameters: {
+        negotiation_id: { type: "string", required: true, description: "\u5546\u91CF\u7F16\u53F7" },
+        decision: { type: "string", required: true, description: "\u6700\u7EC8\u91C7\u7528\u7684\u4EA4\u4ED8\u7EA6\u5B9A" },
+        reason: { type: "string", required: true, description: "\u4E3A\u4EC0\u4E48\u8FD9\u6837\u5B9A" }
+      },
+      output: output3,
+      async execute(args, exec) {
+        try {
+          await kernel.decideNegotiation(sessionOf(exec), String(args.negotiation_id), String(args.decision), String(args.reason));
+          return "\u4F60\u7684\u51B3\u5B9A\u5DF2\u5199\u56DE\u8FDE\u7EBF\uFF0C\u53CC\u65B9\u4F1A\u6536\u5230\u901A\u77E5\uFF1B\u5B83\u8BB0\u5728\u6539\u52A8\u91CC\uFF0C\u53EF\u4EE5\u64A4\u9500\u3002";
+        } catch (error123) {
+          log.warn(`pantheon: decide_negotiation failed: ${String(error123)}`);
+          return refusal(error123);
+        }
+      }
+    }),
+    defineTool({
+      name: "captain_load",
+      description: "\u770B\u961F\u957F\u7684\u8D1F\u8377\uFF1A\u6BCF\u5F20\u56FE\u7EB8\u7684\u961F\u957F\u538B\u7740\u51E0\u6761\u56DE\u62A5\u6CA1\u8BFB\u3001\u51E0\u4EF6\u6D3B\u6CA1\u6536\u56DE\u3001\u9759\u9ED8\u591A\u4E45\uFF0C\u4EE5\u53CA\u6B64\u523B\u5728\u7B49\u7684\u6D3B\u548C\u6BCF\u628A\u9501\u5728\u8C01\u624B\u91CC\u3002\u6BCD\u4F53\u961F\u957F\u770B\u5168\u8C8C\uFF1B\u522B\u7684\u961F\u957F\u53EA\u770B\u81EA\u5DF1\u90A3\u5F20\u3002\u7763\u5BDF\u9760\u5B83\u62FF\u6570\u5B57\uFF0C\u4E0D\u9760\u8F6C\u8FF0\u3002",
+      parameters: { sheet_id: { type: "string", description: "\u53EF\u9009\uFF1B\u53EA\u770B\u8FD9\u4E00\u5F20\u56FE\u7EB8" } },
+      output: output3,
+      async execute(args, exec) {
+        try {
+          return JSON.stringify(await kernel.captainLoadSheet(sessionOf(exec), args.sheet_id === void 0 ? void 0 : String(args.sheet_id)));
+        } catch (error123) {
+          log.warn(`pantheon: captain_load failed: ${String(error123)}`);
+          return refusal(error123);
+        }
+      }
+    }),
+    defineTool({
+      name: "escalate_load",
+      description: "\u4F60\u81EA\u5DF1\u538B\u4E0D\u4F4F\u4E86\u7684\u65F6\u5019\u7528\uFF1A\u8BF4\u6E05\u5361\u5728\u54EA\u3002\u5185\u6838\u4F1A\u628A\u4F60\u6B64\u523B\u7684\u8D1F\u8377\u6570\u5B57\u8FDE\u540C\u4F60\u7684\u8BDD\u4E00\u8D77\u9001\u7ED9\u6BCD\u4F53\u961F\u957F\u2014\u2014\u5B83\u62FF\u7740\u6570\u5B57\u51B3\u5B9A\u6D3E\u4EBA\u8FD8\u662F\u6539\u6D3E\u3002\u4E0D\u6539\u4F60\u7684\u8D26\u3002",
+      parameters: { reason: { type: "string", required: true, description: "\u5361\u5728\u54EA\uFF0C\u4E00\u53E5\u8BDD" } },
+      output: output3,
+      async execute(args, exec) {
+        try {
+          const result = await kernel.escalateLoad(sessionOf(exec), String(args.reason));
+          return result.sent ? "\u5DF2\u7ECF\u628A\u4F60\u7684\u8BDD\u548C\u6B64\u523B\u7684\u6570\u5B57\u9001\u7ED9\u6BCD\u4F53\u961F\u957F\u4E86\u3002" : "\u4F60\u7684\u8BDD\u8BB0\u4E0B\u4E86\uFF0C\u4F46\u73B0\u5728\u627E\u4E0D\u5230\u6BCD\u4F53\u961F\u957F\uFF0C\u6CA1\u9001\u51FA\u53BB\u3002\u7B49\u4E00\u4F1A\u513F\u518D\u8BD5\uFF0C\u6216\u8005\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55\u3002";
+        } catch (error123) {
+          log.warn(`pantheon: escalate_load failed: ${String(error123)}`);
+          return refusal(error123);
+        }
+      }
+    })
+  ];
+}
 function briefingText(briefing) {
   const lines = [
     "# \u4F60\u5728\u8FD9\u652F\u961F\u4F0D\u91CC",
@@ -42886,14 +43739,27 @@ ${briefing.requirements.map((r) => `- ${r}`).join("\n")}`
     for (const edge of briefing.edges) lines.push(`- ${edge.id}\uFF1A\u628A\u300C${edge.what}\u300D\u4EA4\u7ED9\u300C${edge.toName}\u300D${edge.state === "connected" ? "" : edge.state === "disconnected" ? "\uFF08\u73B0\u5728\u5148\u65AD\u5F00\u7740\uFF0C\u4EA4\u7684\u4E1C\u897F\u4F1A\u6512\u7740\uFF09" : "\uFF08\u90A3\u5934\u7684\u4EBA\u4E0D\u5728\u4E86\uFF09"}${edge.terms.length > 0 ? `\u3002\u7EA6\u5B9A\uFF1A${edge.terms.join("\uFF1B")}` : ""}`);
   }
   lines.push("\u89C4\u77E9\uFF1A\u6536\u5230\u4EE5\u300C[\u6279\u6CE8 #\u7F16\u53F7]\u300D\u5F00\u5934\u7684\u8BDD\uFF0C\u5148\u8C03 ack_annotation \u56DE\u4E00\u53E5\uFF0C\u6539\u5B8C\u8C03 resolve_annotation\u3002\u53EA\u6709\u7528\u6237\u77E5\u9053\u7684\u4E8B\uFF0C\u5199\u8FDB\u4F60\u7684\u7ED3\u679C\u91CC\uFF0C\u8BA9\u961F\u957F\u53BB\u95EE\uFF0C\u4E0D\u8981\u81EA\u5DF1\u731C\u3002");
+  if (briefing.kind === "captain") {
+    lines.push(
+      "\u4F60\u662F\u961F\u957F\uFF0C\u591A\u4E09\u6837\u672C\u4E8B\uFF1A",
+      "- \u6D3E\u6D3B\u7528 task_assign\uFF1A\u4E00\u4EF6\u6D3B\u4E00\u5F20\u4EFB\u52A1\u5355\uFF0C\u5728 write_scope \u91CC\u8BF4\u6E05\u5B83\u8981\u5360\u4EC0\u4E48\u3002\u5185\u6838\u5148\u62FF\u9501\u3001\u62FF\u9F50\u4E86\u624D\u9001\u53BB\uFF1B\u62FF\u4E0D\u5230\u7684\u4F1A\u6392\u961F\uFF0C\u4E0D\u4F1A\u6084\u6084\u8DF3\u8FC7\u3002",
+      "- \u6D3E\u6D3B\u524D\u540E\u7528 task_status \u770B\u9501\u548C\u961F\uFF1A\u8C01\u5360\u7740\u4EC0\u4E48\u3001\u8C01\u5728\u7B49\u3001\u6392\u7B2C\u51E0\u3002",
+      "- \u5546\u91CF\u6EE1\u4E86\u6B21\u6570\u4F1A\u5347\u7EA7\u7ED9\u4F60\uFF1A\u80FD\u5B9A\u7684\u7528 decide_negotiation \u5B9A\u4E0B\u6765\uFF08\u4F1A\u5199\u56DE\u8FDE\u7EBF\u3001\u53EF\u64A4\u9500\uFF09\uFF1B\u53EA\u6709\u7528\u6237\u77E5\u9053\u7684\u4E8B\u624D\u7528\u5BBF\u4E3B\u7684 ask_user_question \u53BB\u95EE\uFF0C\u4E0D\u8981\u66FF\u7528\u6237\u62FF\u4E3B\u610F\u3002",
+      "- \u7528\u6237\u53EB\u505C\u3001\u6362\u4EBA\u3001\u8BA9\u6D3B\u5148\u653E\u7740\uFF0C\u5185\u6838\u4F1A\u901A\u77E5\u4F60\u3002\u522B\u91CD\u6D3E\u540C\u4E00\u4EF6\u6D3B\uFF0C\u5148 task_status \u770B\u4E00\u773C\u3002",
+      "- \u4F60\u81EA\u5DF1\u538B\u4E0D\u4F4F\u4E86\uFF08\u56DE\u62A5\u5806\u7740\u8BFB\u4E0D\u5B8C\u3001\u6D3B\u6536\u4E0D\u56DE\u3001\u5361\u5728\u67D0\u5904\uFF09\uFF1A\u7528 escalate_load \u8BF4\u6E05\u5361\u5728\u54EA\uFF0C\u6BCD\u4F53\u961F\u957F\u4F1A\u62FF\u5230\u4F60\u7684\u6570\u5B57\u6765\u63A5\u624B\u3002\u60F3\u5148\u770B\u81EA\u5DF1\u7684\u8D1F\u8377\u7528 captain_load\u3002\u522B\u786C\u6491\u7740\u4E0D\u542D\u58F0\u2014\u2014\u5185\u6838\u770B\u89C1\u7684\u53EA\u662F\u6570\u5B57\uFF0C\u5361\u5728\u54EA\u53EA\u6709\u4F60\u81EA\u5DF1\u77E5\u9053\u3002"
+    );
+  }
   return lines.filter((line) => line !== "").join("\n");
 }
 function mountMember(options, agent) {
-  const node3 = options.pending.get(agent.id) ?? options.kernel.nodeOfSession(agent.id);
-  if (node3 === void 0) return;
+  const pendingId = options.pending.get(agent.id);
+  const node3 = pendingId === void 0 ? options.kernel.nodeOfSession(agent.id) : void 0;
+  const kind = node3?.kind ?? (pendingId === void 0 ? void 0 : options.kernel.nodeKind(pendingId));
+  if (node3 === void 0 && pendingId === void 0) return;
   options.pending.delete(agent.id);
   try {
     for (const tool of memberTools(options.kernel, options.log)) agent.ctx.tools?.register(tool);
+    if (kind === "captain") for (const tool of captainTools(options.kernel, options.log)) agent.ctx.tools?.register(tool);
   } catch (error123) {
     options.log.error(`pantheon: could not mount member tools on ${agent.id}: ${String(error123)}`);
   }
