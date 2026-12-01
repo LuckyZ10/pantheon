@@ -44,6 +44,13 @@ export interface ViewContext {
   tasksOf(sheetId: string): TaskRecord[]
   /** 这位队长的负荷（§3.9）：三个数 + 级别，内核判。 */
   captainLoadOf(sheetId: string): CaptainLoad
+  /** 现在能不能点“试一次”（§2.1）。和内核拒绝 run.start 的理由是同一个出处，界面只照抄。 */
+  canRunOf(sheet: SheetRecord): boolean
+  /**
+   * 这一轮刚下、队长还没为它干完过一轮（§2.1）。按事实算，不按时间：队长干完一轮之后就不算了。
+   * 用在宿主还没报 running 的那一小会儿——不让刚被叫起来的队长画成“空闲”。
+   */
+  runJustStarted(sheet: SheetRecord): boolean
   /** 母体队长所在的那张图纸；还没就位是 undefined。它自己过线时图纸标“需要你”（§3.9 第 284 行）。 */
   motherCaptainSheetId(): string | undefined
   domainsOfNode(nodeId: string): DomainRecord[]
@@ -81,6 +88,12 @@ export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecor
   }
   const status = ctx.agents.status(refOf(node))
   if (status.running) return { state: 'working', note: ctx.activityNote(node.id) ?? '正在干活' }
+  // 队长身上有一轮刚下、宿主还没报它在干：也不能画成“空闲”。你刚点了“试一次”，话已经送到，
+  // 宿主要过一小会儿才报 running——这一小会儿里画成“等着接活”，看着就像点了没反应。
+  // 从已记的事实推（图纸上的这一轮 + 没人在替它干活），不另存一位。
+  if (node.kind === 'captain' && sheet.run !== undefined && ctx.runJustStarted(sheet)) {
+    return { state: 'working', note: ctx.activityNote(node.id) ?? '在读你的要求，想怎么派活' }
+  }
   // 有上游、但上游的线全断着：等着接活。
   const upstream = ctx.edgesOf(sheet.id).filter((e) => e.to === node.id)
   if (upstream.length > 0 && upstream.every((e) => e.state !== 'connected')) return { state: 'queued', note: '等着接活：上游断开了' }
@@ -426,10 +439,16 @@ export function projectSheet(ctx: ViewContext, sheetId: string): SheetView | und
     negotiations: negotiations.filter((n) => n.status !== 'cancelled').slice(-8).map((n) => projectNegotiation(ctx, n)),
     locks: projectLocks(ctx, sheet.id),
     undo: undo === undefined ? { available: false, label: '没有可以撤销的了' } : { available: true, label: `撤销：${undo.note}` },
-    canRun: !sheet.assembling && sheet.id !== MOTHER_ID,
+    canRun: ctx.canRunOf(sheet),
+    // 进行中的这一轮。花费那一位现在如实说“还没算”：内核里没有一分钱的账（§10 说由宿主的 token 计量、在每轮结束时读）。
+    // 不编一个“¥0.00”——单价表默认是空的，没人知道花了多少钱。等花费那块做好，只改 COST_NOT_COUNTED 这一处。
+    ...(sheet.run === undefined ? {} : { run: { id: sheet.run.id, startedAt: sheet.run.startedAt, costSoFar: COST_NOT_COUNTED } }),
     deliveries: [],
   }
 }
+
+/** 一轮进行中、花费还没算出来时，界面上那一位写的话。 */
+export const COST_NOT_COUNTED = '花费还没算'
 
 /** 最近一条能撤销、还没被撤销的大改或小改。 */
 export function latestUndoable(changes: StorePort['changes'], sheetId: string): ChangeRecord | undefined {

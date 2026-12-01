@@ -83,12 +83,32 @@ const SAFE_SHEET_ID = /^[a-z][a-z0-9]*$/
 const randomPart = (): string => globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 10)
 export const newId = (prefix: string): string => `${prefix}-${randomPart()}`
 
+/**
+ * “这一轮刚下、队长还没为它干完一轮”最多算多久。借的是设计里现成的数，不另发明：队员等太久，
+ * “没给就用母体默认 10 分钟”（negotiation-runtime §2.4）；队长静默的过载线也是 10 分钟（§3.9）。只此一处。
+ * 保底用：宿主一直不报队长动过（会话出错、睡着没醒），过了这个数就不再说“在读你的要求”，按空闲画、按钮亮回来。
+ * 没有这道保底，宿主不报的话这一轮没有任何办法收尾（run.pause / run.finished 还没做），按钮会永远暗着。
+ */
+const RUN_START_GRACE_MS = 10 * 60 * 1000
+
+/**
+ * 图纸记录上每笔改动都会动的两位：记账用（版本、改动的时刻），不是哪条命令改的。撤销、重做不碰它们。
+ */
+const SHEET_BOOKKEEPING: ReadonlySet<string> = new Set(['version', 'updatedAt'])
+
 /** 一条命令办成之后要做的事。 */
 interface Plan {
   kind: ChangeKind
   by: ChangeActor
   said: Said
+  /** 要写的东西。 */
   writes: Write[]
+  /**
+   * 给了它，commit 就用它、不看 writes（这种时候 writes 写空的）。用在“要写的东西要等
+   * beforeCommit 成了才定”的命令上，比如带上刚送到的那句话的编号。
+   * 写的东西全在改动记录里，重启重放时一位不缺——不要事后偷偷往表里补，重启会被记录里的旧值盖掉。
+   */
+  writesAfterCheck?: () => Write[]
   /** 用户刚说的那句话，回执里带回去（界面先插进面板）。可以是现成的，也可以是落盘后才拿得到的。 */
   echo?: Message | (() => Message | undefined)
   /** 办成了要不要在右下角提示一声（带着这条的编号，能撤销的就带“撤销”）。 */
@@ -160,7 +180,14 @@ export interface KernelOptions {
   log?: LoggerPort
 }
 
-const systemClock: ClockPort = { now: () => new Date().toISOString() }
+/** 宿主的真实闹钟。不拖住进程退出：它只在进程本来就在的时候才有意义（测试跑完该退就退）。 */
+const afterReal: NonNullable<ClockPort['after']> = (ms, ring) => {
+  const timer = setTimeout(ring, ms)
+  const handle: unknown = timer
+  if (typeof handle === 'object' && handle !== null && 'unref' in handle && typeof handle.unref === 'function') handle.unref()
+  return () => clearTimeout(timer)
+}
+const systemClock: ClockPort = { now: () => new Date().toISOString(), after: afterReal }
 const quietLog: LoggerPort = { info: () => {}, warn: () => {}, error: () => {} }
 
 /** 一张表里的全部记录。 */
@@ -187,6 +214,9 @@ export class Kernel implements PantheonBackend {
   /** 这位队员上次干完一轮（running → idle）的时刻。督察队长的静默用（§3.9）。只在内存里：
    *  它只在“还有没读的回报”时才有意义，重启后没未读的就不算；有未读的从重启起算，偏保守、不冤枉人。 */
   private readonly lastTurnEndAt = new Map<string, number>()
+  /** 这位队员上次干完一轮（running → idle）时，图纸上那一轮的编号（§2.1）。只在内存里。
+   *  用来答“这一轮下出去之后，它干完过一轮没有”——按事实比，不比时刻（时刻会撞在同一毫秒，时钟也会倒）。 */
+  private readonly turnEndedIn = new Map<string, string>()
   /** 每张图纸的队长上次报“过载 / 缓解”的级别和时刻（§3.9 不刷屏）。 */
   private readonly loadReported = new Map<string, { level: CaptainLoad['level']; at: number }>()
   /** 这位队员的会话里，内核加的几句说明（遇到了问题之类）。 */
@@ -218,6 +248,8 @@ export class Kernel implements PantheonBackend {
       negotiationsOf: (sheetId) => self.listIndexed(sheetId, 'negotiations') as NegotiationRecord[],
       tasksOf: (sheetId) => self.listIndexed(sheetId, 'tasks') as TaskRecord[],
       captainLoadOf: (sheetId) => self.captainLoadOf(sheetId),
+      canRunOf: (sheet) => self.canRunOf(sheet),
+      runJustStarted: (sheet) => self.runJustStarted(sheet),
       motherCaptainSheetId: () => self.tryMotherCaptain()?.sheetId,
       domainsOfNode: (nodeId) => (self.nodeDomains.get(nodeId) ?? []).map((id) => self.store.domains.get(id) as DomainRecord),
       motherDomain: (id) => allOf(self.store.mother).find((r): r is Extract<typeof r, { kind: 'domain' }> => r.kind === 'domain' && r.id === id),
@@ -250,6 +282,9 @@ export class Kernel implements PantheonBackend {
     await this.redeliverUnconfirmed()
     // 同一把锁两件活都说自己占着：数据坏了。出声、不自动修——挑一个放掉是猜，谁该让得人来看。
     this.auditLocks()
+    // 重启前记在图纸上的那一轮，“刚下”的保底要接着走：重启后订阅者还没接上、也没有事件来推，
+    // 闹钟得上在这里，不然界面上那一轮永远不会被摘掉。
+    for (const sheet of this.ctx.allSheets()) if (sheet.run !== undefined) this.armGraceExpiry(sheet.id)
   }
 
   /** 重启时查一遍锁有没有撞车：同一把锁被两件活持有是数据出错。只报，不改（改就是猜）。 */
@@ -312,6 +347,8 @@ export class Kernel implements PantheonBackend {
   dispose(): void {
     for (const off of this.offs) off()
     this.offs = []
+    for (const cancel of this.graceTimers.values()) cancel()
+    this.graceTimers.clear()
     this.listeners.clear()
   }
 
@@ -734,11 +771,16 @@ export class Kernel implements PantheonBackend {
   }
 
   async command(envelope: CommandEnvelope): Promise<CommandReceipt> {
-    const sheet = this.store.sheets.get(envelope.sheetId)
-    if (sheet === undefined) return this.fail(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
-    if (sheet.id === MOTHER_ID) return this.fail(new KernelError('locked', '母体只能看，不能直接改', '想改，跟万神殿说'))
-    return this.enqueue(sheet.id, async () => {
+    // 图纸在入队前只看“在不在、是不是母体”；真正办的时候在队里重读——
+    // 两条命令先后排进队，若都拿入队前那一份，第二条看到的是第一条办完之前的旧图（比如都还没记 run），
+    // “上一轮还在跑”这类检查就会放行。次序是在队里才定下来的，读也得在队里读。
+    const head = this.store.sheets.get(envelope.sheetId)
+    if (head === undefined) return this.fail(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
+    if (head.id === MOTHER_ID) return this.fail(new KernelError('locked', '母体只能看，不能直接改', '想改，跟万神殿说'))
+    return this.enqueue(head.id, async () => {
       try {
+        const sheet = this.store.sheets.get(envelope.sheetId)
+        if (sheet === undefined) return this.fail(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
         const plan = await this.planOf(envelope, sheet)
         if (plan === undefined) throw notDone()
         return await this.commit(sheet, envelope, plan)
@@ -778,8 +820,17 @@ export class Kernel implements PantheonBackend {
     if (plan.beforeCommit !== undefined) await plan.beforeCommit()
     const at = this.clock.now()
     const undoable = plan.undoable ?? (isUndoableKind(plan.kind) && !FLOW.has(plan.kind))
+    // 要写的东西等到该先成的事成了才取（beforeCommit 在上面已经跑完）。没有 writesAfterCheck 的命令，取到的就是它自己的 writes。
+    const planned = plan.writesAfterCheck === undefined ? plan.writes : plan.writesAfterCheck()
     // 大改让图纸版本 +1；小改、流只更新时间。
-    const writes: Write[] = [...plan.writes, { table: 'sheets', key: sheet.id, value: { ...sheet, version: sheet.version + (isMajor(plan.kind) ? 1 : 0), updatedAt: at } }]
+    // 命令自己写了图纸记录（改名、排序、打开、开始一轮……）：版本和时间并进它那一条，不再追加第二条。
+    // 以前是固定再追加一条 { ...旧图纸, version, updatedAt }，同键后写先写——把命令自己改的那一位盖了回去：
+    // 回执说改好了、改动流里也记了，图纸上的名字/顺序/openedAt 却没变。改别的表（队员、连线、圈）的命令不受影响，照旧追加。
+    const stamped = (value: SheetRecord): SheetRecord => ({ ...value, version: sheet.version + (isMajor(plan.kind) ? 1 : 0), updatedAt: at })
+    const own = planned.find((w) => w.table === 'sheets' && w.key === sheet.id)
+    const writes: Write[] = own === undefined
+      ? [...planned, { table: 'sheets', key: sheet.id, value: stamped(sheet) }]
+      : planned.map((w) => (w === own ? { ...w, value: stamped(own.value as SheetRecord) } : w))
     // 小改合并：连着挪同一张卡片，只算一条，撤一次退回最初的位置。
     let mergedInto: ChangeRecord | undefined
     if (plan.mergeKey !== undefined) {
@@ -830,6 +881,40 @@ export class Kernel implements PantheonBackend {
     this.emit({ kind: 'sheet.changed', sheetId, view, changes: changes ?? (change === undefined ? [] : [change]) })
     this.emit({ kind: 'sheet.list', sheets: this.ctx.allSheets().map((s) => projectSummary(this.ctx, s)) })
     this.emit({ kind: 'sheet.status', sheetId, status: view.sheet.status, statusLine: view.statusLine })
+    // “刚下”的窗口到期了得有人推一下界面：宿主不报队长动过的话，不会有别的事件来推，
+    // 界面会一直停在“正在工作、按钮暗着”——保底等于没有（Codex 在 #25 指出的）。
+    this.armGraceExpiry(sheetId)
+  }
+
+  /**
+   * 给“刚下”的保底上一个闹钟：到点（开跑后 RUN_START_GRACE_MS）主动推一次图纸视图，界面上的
+   * “在读你的要求”摘掉、按钮亮回来。宿主不报队长动过的话，不会有别的事件来推——没有这个闹钟，
+   * 保底只在有人来读的时候才算数，界面会一直停在“正在工作、按钮暗着”。
+   *
+   * 到点是一个绝对时刻（开跑时刻 + 时限）。每次推送都照此刻的时钟重排一遍：推送不会把它往后推，
+   * 时钟跳了（睡一觉醒来）下一次推送就拨回正的。一张图纸同时只有一个闹钟；内核关掉时全清。
+   * 重启后的第一个闹钟在 start() 里上（那时还没有订阅者，也没有事件来推）。
+   */
+  private readonly graceTimers = new Map<string, () => void>()
+
+  private armGraceExpiry(sheetId: string): void {
+    const run = this.store.sheets.get(sheetId)?.run
+    const old = this.graceTimers.get(sheetId)
+    if (old !== undefined) old()
+    this.graceTimers.delete(sheetId)
+    if (run === undefined) return
+    const pending = Date.parse(run.startedAt) + RUN_START_GRACE_MS - Date.parse(this.clock.now())
+    // 没到时限才上闹钟；时刻读不出来（NaN）也当作不用上。
+    // 最少隔一秒：闹钟比时钟先响（时钟冻住、往回跳）时，重排不至于变成空转。
+    if (!(pending > 0)) return
+    const schedule = this.clock.after ?? afterReal
+    this.graceTimers.set(sheetId, schedule(Math.max(pending, 1000), () => {
+      this.graceTimers.delete(sheetId)
+      // 响的时候图纸上已经是别的一轮（或者没有了）：这个闹钟作废，那一轮自己的闹钟另算。
+      if (this.store.sheets.get(sheetId)?.run?.id !== run.id) return
+      this.log.info(`kernel: the grace window of the run on "${sheetId}" closed; refreshing the view`)
+      this.pushChange(sheetId, undefined, [])
+    }))
   }
 
   private mergeKeyOf(change: ChangeRecord): string | undefined {
@@ -1161,6 +1246,42 @@ export class Kernel implements PantheonBackend {
         })
       }
 
+      // ---------- 试一次：你按了“开始”（negotiation-runtime §2.1）----------
+      // 内核不替队长派活：只把你的要求送到队长那里，它读了队伍的约定，自己决定谁先谁后。
+      case 'run.start': {
+        if (sheet.assembling) throw new KernelError('assembling', '队伍还在组，组好了才能开始', '稍等')
+        if (sheet.paused) throw new KernelError('conflict', '这张图纸先停着，要先让它继续', '点“继续”')
+        const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain' && n.departedAt === undefined)
+        if (captain === undefined) throw new KernelError('assembling', '这支队伍还没有队长', '稍等')
+        if (captain.sessionId === undefined) throw new KernelError('assembling', `${named(captain.name)}还没出生`, '稍等')
+        // 上一轮还没收尾：不开新的。一张图同时跑两轮，活和锁会串。
+        // （边界由 Daedalus 定；要改成“接着上一轮再嘱咐一句”，只动这一处判断和下面 canRunOf。）
+        if (this.runInProgress(sheet)) throw new KernelError('conflict', '上一轮还没做完', '等它做完；或者先停下这一轮')
+        const input = typeof envelope.payload.input === 'string' ? envelope.payload.input.trim() : ''
+        const runId = newId('run')
+        const startedAt = this.clock.now()
+        const prompt = this.runPrompt(sheet, input)
+        let promptMessageId: string | undefined
+        return {
+          kind: 'run.started',
+          by,
+          // 开始过的试运行只能“再做一次”，抹不掉：所以不在可撤销的白名单里（ADR-007）。
+          said: say('你', '开始了一轮', named(sheet.name), input === '' ? `开始了一轮：${named(sheet.name)}` : `开始了一轮：${excerpt(input)}`),
+          writes: [],
+          // 真正要写的在话送到之后才定（带上那句“开始一轮”的消息编号），见 writesAfterCheck。
+          writesAfterCheck: () => [{ table: 'sheets', key: sheetId, value: { ...sheet, run: { id: runId, startedAt, input, ...(promptMessageId ? { promptMessageId } : {}) } } }],
+          echo: () => ({ id: promptMessageId ?? newId('m'), by: 'user', text: prompt, at: startedAt }),
+          // 话先送到队长那里，才算开始；送不到就一个字不记——不然图上显示在跑、实际没人动。
+          beforeCommit: async () => {
+            promptMessageId = (await this.agents.send(refOf(captain), `${markerText({ kind: 'notice' })} ${prompt}`, { kind: 'notice' })).messageId
+          },
+          after: async () => {
+            this.activity.set(captain.id, '正在读你的要求，想怎么派活')
+            await this.pushConversation(captain)
+          },
+        }
+      }
+
       // ---------- 任务与锁：用户在“在等锁”的活上能按的三下，外加重新排队（contracts §3.9）----------
       // 四条都是流改动，不可撤销（“叫停”不能靠“撤销”变成“没叫停过”），但都进过程记录。
       // after() 跑在图纸的队里（command → enqueue → commit → after），所以里面直接调 finishTask / wakeQueue，不再 enqueue。
@@ -1342,6 +1463,42 @@ export class Kernel implements PantheonBackend {
     return { delivered, failed }
   }
 
+  /**
+   * 撤销、重做要写回图纸记录的那一条：只带命令自己在图纸记录上改的那几位，值取 side 那一边
+   * （撤销取“改之前”，重做取“改之后”）。没改图纸记录的改动回 undefined。
+   *
+   * 每笔改动落盘都带一整条图纸记录：有命令自己改的（改名 → name），也有不是它改的——记账的两位，
+   * 和正在跑的那一轮这类运行时状态。整条写回去会把这些也倒回改之前的样子，所以以前干脆整张滤掉；
+   * 可这样一来改名那一位也跟着没了：回执说“撤销了”、过程记录也记了，图纸上的名字没变，
+   * 撤销的机会还被用掉（PR #25 上 Theseus 在内存和真宿主两头钉死的）。现在只放行命令自己改的那几位。
+   * 值得是一条完整的图纸记录（在此刻的记录上改那几位）：commit 拿它直接盖上去，半条会把别的抹掉。
+   */
+  private sheetWriteOf(change: ChangeRecord, side: 'before' | 'after', sheet: SheetRecord): Write | undefined {
+    const record = (w: Write | undefined): SheetRecord | undefined => (w === undefined || w.value === undefined ? undefined : w.value as SheetRecord)
+    const before = record(change.before.find((w) => w.table === 'sheets'))
+    const after = record(change.after.find((w) => w.table === 'sheets'))
+    if (before === undefined || after === undefined) return undefined
+    const changed = (Object.keys(after) as Array<keyof SheetRecord>).filter((key) => !SHEET_BOOKKEEPING.has(key) && JSON.stringify(after[key]) !== JSON.stringify(before[key]))
+    if (changed.length === 0) return undefined
+    const source = side === 'before' ? before : after
+    return { table: 'sheets', key: sheet.id, value: { ...sheet, ...Object.fromEntries(changed.map((key) => [key, source[key]])) } satisfies SheetRecord }
+  }
+
+  /**
+   * 撤销、重做要写的东西：别的表照 side 那一边写回去；图纸记录只带命令自己改的那几位（见 sheetWriteOf）。
+   * 一条都没有就如实拒绝（nothingLeft）：不许回“撤销了”“恢复了”——那是报成功；
+   * 也不许把那一笔标成“撤过了”——那会把撤销的机会用掉。抛在记任何东西之前，什么都没动。
+   */
+  private restorableWritesOf(change: ChangeRecord, side: 'before' | 'after', sheet: SheetRecord, nothingLeft: string): Write[] {
+    const sheetWrite = this.sheetWriteOf(change, side, sheet)
+    const writes: Write[] = [
+      ...(sheetWrite === undefined ? [] : [sheetWrite]),
+      ...change[side].filter((w) => w.table !== 'sheets').map((w) => ({ table: w.table, key: w.key, ...(w.value === undefined ? {} : { value: w.value }) })),
+    ]
+    if (writes.length === 0) throw new KernelError('unknown', nothingLeft, '')
+    return writes
+  }
+
   /** 撤销 = 再追加一条反着的：把每条记录写回改之前的样子。历史一笔不删。 */
   private planUndo(sheet: SheetRecord, changeId?: string): ((id: string) => Plan) | undefined {
     let target: ChangeRecord | undefined
@@ -1370,9 +1527,7 @@ export class Kernel implements PantheonBackend {
         throw new KernelError('conflict', `${named(this.store.nodes.get(annotation.anchor.id ?? '')?.name ?? '队员')}已经在改了，撤不了这一条`, '要收就选“算了”')
       }
     }
-    const writes: Write[] = finalTarget.before
-      .filter((w) => w.table !== 'sheets')
-      .map((w) => ({ table: w.table, key: w.key, ...(w.value === undefined ? {} : { value: w.value }) }))
+    const writes = this.restorableWritesOf(finalTarget, 'before', sheet, '这一步没改东西，没什么可撤的')
     const said = say('你', '撤销了一步', '', `撤销了：${finalTarget.note}`)
     return (id) => ({
       kind: finalTarget.kind, by: { kind: 'user' }, said, writes, toast: said.text, undoOf: finalTarget.id,
@@ -1386,7 +1541,7 @@ export class Kernel implements PantheonBackend {
     if (lastUndo === undefined) throw new KernelError('unknown', '没有刚撤销的那一步', '')
     const original = this.store.changes.get(lastUndo.undoOf as string)
     if (original === undefined) throw new KernelError('unknown', '找不到被撤销的那一处了', '刷新一下再试')
-    const writes: Write[] = original.after.filter((w) => w.table !== 'sheets').map((w) => ({ table: w.table, key: w.key, ...(w.value === undefined ? {} : { value: w.value }) }))
+    const writes = this.restorableWritesOf(original, 'after', sheet, '这一步没留下可恢复的东西')
     const said = say('你', '重做了一步', '', `恢复了：${original.note}`)
     return (id) => ({
       kind: original.kind, by: { kind: 'user' }, said, writes, toast: said.text, undoOf: lastUndo.id,
@@ -1404,7 +1559,12 @@ export class Kernel implements PantheonBackend {
     // 宿主报这位队员在干活：它身上已投递的活转 running（W87）。
     if (status.running) this.markRunning(node.sheetId, node.id)
     // 队长干完一轮（running → idle）：记下时刻，督察的“静默”从这儿算（§3.9）。
-    else this.lastTurnEndAt.set(node.id, Date.parse(this.clock.now()))
+    else {
+      this.lastTurnEndAt.set(node.id, Date.parse(this.clock.now()))
+      // 也记下“干完的时候图纸上跑的是哪一轮”（§2.1）。任何一次“不忙”的报告都算——宁可“刚下”的窗口早关一会儿
+      // （按钮早点亮，用户顶多多点一次），也不要求“先见它忙过才算数”（宿主漏报一次“忙”，按钮就暗到保底时限）。
+      this.turnEndedIn.set(node.id, this.store.sheets.get(node.sheetId)?.run?.id ?? '')
+    }
     this.pushChange(node.sheetId)
     void this.pushConversation(node)
     // 顺手过一遍督察：几个数、一次比较，便宜。过线才记才报，不刷屏。
@@ -2242,6 +2402,57 @@ export class Kernel implements PantheonBackend {
       waiting: this.ctx.tasksOf(r.sheetId).filter((t) => t.delivery === 'waiting-lock').map((t) => ({ task: t.title, who: named(this.store.nodes.get(t.assignee)?.name ?? '一位队员'), for: t.waitingFor?.holderName ?? '', position: t.waitingFor?.position ?? 0 })),
       locks: [...heldIndex(this.ctx.tasksOf(r.sheetId)).entries()].map(([key, holder]) => ({ lock: key, heldBy: named(this.store.nodes.get(holder.assignee)?.name ?? '一位队员') })),
     }))
+  }
+
+  // ================================================================
+  // 试一次（negotiation-runtime §2.1）
+  // ================================================================
+
+  /**
+   * 递给队长的那句话，照 §2.1 的原文。没有提要求就说“没有”，不替用户编一句。
+   * 样例（“样例：<...>”）要等附件那条做了才有来源，现在不编。
+   */
+  private runPrompt(sheet: SheetRecord, input: string): string {
+    return `开始一轮。图纸：${sheet.name}。用户的要求：${input === '' ? '（这次没提具体要求，照这张图纸的目的来）' : input}。`
+  }
+
+  /**
+   * 上一轮还没收尾吗？= 图纸上记着一轮，而且队长还在为它干活，或者还有活派出去没收回。
+   * 队长把活都收回了、也没人在干活，就算收尾了——哪怕还没记 run.finished（那一笔是另一块）。
+   *
+   * 边界待 Daedalus 定（W119）；要改成“接着上一轮再嘱咐一句”，只动这里和 run.start 里那一处判断。
+   */
+  private runInProgress(sheet: SheetRecord): boolean {
+    if (sheet.run === undefined) return false
+    // 刚下、队长还没为它干完过一轮：当然在跑。少了这一条，点完到宿主报 running 之间那一小会儿按钮还是亮的，
+    // 再点一下就给队长发第二句“开始一轮”。
+    if (this.runJustStarted(sheet)) return true
+    const nodes = this.ctx.nodesOf(sheet.id)
+    const anyoneWorking = nodes.some((n) => this.agents.status(refOf(n)).running)
+    const openTasks = this.ctx.tasksOf(sheet.id).some((t) => t.delivery === 'waiting-lock' || t.delivery === 'delivered' || t.delivery === 'running')
+    const openNegotiations = this.ctx.negotiationsOf(sheet.id).some((n) => n.status === 'open' || n.status === 'escalated')
+    return anyoneWorking || openTasks || openNegotiations
+  }
+
+  /** 现在能不能点“试一次”。不能的时候界面要暗掉，而且暗的理由要和内核拒绝的理由是同一个。 */
+  canRunOf(sheet: SheetRecord): boolean {
+    if (sheet.id === MOTHER_ID || sheet.assembling || sheet.paused) return false
+    if (sheet.run === undefined) return true
+    return !this.runInProgress(sheet)
+  }
+
+  /**
+   * 这一轮刚下、队长还没为它干完过一轮。按事实算不按时间：队长干完一轮（宿主报不忙）之后就不算了。
+   * 重启后“干完过没有”的记录是空的，这里回 true——如实的：重启后它确实还没为这一轮动过；跑得久的由保底时限收口。
+   * 没有队长、或图纸停着的时候不算（那两种情况各有各的状态）。
+   */
+  runJustStarted(sheet: SheetRecord): boolean {
+    if (sheet.run === undefined || sheet.paused) return false
+    const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === 'captain' && n.departedAt === undefined)
+    if (captain === undefined) return false
+    // 保底：过了时限宿主还没报过队长干完一轮，就不再算“刚下”。不然宿主不报，按钮就永远暗着。
+    if (Date.parse(this.clock.now()) - Date.parse(sheet.run.startedAt) >= RUN_START_GRACE_MS) return false
+    return this.turnEndedIn.get(captain.id) !== sheet.run.id
   }
 
   private nextAccent(sheetId: string): Accent {

@@ -5,9 +5,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Kernel, createMemoryStore, say, type AgentPort, type ConversationMessage, type NodeRef, type TeamSpec } from '../src/index.ts'
 import type { Push, SheetSummary, SheetView } from '../../contract/src/index.ts'
-import type { Marker } from '../src/ports.ts'
+import type { ClockPort, Marker } from '../src/ports.ts'
 import { SHEET_STATUS_LABEL } from '../src/plain.ts'
-import type { TaskRecord } from '../src/model.ts'
+import type { SheetRecord, TaskRecord } from '../src/model.ts'
 
 /** 假的队员口子：记住送来的每句话，想让它回话就回话。 */
 function fakeAgents() {
@@ -338,8 +338,9 @@ test('连线：不能连自己、不成圈、不重复；撤了线，线没了�
 test('没做的命令如实回“还没做好”，不装成功；母体不能直接改', async () => {
   const { kernel, store } = await startedTeam()
   const before = store.changes.size
-  const run = await kernel.command({ commandId: 'c1', sheetId: 'demo', type: 'run.start', payload: { id: 'demo' } })
-  assert.deepEqual(run, { ok: false, error: { code: 'unknown', message: '这一步还没做好', whatYouCanDo: '过一会儿再试' } })
+  // 还没做的命令（恢复到某一刻）：如实说，一个字不记。run.start 已经做好了，它的测试在文件末尾。
+  const restore = await kernel.command({ commandId: 'c1', sheetId: 'demo', type: 'restoreTo', payload: { version: 1 } })
+  assert.deepEqual(restore, { ok: false, error: { code: 'unknown', message: '这一步还没做好', whatYouCanDo: '过一会儿再试' } })
   const mother = await kernel.command({ commandId: 'c2', sheetId: 'mother', type: 'sheet.rename', payload: { id: 'mother', name: 'x' } })
   assert.equal(mother.ok, false)
   if (mother.ok) return
@@ -1257,4 +1258,458 @@ test('人话：禁用词换掉，换不掉的不出门；图上不出现英文�
     assert.doesNotMatch(text.replaceAll(/「[^」]*」/g, ''), /[A-Za-z_]{3,}/, text)
   }
   void yi
+})
+
+// ---------- 改图纸记录的命令：断言落盘后的真实值，不只看回执 ----------
+// 这几条是照着“回执说改好了、其实没改”那个错补的：commit 末尾固定追加的一条旧图纸，把命令自己改的那一位盖了回去。
+// 以前的测试只断言 ok: true，所以三个命令一直没生效也没人发现。
+
+test('改图纸记录：改名、排序、打开都真的落盘；版本按规矩走', async () => {
+  const { kernel, store } = await startedTeam()
+  const before = store.sheets.get('demo')!
+  const renamed = await kernel.command({ commandId: 'n1', sheetId: 'demo', type: 'sheet.rename', payload: { id: 'demo', name: '汇报用的 PPT' } })
+  assert.equal(renamed.ok, true)
+  assert.equal(store.sheets.get('demo')!.name, '汇报用的 PPT', '名字要真的改了，不是只在回执里说改了')
+  assert.equal(store.sheets.get('demo')!.version, before.version, '改名是小改，版本不动')
+  // 改动记录里只有一条图纸写入，带着新名字和新的时间——没有第二条旧图纸把它盖回去。
+  // （第一笔 sheet.imported 没有命令：找的时候先判 command 在不在，不能直接取。）
+  const record = [...store.changes.entries()].map(([, c]) => c).find((c) => c.command?.commandId === 'n1')!
+  const sheetWrites = record.after.filter((w) => w.table === 'sheets')
+  assert.equal(sheetWrites.length, 1, '同一张图纸一条写入，不留后写盖先写的缝')
+  assert.equal((sheetWrites[0]!.value as { name: string }).name, '汇报用的 PPT')
+
+  const moved = await kernel.command({ commandId: 'n2', sheetId: 'demo', type: 'sheet.reorder', payload: { id: 'demo', toIndex: 0 } })
+  assert.equal(moved.ok, true)
+  assert.equal(store.sheets.get('demo')!.order, 0, '顺序要真的变了')
+  assert.equal(store.sheets.get('demo')!.name, '汇报用的 PPT', '排序不能把上一笔改的名字弄丢')
+
+  const opened = await kernel.command({ commandId: 'n3', sheetId: 'demo', type: 'sheet.open', payload: { id: 'demo' } })
+  assert.equal(opened.ok, true)
+  assert.ok(store.sheets.get('demo')!.openedAt, '打开的时刻要真的记下来')
+})
+
+// ---------- 撤销改图纸名 ----------
+// 上面那条让改名第一次真的落盘，这个洞才露出来：撤销、重做把图纸表整张滤掉了（怕把运行时状态倒回去），
+// 改名那一位跟着没了——回执说“撤销了”、过程记录也记了，名字没变，撤销的机会还被用掉。
+
+test('撤销改图纸名：带编号（提示条、过程记录里的“撤销”）名字真的回去，重做再变回来；图纸记录上别的没被倒回去', async () => {
+  const { kernel, store } = await startedTeam()
+  const original = store.sheets.get('demo')!
+  const renamed = await kernel.command({ commandId: 'n1', sheetId: 'demo', type: 'sheet.rename', payload: { id: 'demo', name: '季度汇报' } })
+  assert.equal(renamed.ok, true)
+  if (!renamed.ok) return
+  // 改名之后，图纸记录又被别的命令动过，两种都来：打开（添了一位“打开时刻”，改名之前它不存在）、
+  // 排序（改了一位改名之前就有的“顺序”）。撤销改名只放行名字那一位，这两位都不许被倒回去。
+  const opened = await kernel.command({ commandId: 'n2', sheetId: 'demo', type: 'sheet.open', payload: { id: 'demo' } })
+  assert.equal(opened.ok, true)
+  const openedAt = store.sheets.get('demo')!.openedAt
+  assert.ok(openedAt)
+  const reordered = await kernel.command({ commandId: 'n3', sheetId: 'demo', type: 'sheet.reorder', payload: { id: 'demo', toIndex: 1 } })
+  assert.equal(reordered.ok, true)
+  assert.equal(store.sheets.get('demo')!.order, 1, '前提：顺序真的变了（改名之前是另一个数）')
+  assert.notEqual(store.sheets.get('demo')!.order, original.order)
+
+  const undo = await kernel.command({ commandId: 'u1', sheetId: 'demo', type: 'undo', payload: { changeId: renamed.changeId } })
+  assert.equal(undo.ok, true)
+  if (!undo.ok) return
+  assert.match(undo.note, /^撤销了：图纸改名为/)
+  // 那一笔标成“被这一笔撤了”；这一笔自己记着撤的是谁。
+  assert.equal(store.changes.get(renamed.changeId)?.supersededBy, undo.changeId)
+  assert.equal(store.changes.get(undo.changeId)?.undoOf, renamed.changeId)
+  assert.equal(store.sheets.get('demo')!.name, original.name, '名字要真的回去，不是只在回执里说撤了')
+  assert.equal(store.sheets.get('demo')!.openedAt, openedAt, '只放行改名那一位：之后记下的打开时刻不许被倒回去')
+  assert.equal(store.sheets.get('demo')!.order, 1, '只放行改名那一位：之后改过的顺序不许被倒回去')
+  assert.equal(store.sheets.get('demo')!.version, original.version, '改名、撤销改名都是小改，版本不动')
+  // 落盘的那一条图纸写入带着旧名字——重启重放时一位不缺。
+  const sheetWrites = store.changes.get(undo.changeId)!.after.filter((w) => w.table === 'sheets')
+  assert.equal(sheetWrites.length, 1)
+  assert.equal((sheetWrites[0]!.value as SheetRecord).name, original.name)
+
+  const redo = await kernel.command({ commandId: 'r1', sheetId: 'demo', type: 'redo', payload: {} })
+  assert.equal(redo.ok, true)
+  if (!redo.ok) return
+  assert.match(redo.note, /^恢复了：图纸改名为/)
+  assert.equal(store.sheets.get('demo')!.name, '季度汇报', '重做要把名字再改回去')
+  assert.equal(store.sheets.get('demo')!.openedAt, openedAt, '重做也只放行改名那一位')
+  assert.equal(store.sheets.get('demo')!.order, 1, '重做也只放行改名那一位')
+  assert.equal(store.sheets.get('demo')!.version, original.version)
+  assert.equal(store.changes.get(undo.changeId)?.supersededBy, redo.changeId)
+  const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.sheet.name, '季度汇报', '界面读到的也是新名字')
+})
+
+test('撤销改图纸名：不带编号（图纸页的“撤销”按钮）撤的是最近那一条改名；再撤一次是重做', async () => {
+  const { kernel, store } = await startedTeam()
+  const first = await kernel.command({ commandId: 'n1', sheetId: 'demo', type: 'sheet.rename', payload: { id: 'demo', name: '季报' } })
+  assert.equal(first.ok, true)
+  if (!first.ok) return
+  const second = await kernel.command({ commandId: 'n2', sheetId: 'demo', type: 'sheet.rename', payload: { id: 'demo', name: '季度汇报' } })
+  assert.equal(second.ok, true)
+  if (!second.ok) return
+  // 图纸页按钮上的提示说的是最近这一条。
+  const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.deepEqual(view.undo, { available: true, label: `撤销：${second.note}` })
+
+  const undo = await kernel.command({ commandId: 'u1', sheetId: 'demo', type: 'undo', payload: {} })
+  assert.equal(undo.ok, true)
+  if (!undo.ok) return
+  assert.equal(store.sheets.get('demo')!.name, '季报', '撤的是最近那一条：回到上一步的名字，不是最初的名字')
+  assert.equal(store.changes.get(second.changeId)?.supersededBy, undo.changeId)
+  assert.equal(store.changes.get(first.changeId)?.supersededBy, undefined, '上一步的改名没被撤')
+
+  // 最近一条本身是一次撤销：不带编号再撤一次，撤的就是它——重做。
+  const redo = await kernel.command({ commandId: 'u2', sheetId: 'demo', type: 'undo', payload: {} })
+  assert.equal(redo.ok, true)
+  if (!redo.ok) return
+  assert.match(redo.note, /^恢复了：图纸改名为「季度汇报」$/)
+  assert.equal(store.sheets.get('demo')!.name, '季度汇报', '重做把最近那条改名的名字再写回去')
+})
+
+test('撤销：这一步没改东西（改成同一个名字）就如实拒绝——不写“撤销了”，撤销的机会也没被用掉', async () => {
+  const { kernel, store } = await startedTeam()
+  const original = store.sheets.get('demo')!
+  const renamed = await kernel.command({ commandId: 'n1', sheetId: 'demo', type: 'sheet.rename', payload: { id: 'demo', name: original.name } })
+  assert.equal(renamed.ok, true)
+  if (!renamed.ok) return
+
+  const undo = await kernel.command({ commandId: 'u1', sheetId: 'demo', type: 'undo', payload: {} })
+  assert.equal(undo.ok, false)
+  if (undo.ok) return
+  assert.equal(undo.error.message, '这一步没改东西，没什么可撤的')
+  // 什么都没记：没有一笔挂着这条命令号，那一笔改名也没被标成“撤过了”。
+  assert.equal([...store.changes.entries()].some(([, c]) => c.command?.commandId === 'u1'), false)
+  assert.equal(store.changes.get(renamed.changeId)?.supersededBy, undefined)
+  // 机会还在：换带编号的调法再撤一次，还是同一句如实回答——不是“已经撤过了”。
+  const again = await kernel.command({ commandId: 'u2', sheetId: 'demo', type: 'undo', payload: { changeId: renamed.changeId } })
+  assert.equal(again.ok, false)
+  if (again.ok) return
+  assert.equal(again.error.message, '这一步没改东西，没什么可撤的')
+})
+
+// ---------- 试一次（negotiation-runtime §2.1）----------
+
+test('试一次：话真的送到队长才算开始；记 run.started、图纸记下这一轮；不可撤销', async () => {
+  const { kernel, store, agents, got, captain } = await startedTeam()
+  const versionBefore = store.sheets.get('demo')!.version
+
+  // 还没跑过：能点，图纸上没有进行中的一轮。
+  const idle = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(idle.canRun, true)
+  assert.equal(idle.run, undefined)
+
+  const receipt = await kernel.command({ commandId: 'r1', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '做一份 10 页的季度汇报' } })
+  assert.equal(receipt.ok, true)
+
+  // 1）话送到了队长那里，不是别人；内容照 §2.1 的原文，带用户的原话。
+  const toCaptain = agents.sent.filter((s) => s.node.nodeId === captain.id)
+  assert.equal(toCaptain.length, 1, '给队长发了恰好一句')
+  assert.match(toCaptain[0]!.text, /^\[通知\] 开始一轮。/)
+  assert.match(toCaptain[0]!.text, /用户的要求：做一份 10 页的季度汇报/)
+  assert.equal(agents.sent.filter((s) => s.node.nodeId !== captain.id).length, 0, '内核不替队长派活：队员一个字都没收到')
+
+  // 2）图纸上有这一轮：编号、开始时刻、你的原话、那句“开始一轮”的消息编号（重启后对账用）。
+  const sheet = store.sheets.get('demo')!
+  assert.ok(sheet.run, '图纸要记下这一轮')
+  assert.match(sheet.run!.id, /^run-/)
+  assert.equal(sheet.run!.input, '做一份 10 页的季度汇报')
+  // 图纸上记的回执 = 队长会话里真多出来的那一句的编号（重启后对账要靠它认出“这句送过了”）。从会话记录里读，不另记。
+  const history = await agents.conversation({ sheetId: 'demo', nodeId: captain.id, sessionId: 's-captain', kind: 'captain', name: captain.name })
+  const delivered = history.at(-1)!
+  assert.equal(delivered.by, 'user')
+  assert.match(delivered.text, /^\[通知\] 开始一轮。/)
+  assert.equal(sheet.run!.promptMessageId, delivered.id)
+
+  // 3）改动流：一条 run.started，带版本 +1（大改），图纸那一条写入里就有 run。
+  const record = [...store.changes.entries()].map(([, c]) => c).find((c) => c.command?.commandId === 'r1')!
+  assert.equal(record.kind, 'run.started')
+  assert.equal(sheet.version, versionBefore + 1, '开始一轮是大改，版本 +1')
+  const sheetWrite = record.after.find((w) => w.table === 'sheets')!
+  assert.equal((sheetWrite.value as SheetRecord).run?.id, sheet.run!.id, '改动记录里就带着这一轮，重启重放一位不缺')
+
+  // 4）开始过的试运行只能“再做一次”，抹不掉：撤销不可用。
+  const view = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.undo.available, false)
+  assert.equal(view.run?.startedAt, sheet.run!.startedAt)
+  assert.equal(view.run?.costSoFar, '花费还没算', '钱的账还没有：如实说还没算，不编一个 0')
+
+  // 5）界面收到了状态推送；队长身上挂一句“在读你的要求”。宿主还没报 running 的这一小会儿也不能画成
+  //    “空闲 等着接活”——那看着就像点了没反应。
+  assert.ok(got.pushes.some((p) => p.kind === 'sheet.changed'))
+  const badge = view.nodes.find((n) => n.id === captain.id)!.badge
+  assert.equal(badge.state, 'working')
+  assert.match(`${badge.label} ${badge.note}`, /正在读你的要求/)
+  assert.equal(view.sheet.status, 'working', '图纸跟着进“正在工作”，不是“一切照旧”')
+
+  // 6）这一小会儿里不能再点：再点就给队长发第二句“开始一轮”。
+  assert.equal(view.canRun, false, '刚点完、队长还没动：按钮已经暗掉')
+  const twice = await kernel.command({ commandId: 'r1b', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '再点一次' } })
+  assert.equal(twice.ok, false)
+  assert.equal(agents.sent.filter((s) => s.node.nodeId === captain.id).length, 1, '队长只被叫了一次')
+})
+
+test('试一次：话没送到队长，就一个字都不记——图上不能显示在跑而实际没人动', async () => {
+  const { kernel, store, agents, got } = await startedTeam()
+  const before = [...store.changes.entries()].length
+  const versionBefore = store.sheets.get('demo')!.version
+  // run.start 只发一句话（给队长的“开始一轮”）。让假口子的下一句发不出去。
+  agents.failNextSend = new Error('captain unreachable')
+  const receipt = await kernel.command({ commandId: 'r2', sheetId: 'demo', type: 'run.start', payload: { id: 'demo' } })
+  assert.equal(receipt.ok, false, '送不到就不能说开始了')
+  assert.equal(store.sheets.get('demo')!.run, undefined, '图纸上一轮都没记')
+  assert.equal(store.sheets.get('demo')!.version, versionBefore, '版本不动')
+  assert.equal([...store.changes.entries()].length, before, '改动流一条没多')
+  assert.equal([...store.changes.entries()].some(([, c]) => c.kind === 'run.started'), false)
+  assert.equal(got.of('toast').length, 0, '不弹“开始了一轮”的提示')
+})
+
+test('试一次：上一轮还在跑就拒绝，按钮同时是暗的；队长收工、活都收回了才能再来一轮', async () => {
+  const { kernel, agents, captain } = await startedTeam()
+  const first = await kernel.command({ commandId: 'r3', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '第一轮' } })
+  assert.equal(first.ok, true)
+  // 队长正在干活（宿主报 running）：上一轮在跑。
+  agents.setStatus('s-captain', true)
+  const busy = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(busy.canRun, false, '在跑的时候按钮暗掉')
+  const again = await kernel.command({ commandId: 'r4', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '第二轮' } })
+  assert.equal(again.ok, false)
+  if (!again.ok) {
+    assert.equal(again.error.code, 'conflict')
+    assert.match(again.error.message, /上一轮还没做完/)
+  }
+  assert.equal(agents.sent.filter((s) => s.node.nodeId === captain.id).length, 1, '队长没有被第二次叫起来')
+
+  // 队长干完了、活也都收回了：可以再来一轮，图纸上换成新的一轮。
+  agents.setStatus('s-captain', false)
+  const idle = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(idle.canRun, true)
+  const second = await kernel.command({ commandId: 'r5', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '第二轮' } })
+  assert.equal(second.ok, true)
+  assert.equal(agents.sent.filter((s) => s.node.nodeId === captain.id).length, 2)
+  const runs = await kernel.read('getSheet', { id: 'demo' }) as SheetView
+  assert.notEqual(runs.run?.id, idle.run?.id, '图纸上现在是新的一轮')
+})
+
+test('试一次：队伍还在组、队长还没出生、图纸先停着——都不开始，说的是人话', async () => {
+  const agents = fakeAgents()
+  const store = createMemoryStore()
+  const kernel = new Kernel({ store, agents })
+  await kernel.start()
+  await kernel.importTeam(SPEC)
+
+  // 刚搬进来：队伍还在组（图纸 assembling）。这是最先拦住的那一道。
+  const assembling = await kernel.command({ commandId: 'r6', sheetId: 'demo', type: 'run.start', payload: { id: 'demo' } })
+  assert.equal(assembling.ok, false)
+  if (!assembling.ok) assert.match(assembling.error.message, /队伍还在组/)
+  assert.equal((await kernel.read('getSheet', { id: 'demo' }) as SheetView).canRun, false, '组队的时候按钮暗掉')
+
+  // 组好了、队长封印了，但队长还没有会话：还没出生。
+  const team = kernel.teamOf('demo')!
+  await kernel.sealCaptain('demo')
+  const unborn = await kernel.command({ commandId: 'r7', sheetId: 'demo', type: 'run.start', payload: { id: 'demo' } })
+  assert.equal(unborn.ok, false)
+  if (!unborn.ok) assert.match(unborn.error.message, /还没出生/)
+
+  // 就位了：能点。
+  await kernel.attachSession(team.captain!.id, 's-captain')
+  for (const member of team.members) await kernel.attachSession(member.id, `s-${member.id}`)
+  assert.equal((await kernel.read('getSheet', { id: 'demo' }) as SheetView).canRun, true, '就位了、没停着：能点')
+
+  // 图纸先停着（直接把那一位写上：“先停下”这条命令是另一块还没做的）。
+  await store.sheets.update('demo', (s) => ({ ...s, paused: true }))
+  const paused = await kernel.command({ commandId: 'r8', sheetId: 'demo', type: 'run.start', payload: { id: 'demo' } })
+  assert.equal(paused.ok, false)
+  if (!paused.ok) assert.match(paused.error.message, /先停着/)
+  assert.equal((await kernel.read('getSheet', { id: 'demo' }) as SheetView).canRun, false, '停着的时候按钮暗掉')
+
+  assert.equal(agents.sent.length, 0, '三次都没开始，队长一个字没收到')
+  assert.equal(store.sheets.get('demo')!.run, undefined, '图纸上没有一轮')
+})
+
+test('试一次：重启后这一轮还在，回执一位不缺（改动记录里就有它，重放不丢）', async () => {
+  const store = createMemoryStore()
+  const agents = fakeAgents()
+  const first = await startedTeam({ store, agents })
+  const receipt = await first.kernel.command({ commandId: 'r8', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '重启前开始的' } })
+  assert.equal(receipt.ok, true)
+  const landed = store.sheets.get('demo')!.run!
+  assert.ok(landed.promptMessageId, '开始的时候记下了那句“开始一轮”的消息编号')
+
+  // 冒充“记了、没写上”就崩了：改动记录标成没办完，图纸退回开始一轮之前的样子（记录里存着改之前的值）。
+  // 只标“没办完”而表里已是改完的样子，重启只会被认成“早就写上了”，走不到重放那一步——测不到东西。
+  const record = [...store.changes.entries()].map(([, c]) => c).find((c) => c.kind === 'run.started')!
+  const sheetIndex = record.after.findIndex((w) => w.table === 'sheets')
+  await store.sheets.put(record.after[sheetIndex]!.key, record.before[sheetIndex]!.value as SheetRecord)
+  assert.equal(store.sheets.get('demo')!.run, undefined, '退回去了：图纸上这一轮没了')
+  await store.changes.put(record.id, { ...record, applied: false })
+  first.kernel.dispose()
+
+  // 重启：内核按改动记录把它补回来——这一轮和它的消息编号都在，不是一份缺了回执的残缺记录。
+  const second = new Kernel({ store, agents })
+  await second.start()
+  const after = store.sheets.get('demo')!.run!
+  assert.deepEqual(after, landed, '重启后这一轮一位不缺：编号、时刻、原话、消息编号都在')
+  assert.equal(store.changes.get(record.id)!.applied, true)
+  assert.equal(store.sheets.get('demo')!.version, record.after[sheetIndex]!.value && (record.after[sheetIndex]!.value as SheetRecord).version, '版本也补回到 +1 之后')
+  const view = await second.read('getSheet', { id: 'demo' }) as SheetView
+  assert.equal(view.run?.id, landed.id, '界面上这一轮没有凭空消失')
+})
+
+test('试一次：“刚下”有保底——宿主一直不报队长动过，过了时限按钮亮回来，不会永远暗着', async () => {
+  // 时钟由测试拨，不赌真实时间。
+  const agents = fakeAgents()
+  const store = createMemoryStore()
+  let now = Date.parse('2026-12-01T10:00:00.000Z')
+  const clock = { now: () => new Date(now).toISOString() }
+  const kernel = new Kernel({ store, agents, clock })
+  await kernel.start()
+  await kernel.importTeam(SPEC)
+  const team = kernel.teamOf('demo')!
+  await kernel.attachSession(team.captain!.id, 's-captain')
+  for (const member of team.members) await kernel.attachSession(member.id, `s-${member.id}`)
+  await kernel.sealCaptain('demo')
+  const captainId = team.captain!.id
+  const look = async (k: Kernel) => {
+    const view = await k.read('getSheet', { id: 'demo' }) as SheetView
+    return { badge: view.nodes.find((n) => n.id === captainId)!.badge, canRun: view.canRun }
+  }
+
+  assert.equal((await kernel.command({ commandId: 'g1', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '第一轮' } })).ok, true)
+  const fresh = await look(kernel)
+  assert.equal(fresh.badge.state, 'working')
+  assert.match(fresh.badge.note, /在读你的要求/)
+  assert.equal(fresh.canRun, false)
+
+  // 时限之内重启：它确实还没为这一轮动过，照实说，按钮仍暗。
+  now += 5 * 60 * 1000
+  kernel.dispose()
+  const restarted = new Kernel({ store, agents, clock })
+  await restarted.start()
+  const within = await look(restarted)
+  assert.equal(within.badge.state, 'working', '时限之内：重启后仍在读你的要求')
+  assert.equal(within.canRun, false)
+
+  // 过了保底时限（§2.4 的 10 分钟）宿主还是一声没报：不再替它说“在读”，按钮亮回来，能再开始一轮。
+  now += 6 * 60 * 1000
+  const past = await look(restarted)
+  assert.notEqual(past.badge.state, 'working')
+  assert.equal(past.canRun, true, '保底：按钮亮回来')
+  const again = await restarted.command({ commandId: 'g2', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '再来一轮' } })
+  assert.equal(again.ok, true)
+  assert.equal(again.ok, true)
+  assert.equal(agents.sent.filter((s) => s.node.nodeId === captainId).length, 2)
+})
+
+test('试一次：两条同时到，只成立一条——第二条在队里看到的是第一条办完之后的样子（不给队长发第二句）', async () => {
+  const { kernel, agents, captain, store } = await startedTeam()
+  // 几乎同时按下两次（都不等第一条回执）。修之前：两条都在入队前读图，拿到同一份没有 run 的旧图，第二条照样放行。
+  const [a, b] = await Promise.all([
+    kernel.command({ commandId: 'q1', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '第一条' } }),
+    kernel.command({ commandId: 'q2', sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input: '第二条' } }),
+  ])
+  const oks = [a, b].filter((r) => r.ok)
+  assert.equal(oks.length, 1, `只有一条成立：${JSON.stringify([a, b])}`)
+  const refused = [a, b].find((r) => !r.ok)
+  assert.ok(refused !== undefined, '被拒绝的那一条也有回执')
+  if (!refused.ok) {
+    assert.equal(refused.error.code, 'conflict')
+    assert.match(refused.error.message, /上一轮还没做完/)
+  }
+  // 队长只收到一句话；图纸上只记一轮，是被拒绝之外的另一条、落盘的是同一轮。
+  const prompts = agents.sent.filter((s) => s.node.nodeId === captain.id && s.text.includes('开始一轮'))
+  assert.equal(prompts.length, 1, '不给队长发第二句')
+  const landed = store.sheets.get('demo')!.run!
+  assert.equal(prompts[0]!.text.includes(landed.input), true, '落盘的那一轮就是队长收到的那一句')
+  assert.equal([...store.changes.entries()].map(([, c]) => c).filter((c) => c.kind === 'run.started' && c.sheetId === 'demo').length, 1, '只记一笔')
+})
+
+test('试一次：保底到点主动推一次界面——不靠别的事件来推；重启后接着走；内核关掉闹钟清掉', async () => {
+  // 时钟和闹钟都由测试拨：闹钟多久响照内核的时钟算，不用等真的过去十分钟。
+  const agents = fakeAgents()
+  const store = createMemoryStore()
+  let now = Date.parse('2026-12-01T10:00:00.000Z')
+  let serial = 0
+  const alarms = new Map<number, { due: number; ring: () => void }>()
+  const clock: ClockPort = {
+    now: () => new Date(now).toISOString(),
+    after(ms, ring) {
+      const id = ++serial
+      alarms.set(id, { due: now + ms, ring })
+      return () => { alarms.delete(id) }
+    },
+  }
+  // 时间往前拨 ms 毫秒；到点的闹钟一路响完。
+  const advance = (ms: number): void => {
+    now += ms
+    for (;;) {
+      const due = [...alarms].find(([, alarm]) => alarm.due <= now)
+      if (due === undefined) return
+      alarms.delete(due[0])
+      due[1].ring()
+    }
+  }
+  type Changed = Extract<Push, { kind: 'sheet.changed' }>
+  const views = (c: Collector): Changed[] => c.pushes.filter((p): p is Changed => p.kind === 'sheet.changed' && p.sheetId === 'demo')
+  const start = (k: Kernel, n: string, input: string) => k.command({ commandId: n, sheetId: 'demo', type: 'run.start', payload: { id: 'demo', input } })
+
+  const kernel = new Kernel({ store, agents, clock })
+  await kernel.start()
+  await kernel.importTeam(SPEC)
+  const team = kernel.teamOf('demo')!
+  await kernel.attachSession(team.captain!.id, 's-captain')
+  for (const member of team.members) await kernel.attachSession(member.id, `s-${member.id}`)
+  await kernel.sealCaptain('demo')
+  const captainId = team.captain!.id
+  const got = collector()
+  kernel.subscribe(got.on)
+
+  assert.equal((await start(kernel, 'x1', '第一轮')).ok, true)
+  // 话送到之后的那次推送：队长还在“读你的要求”，闹钟上着一个。
+  const first = views(got).at(-1)!
+  assert.equal(first.view.nodes.find((n) => n.id === captainId)!.badge.state, 'working')
+  assert.equal(first.view.canRun, false)
+  assert.equal(alarms.size, 1)
+
+  // 宿主一声不报。离时限还差一毫秒：没到点，不推。
+  got.pushes.length = 0
+  advance(10 * 60 * 1000 - 1)
+  assert.equal(views(got).length, 0, '没到点不推')
+  // 到点：没有人来读、没有别的事件，内核自己推一次——不再替它说“在读”，按钮亮回来。
+  // 修之前：内核没有闹钟，保底只在有人来读的时候才算数，界面一直停在“正在工作、按钮暗着”。
+  advance(1)
+  const pushed = views(got)
+  assert.equal(pushed.length, 1, `到点推了 ${pushed.length} 次图纸`)
+  assert.notEqual(pushed[0]!.view.nodes.find((n) => n.id === captainId)!.badge.state, 'working', '不再替它说在读')
+  assert.equal(pushed[0]!.view.canRun, true, '按钮亮回来')
+  assert.deepEqual(pushed[0]!.changes, [], '这不是一笔改动')
+  assert.equal(alarms.size, 0, '响过的闹钟不再上')
+  // 之后再拨多久也不重复推。
+  got.pushes.length = 0
+  advance(60 * 1000)
+  assert.equal(views(got).length, 0, '同一个到点只推一次')
+
+  // 再开一轮，走到一半重启：闹钟接着走，到点照样推（那时还没有别的事件来推）。
+  assert.equal((await start(kernel, 'x2', '第二轮')).ok, true)
+  advance(5 * 60 * 1000)
+  assert.equal(alarms.size, 1)
+  kernel.dispose()
+  assert.equal(alarms.size, 0, '关掉内核，闹钟清掉')
+  const restarted = new Kernel({ store, agents, clock })
+  await restarted.start()
+  assert.equal(alarms.size, 1, '重启时给图纸上记着的那一轮重新上闹钟')
+  const late = collector()
+  restarted.subscribe(late.on)
+  advance(5 * 60 * 1000)
+  const restored = views(late)
+  assert.equal(restored.length, 1, `重启后到点推了 ${restored.length} 次图纸`)
+  assert.notEqual(restored[0]!.view.nodes.find((n) => n.id === captainId)!.badge.state, 'working')
+  assert.equal(restored[0]!.view.canRun, true, '重启后按钮也亮回来')
+
+  // 还没到点就关掉：闹钟清掉，之后不再推。
+  assert.equal((await start(restarted, 'x3', '第三轮')).ok, true)
+  assert.equal(alarms.size, 1)
+  restarted.dispose()
+  assert.equal(alarms.size, 0)
+  late.pushes.length = 0
+  advance(20 * 60 * 1000)
+  assert.equal(views(late).length, 0, '关掉之后不再推')
 })
