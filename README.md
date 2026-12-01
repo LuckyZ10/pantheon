@@ -68,22 +68,17 @@ Chinese version is authoritative / 本文以中文为准
 
 ## Status
 
-The repository just opened its doors. What it has today: this front page, the community files (how to take part, the code of conduct, security, the changelog), and automated checks. What it does not have yet: an installable plugin, feature code.
+Pantheon has not published an installable release for users yet. The kernel, the blueprint interface, the negotiation relay, task assignment and queuing, and the Mother's supervision are all on the repository's main branch with automated checks; the interface and the backend are being connected. For what has landed and the evidence for each, see the [project status](docs/status.en.md).
 
-Here is what we intend to do, in order:
+Still missing: public installation instructions and a plugin index. So until the first release ships, only developers can try a build from a local checkout.
 
-1. **Kernel design** — the data and the rules behind teams, blueprints, and talking things out.
-2. **The first line of feature code** — the plugin alive inside the DeepSeek Harness.
-3. **The living blueprint** — every teammate on the canvas really working.
-4. **The first installable release** — install it, speak a few sentences, watch a team take shape.
-
-This list is a direction, not a promise; each step lands in the [changelog](CHANGELOG.en.md).
+For where things go next, see the [roadmap](ROADMAP.en.md); for what the first release must pass, see the [0.1.0 acceptance checklist](docs/first-release.en.md). Each step lands in the [changelog](CHANGELOG.en.md).
 
 ## How to take part
 
 Two things matter most right now: **tell us where the words are wrong** — if anything on this page or in the manifesto is hard to read or vague, [open an issue](https://github.com/LuckyZ10/pantheon/issues/new/choose); and **tell people who might need this**.
 
-Code has not started yet. When it does, how to contribute will be in the [contributing guide](CONTRIBUTING.en.md); until then, ideas and questions are welcome. Please ask questions in [Discussions](https://github.com/LuckyZ10/pantheon/discussions). For security matters, see [SECURITY.en.md](SECURITY.en.md) — please do not discuss them publicly.
+Code is being written; every change goes through a pull request, and the rules are in the [contributing guide](CONTRIBUTING.en.md). Ideas and questions are welcome. Please ask questions in [Discussions](https://github.com/LuckyZ10/pantheon/discussions). For security matters, see [SECURITY.en.md](SECURITY.en.md) — please do not discuss them publicly.
 
 ## License
 
