@@ -230,6 +230,36 @@ export function captainTools(kernel: Kernel, log: LoggerPort): DshToolDefinition
         }
       },
     }),
+    defineTool({
+      name: 'captain_load',
+      description: '看队长的负荷：每张图纸的队长压着几条回报没读、几件活没收回、静默多久，以及此刻在等的活和每把锁在谁手里。母体队长看全貌；别的队长只看自己那张。督察靠它拿数字，不靠转述。',
+      parameters: { sheet_id: { type: 'string', description: '可选；只看这一张图纸' } },
+      output,
+      async execute(args, exec) {
+        try {
+          return JSON.stringify(await kernel.captainLoadSheet(sessionOf(exec), args.sheet_id === undefined ? undefined : String(args.sheet_id)))
+        } catch (error) {
+          log.warn(`pantheon: captain_load failed: ${String(error)}`)
+          return refusal(error)
+        }
+      },
+    }),
+    defineTool({
+      name: 'escalate_load',
+      description: '你自己压不住了的时候用：说清卡在哪。内核会把你此刻的负荷数字连同你的话一起送给母体队长——它拿着数字决定派人还是改派。不改你的账。',
+      parameters: { reason: { type: 'string', required: true, description: '卡在哪，一句话' } },
+      output,
+      async execute(args, exec) {
+        try {
+          const result = await kernel.escalateLoad(sessionOf(exec), String(args.reason))
+          // 没送到要说实话——不能让队长以为已经有人知道了。
+          return result.sent ? '已经把你的话和此刻的数字送给母体队长了。' : '你的话记下了，但现在找不到母体队长，没送出去。等一会儿再试，或者看看过程记录。'
+        } catch (error) {
+          log.warn(`pantheon: escalate_load failed: ${String(error)}`)
+          return refusal(error)
+        }
+      },
+    }),
   ]
 }
 
@@ -254,6 +284,7 @@ export function briefingText(briefing: Briefing): string {
       '- 派活前后用 task_status 看锁和队：谁占着什么、谁在等、排第几。',
       '- 商量满了次数会升级给你：能定的用 decide_negotiation 定下来（会写回连线、可撤销）；只有用户知道的事才用宿主的 ask_user_question 去问，不要替用户拿主意。',
       '- 用户叫停、换人、让活先放着，内核会通知你。别重派同一件活，先 task_status 看一眼。',
+      '- 你自己压不住了（回报堆着读不完、活收不回、卡在某处）：用 escalate_load 说清卡在哪，母体队长会拿到你的数字来接手。想先看自己的负荷用 captain_load。别硬撑着不吭声——内核看见的只是数字，卡在哪只有你自己知道。',
     )
   }
   return lines.filter((line) => line !== '').join('\n')
