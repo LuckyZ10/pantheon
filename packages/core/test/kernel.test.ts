@@ -15,6 +15,8 @@ function fakeAgents(): AgentPort & {
   fail(sessionId: string, problem: string): void
   setStatus(sessionId: string, running: boolean): void
   seedHistory(sessionId: string, count: number): void
+  /** 这位队员的收件箱里躺着几条（督察的 unreadReports 从这儿读）。 */
+  inbox: Map<string, number>
   failNextSend?: Error
   running: Set<string>
 } {
@@ -25,9 +27,11 @@ function fakeAgents(): AgentPort & {
   const spoken = new Map<string, ConversationMessage[]>()
   let seq = 0
   const running = new Set<string>()
+  const inbox = new Map<string, number>()
   const self = {
     sent,
     running,
+    inbox,
     failNextSend: undefined as Error | undefined,
     reply(sessionId, text) {
       const message = { id: `m${++seq}`, by: 'node' as const, text, at: new Date().toISOString(), seq }
@@ -52,6 +56,7 @@ function fakeAgents(): AgentPort & {
       return { messageId: id }
     },
     status(node) { return { live: node.sessionId !== undefined, running: node.sessionId !== undefined && running.has(node.sessionId) } },
+    inboxSize(node) { return node.sessionId === undefined ? undefined : (inbox.get(node.sessionId) ?? 0) },
     async conversation(node, opts) {
       const all = (spoken.get(node.sessionId ?? '') ?? []).filter((m) => opts?.beforeSeq === undefined || (m.seq ?? 0) < opts.beforeSeq)
       return all.slice(-(opts?.limit ?? 50))
@@ -1033,6 +1038,93 @@ test('重启：没确认的活重发还送不到 → 标没做成、放锁、出
   // 锁放了 → 甲的活自动接上（这次 send 恢复了）。
   assert.equal(store.tasks.get('t-waiting')!.delivery, 'delivered')
   assert.ok(agents.sent.some((s) => s.marker.kind === 'task' && s.marker.id === 't-waiting'), '队首的任务单真的发出去')
+})
+
+test('母体督察：队长过线就报给母体队长，数字是真的；不刷屏；缓过来报一次（§3.9）', async () => {
+  const { kernel, agents, store } = await startedTeam()
+  // 部署把万神殿队伍搬进来，它的队长是母体队长——督察者。
+  await kernel.importTeam(PANTHEON_SPEC)
+  const pantheon = kernel.teamOf('pantheon')!
+  await kernel.attachSession(pantheon.captain!.id, 's-mother-lead')
+  await kernel.sealCaptain('pantheon')
+  await kernel.designateMotherCaptain(pantheon.captain!.id)
+
+  // 此刻一切正常：总目录卡片上 level 是 ok。
+  const idle = (await kernel.read('listSheets', {}) as Array<{ id: string; captain: { level: string } }>).find((s) => s.id === 'demo')!
+  assert.equal(idle.captain.level, 'ok')
+  assert.equal(idle.captain.unreadReports, 0)
+
+  // 队长收件箱压着 7 条回报没读，且已经静默 12 分钟 → 过载（≥5 条，或 1 条 + 静默 ≥10 分钟）。
+  agents.inbox.set('s-captain', 7)
+  // 先让队长干完一轮（running → idle），静默才有起算点；这一次状态事件顺手过一遍督察。
+  agents.setStatus('s-captain', true)
+  agents.setStatus('s-captain', false)
+  await new Promise((r) => setTimeout(r, 30))
+  // 刚干完：静默 0 秒，但 7 条没读已经过了 over 的线（≥5）→ 报。
+  const report = agents.sent.filter((s) => s.node.sessionId === 's-mother-lead' && s.text.includes('[督察]'))
+  assert.equal(report.length, 1, '过载报一次给母体队长')
+  assert.match(report[0]!.text, /「做 PPT」的队长压着 7 条回报没读/)
+  assert.match(report[0]!.text, /\d+ 件活没收回/, '报的是数字，不是评价')
+  // 账也记了：改动流里有一条 captain.load。
+  assert.ok([...store.changes.entries()].some(([, c]) => c.kind === 'captain.load' && c.sheetId === 'demo'))
+  // 总目录和母体视图都看得到过载。
+  const over = (await kernel.read('listSheets', {}) as Array<{ id: string; captain: { level: string; unreadReports: number } }>).find((s) => s.id === 'demo')!
+  assert.equal(over.captain.level, 'over')
+  assert.equal(over.captain.unreadReports, 7)
+  const mother = await kernel.read('getMother', {}) as { captains: Array<{ sheetId: string; level: string }> }
+  assert.equal(mother.captains.find((c) => c.sheetId === 'demo')?.level, 'over')
+
+  // 不刷屏：一直过载，再来的状态事件不重复报（没到 30 分钟）。
+  agents.sent.length = 0
+  agents.setStatus('s-captain', true)
+  agents.setStatus('s-captain', false)
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(agents.sent.filter((s) => s.node.sessionId === 's-mother-lead' && s.text.includes('[督察]')).length, 0, '一直过载不重复报')
+
+  // 回报读完了、回到线下 → 报一次“缓过来了”。
+  agents.inbox.set('s-captain', 0)
+  agents.setStatus('s-captain', true)
+  agents.setStatus('s-captain', false)
+  await new Promise((r) => setTimeout(r, 30))
+  const eased = agents.sent.filter((s) => s.node.sessionId === 's-mother-lead' && s.text.includes('[督察]'))
+  assert.equal(eased.length, 1, '缓过来报一次')
+  assert.match(eased[0]!.text, /缓过来了/)
+  const back = (await kernel.read('listSheets', {}) as Array<{ id: string; captain: { level: string } }>).find((s) => s.id === 'demo')!
+  assert.equal(back.captain.level, 'ok')
+  // 缓解之后再正常：不再响。
+  agents.sent.length = 0
+  agents.setStatus('s-captain', true)
+  agents.setStatus('s-captain', false)
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(agents.sent.filter((s) => s.text.includes('[督察]')).length, 0, '一直正常不重复报缓解')
+})
+
+test('母体督察：没读的是 0，静默再久也不算过载——没事可做的安静不是问题（§3.9）', async () => {
+  const { kernel, agents } = await startedTeam()
+  await kernel.importTeam(PANTHEON_SPEC)
+  const pantheon = kernel.teamOf('pantheon')!
+  await kernel.attachSession(pantheon.captain!.id, 's-mother-lead')
+  await kernel.sealCaptain('pantheon')
+  await kernel.designateMotherCaptain(pantheon.captain!.id)
+  // 队长干完一轮就闲着，收件箱是空的。
+  agents.setStatus('s-captain', true)
+  agents.setStatus('s-captain', false)
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(agents.sent.filter((s) => s.text.includes('[督察]')).length, 0, '不该报')
+  const load = (await kernel.read('listSheets', {}) as Array<{ id: string; captain: { level: string } }>).find((s) => s.id === 'demo')!
+  assert.equal(load.captain.level, 'ok')
+})
+
+test('母体督察：找不到母体队长时过载——出声，不炸，账照记（§3.9）', async () => {
+  const { kernel, agents, store } = await startedTeam()
+  // 故意不指定母体队长。
+  agents.inbox.set('s-captain', 9)
+  agents.setStatus('s-captain', true)
+  agents.setStatus('s-captain', false)
+  await new Promise((r) => setTimeout(r, 30))
+  // 账照记（过程记录里看得到），没有人可通知——不炸、不悄悄当成通知到了。
+  assert.ok([...store.changes.entries()].some(([, c]) => c.kind === 'captain.load' && c.sheetId === 'demo'), '过载这条改动要记下来')
+  assert.equal(agents.sent.filter((s) => s.text.includes('[督察]')).length, 0, '没有母体队长，确实一条也没发出去')
 })
 
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {

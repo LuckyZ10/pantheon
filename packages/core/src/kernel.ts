@@ -2149,18 +2149,22 @@ export class Kernel implements PantheonBackend {
         : say(named(captain?.name ?? '队长'), '压不住了', sheet.name, describeCaptainLoad(sheet.name, load))
       // 记改动：流，不可撤销，进过程记录。重启不重报已记过的那次（按改动序号去重）。
       await this.commitInQueue(sheet, () => ({ kind: 'captain.load' as const, by: { kind: 'system' as const }, said, writes: [] }), false)
-      if (verdict !== 'report') return
+      // 过载和“缓解了”都要发给母体队长（§3.9“回到线下报一次‘缓解了’”）：它收到过“压不住了”，
+      // 有权知道缓过来了——不然它会一直以为那队长还压着，可能白派个人去。
       // 给母体队长发一条。它在另一棵树里，宿主的 sendMessage 到不了，内核用自己的端口直接投递到它的会话。
       const mother = this.tryMotherCaptain()
       if (mother?.sessionId === undefined) {
-        this.log.error(`kernel: captain of "${sheet.id}" is overloaded but the mother has no captain to tell: ${describeCaptainLoad(sheet.name, load)}`)
+        this.log.error(`kernel: captain of "${sheet.id}" ${verdict === 'eased' ? 'eased' : 'is overloaded'} but the mother has no captain to tell: ${said.text}`)
         return
       }
+      const text = verdict === 'eased'
+        ? `${markerText({ kind: 'notice' })} [督察] 「${sheet.name}」的队长缓过来了。`
+        : `${markerText({ kind: 'notice' })} [督察] ${describeCaptainLoad(sheet.name, load)} 可用 captain_load 工具看全貌。`
       try {
-        await this.agents.send(refOf(mother), `${markerText({ kind: 'notice' })} [督察] ${describeCaptainLoad(sheet.name, load)} 可用 captain_load 工具看全貌。`, { kind: 'notice' })
+        await this.agents.send(refOf(mother), text, { kind: 'notice' })
       } catch (error) {
         // 账记了、人没通知到：要出声，不悄悄过去。
-        this.log.error(`kernel: could not tell the mother captain about "${sheet.id}" being overloaded: ${String(error)}`)
+        this.log.error(`kernel: could not tell the mother captain about "${sheet.id}" (${verdict}): ${String(error)}`)
       }
     })
   }
