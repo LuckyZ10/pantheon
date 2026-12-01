@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 界面壳的自动验证：在真浏览器里把它点一遍。
  *
@@ -17,11 +18,16 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const pkgDir = path.join(here, '..')
+
+/** @typedef {'light' | 'dark'} Theme */
+/** @typedef {{ name: string, ok: boolean, info: string }} CheckResult */
+/** @typedef {{ res: (value: any) => void, rej: (error: Error) => void }} PendingRequest */
 
 // ---------- 参数 ----------
 const argv = process.argv.slice(2)
+/** @param {string} name */
 const flag = (name) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined }
+/** @type {Theme[]} */
 const THEMES = flag('--theme') === 'dark' ? ['dark'] : flag('--theme') === 'light' ? ['light'] : ['light', 'dark']
 // 截图默认写到系统临时目录，不落在仓库里（要留着看就自己 --out 指一个）
 const OUT = path.resolve(flag('--out') || path.join(process.env.TEMP || process.env.TMPDIR || '/tmp', 'pantheon-verify'))
@@ -29,13 +35,11 @@ const KEEP = argv.includes('--keep')
 const PORT = Number(process.env.PORT || 5181)
 
 function findChrome() {
-  const cands = [
-    flag('--chrome'), process.env.CHROME,
-    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'ms-playwright'),
-  ].filter(Boolean)
-  for (const c of cands.slice(0, 2)) if (c && fs.existsSync(c) && fs.statSync(c).isFile()) return c
-  // playwright 缓存里的 chromium
-  const pw = cands[2]
+  for (const c of [flag('--chrome'), process.env.CHROME]) {
+    if (c && fs.existsSync(c) && fs.statSync(c).isFile()) return c
+  }
+  // Playwright 缓存里的 Chromium。
+  const pw = process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'ms-playwright')
   if (pw && fs.existsSync(pw)) {
     const dirs = fs.readdirSync(pw).filter((d) => d.startsWith('chromium-')).sort()
     for (const d of dirs.reverse()) {
@@ -60,44 +64,91 @@ fs.mkdirSync(OUT, { recursive: true })
 const preview = spawn(process.execPath, [path.join(here, 'preview.mjs')], { env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'pipe'] })
 let previewUp = false
 preview.stdout.on('data', (d) => { if (String(d).includes('preview:')) previewUp = true })
+/** @param {number} ms */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 for (let i = 0; i < 50 && !previewUp; i++) await sleep(100)
 if (!previewUp) { console.error('预览台没起来'); preview.kill(); process.exit(2) }
 const stopPreview = () => { if (!KEEP) { try { preview.kill() } catch (_) { /* 已退出 */ } } }
 
 // ---------- 一个主题跑一遍 ----------
-async function runTheme(theme) {
+/**
+ * @param {Theme} theme
+ * @param {string} chrome
+ */
+async function runTheme(theme, chrome) {
   const profile = path.join(OUT, `profile-${theme}-${Date.now()}`)
-  const proc = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-crash-reporter', '--window-size=1440,900', '--user-data-dir=' + profile, '--remote-debugging-port=0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-crash-reporter', '--window-size=1440,900', '--user-data-dir=' + profile, '--remote-debugging-port=0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'] })
   let wsUrl = ''
+  /** @param {Buffer} d */
   const scan = (d) => { if (!wsUrl) { const s = d.toString(); const i = s.indexOf('ws://'); if (i >= 0) wsUrl = s.slice(i).trim().split(/\s+/)[0] } }
   proc.stderr.on('data', scan); proc.stdout.on('data', scan)
-  const results = [], errors = []
+  /** @type {CheckResult[]} */
+  const results = []
+  /** @type {string[]} */
+  const errors = []
+  /**
+   * @param {string} name
+   * @param {unknown} ok
+   * @param {unknown} [info]
+   */
   const check = (name, ok, info = '') => { results.push({ name, ok: !!ok, info: String(info) }); if (!ok) console.log('FAIL:', name, String(info)) }
-  let ws, sid, idc = 0
+  /** @type {string | undefined} */
+  let sid
+  let idc = 0
+  /** @type {Map<number, PendingRequest>} */
   const pending = new Map()
+  // DevTools replies have different shapes for each method. Keep that unchecked boundary here.
+  /**
+   * @param {string} method
+   * @param {Record<string, unknown>} [params]
+   * @param {string} [sessionId]
+   * @returns {Promise<any>}
+   */
   const send = (method, params = {}, sessionId) => new Promise((res, rej) => { const id = ++idc; pending.set(id, { res, rej }); ws.send(JSON.stringify({ id, method, params, sessionId })) })
+  /** @param {string} expr */
   const ev = async (expr) => {
     const body = /\breturn\b/.test(expr) ? expr : 'return (' + expr + ');'
     const r = await send('Runtime.evaluate', { expression: '(async()=>{' + body + '})()', awaitPromise: true, returnByValue: true }, sid)
     if (r.exceptionDetails) throw new Error('eval: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text))
     return r.result && r.result.value
   }
+  /**
+   * @param {'mousePressed' | 'mouseReleased'} type
+   * @param {number} x
+   * @param {number} y
+   */
   const mouse = async (type, x, y) => send('Input.dispatchMouseEvent', { type, x: Math.round(x), y: Math.round(y), button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 }, sid)
+  /**
+   * @param {number} x
+   * @param {number} y
+   */
   const click = async (x, y) => { await mouse('mousePressed', x, y); await mouse('mouseReleased', x, y) }
+  /** @param {string} text */
   const type = async (text) => { for (const ch of text) { await send('Input.insertText', { text: ch }, sid); await sleep(15) } }
+  /** @param {string} name */
   const shot = async (name) => { const s = await send('Page.captureScreenshot', { format: 'png' }, sid); fs.writeFileSync(path.join(OUT, `${name}-${theme}.png`), Buffer.from(s.data, 'base64')) }
+  /** @param {string} sel */
   const center = (sel) => ev(`const e=document.querySelector(${JSON.stringify(sel)});if(!e)return null;const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+  /** @param {string} expr */
   const wait = async (expr, ms = 8000) => { for (let i = 0; i < ms / 100; i++) { try { if (await ev(expr)) return true } catch (_) { /* 页面还在变 */ } await sleep(100) } return false }
 
   for (let i = 0; i < 100 && !wsUrl; i++) await sleep(100)
-  ws = new WebSocket(wsUrl)
+  const ws = new WebSocket(wsUrl)
   await new Promise((res, rej) => { ws.addEventListener('open', res, { once: true }); ws.addEventListener('error', rej, { once: true }) })
   ws.addEventListener('message', (e) => {
     const m = JSON.parse(e.data)
-    if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result) }
+    if (m.id && pending.has(m.id)) {
+      const p = pending.get(m.id)
+      if (!p) return
+      pending.delete(m.id)
+      m.error ? p.rej(new Error(m.error.message)) : p.res(m.result)
+    }
     else if (m.method === 'Runtime.exceptionThrown') errors.push('exception: ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text || '').slice(0, 300))
-    else if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) errors.push('console.error: ' + (m.params.args || []).map((a) => a.value ?? a.description).join(' ').slice(0, 300))
+    else if (m.method === 'Runtime.consoleAPICalled' && (m.params.type === 'error' || m.params.type === 'assert')) {
+      /** @type {{ value?: unknown, description?: string }[]} */
+      const args = m.params.args ?? []
+      errors.push('console.error: ' + args.map((arg) => arg.value ?? arg.description).join(' ').slice(0, 300))
+    }
     else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push('log: ' + m.params.entry.text.slice(0, 200))
   })
   const { targetId } = await send('Target.createTarget', { url: `http://127.0.0.1:${PORT}/?theme=${theme}` })
@@ -264,8 +315,9 @@ async function runTheme(theme) {
     const hits = banned.filter((w) => text.includes(w))
     check('页面上没有禁用词', hits.length === 0, hits.join(','))
   } catch (e) {
-    check('脚本执行', false, e.message || e)
+    check('脚本执行', false, e instanceof Error ? e.message : String(e))
   }
+  ws.close()
   try { proc.kill() } catch (_) { /* 已退出 */ }
   try { fs.rmSync(profile, { recursive: true, force: true }) } catch (_) { /* 被占着就留着 */ }
   await sleep(300)
@@ -279,6 +331,6 @@ async function runTheme(theme) {
 }
 
 let all = true
-for (const t of THEMES) all = (await runTheme(t)) && all
+for (const t of THEMES) all = (await runTheme(t, CHROME)) && all
 stopPreview()
 process.exit(all ? 0 : 1)
