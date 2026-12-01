@@ -18,11 +18,12 @@ const PORT = Number(process.env.PORT || 5178)
 
 /**
  * 宿主主题变量：从 Athena 的样式册里抽 .h / .h.dark 两块（它照宿主 design-platform.css 摘录）。
- * 样式册是设计定稿，不在本仓库里（默认找仓库旁边的 team/docs/design/）；也可以用 PANTHEON_STYLEBOOK 指一份。
+ * 样式册是公开的设计文档，就在本仓库 docs/design/ 下（docs/design/README.md 列着，MIT）；也可以用 PANTHEON_STYLEBOOK 指别的。
+ * 默认路径按“本文件 → 包 → 仓库根”往上三层算，从哪个检出跑都找同一份。
  * 没有它，“底是白色/深色”“宿主变量挂上了”这些检查必然挂——所以找不到就明说并退出，不静默用空变量往下跑
  * （否则从分支单独检出跑出来的数，和有样式册的机器报的数对不上）。
  */
-const STYLEBOOK = process.env.PANTHEON_STYLEBOOK || join(pkgDir, '..', '..', '..', 'docs', 'design', '设计语言-样式册.html')
+const STYLEBOOK = process.env.PANTHEON_STYLEBOOK || join(pkgDir, '..', '..', 'docs', 'design', '设计语言-样式册.html')
 function hostVars() {
   if (!existsSync(STYLEBOOK)) return { light: '', dark: '', found: false }
   const html = readFileSync(STYLEBOOK, 'utf8')
@@ -171,7 +172,7 @@ server.listen(PORT, '127.0.0.1', () => {
 /** 没有宿主变量就没法验主题：说清原因和办法，再用非零码退出，让跑验证的人当场看见。 */
 function missingStylebook(why) {
   process.stdout.write(`\n预览台退出——${why}\n`)
-  process.stdout.write('验证要用宿主的浅色/深色变量，它们在 Athena 的样式册《设计语言-样式册.html》里，不在本仓库。\n')
+  process.stdout.write('验证要用宿主的浅色/深色变量，它们在本仓库的 docs/design/设计语言-样式册.html 里。\n')
   process.stdout.write('  设 PANTHEON_STYLEBOOK 指向那份文件再跑，例如：\n')
   process.stdout.write('  PANTHEON_STYLEBOOK=/path/to/设计语言-样式册.html node scripts/verify.mjs\n\n')
   server.close()

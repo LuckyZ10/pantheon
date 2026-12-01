@@ -12,8 +12,8 @@
  *
  * 用法：node scripts/verify.mjs [--theme light|dark|both] [--out <目录>] [--keep]
  *   --theme 只管演示数据那两遍；读不到后台那几遍总会跑。
- *   验主题要 Athena 的样式册《设计语言-样式册.html》（不在本仓库）：默认找仓库旁边的 team/docs/design/，
- *   别处就用 PANTHEON_STYLEBOOK=<路径> 指过去；找不到预览台会说清楚并退出。
+ *   验主题要样式册 docs/design/设计语言-样式册.html（在本仓库里）；别处就用 PANTHEON_STYLEBOOK=<路径> 指过去；
+ *   找不到预览台会说清楚并退出。
  *   CHROME 环境变量或 --chrome：Chromium / Edge 的可执行文件路径（不给就自己找常见的几处）
  *   --keep：跑完不关预览台（留着人眼看）
  */
@@ -68,7 +68,7 @@ fs.mkdirSync(OUT, { recursive: true })
 // ---------- 起预览台 ----------
 const preview = spawn(process.execPath, [path.join(here, 'preview.mjs')], { env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'pipe'] })
 let previewUp = false
-// 预览台的话留一份：它退出时说的原因（比如找不到样式册）要原样带给跑验证的人，不能吞掉
+// 预览台的话留一份：它退出时说的原因（比如找不到 docs/design/设计语言-样式册.html）要原样带给跑验证的人，不能吞掉
 let previewSaid = ''
 preview.stdout.on('data', (d) => { const s = String(d); previewSaid += s; if (s.includes('preview:')) previewUp = true })
 preview.stderr.on('data', (d) => { previewSaid += String(d) })
