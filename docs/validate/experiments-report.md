@@ -23,7 +23,7 @@
 读了 `@deepseek-ai/dsh-session/src/types.ts`（从桌面版安装包里抽出的源码）：`session/event` 事件里有 `'assistant/message'` 类型，data 带 `turn`、`step`、`message`、`stream`、`usage`；`SessionEvent` 带 `seq`、`time`。`agent/assistant-stream` 的 `end` 帧带 `outcome.kind: 'committed'` 和 `eventType: 'assistant/message' | 'assistant/attempt'`、`seq`。两条路都有确定的结构化信号，**取话不靠认话里的字眼**（符合 ADR-006"轮数只认结构化信号"）。
 
 **第 2 环：真实落盘的会话日志能完整还原（不靠内存里的对象）。**
-本机 `~/.dsh/sessions/--C-Users-YilinZhang-.dsh-bot-workspace-team--/` 下 17 个会话，全部解开检查：
+本机 `~/.dsh/sessions/` 下按工作目录命名的会话目录（`<本机目录>`，形如 `--<工作目录路径>--`）里 17 个会话，全部解开检查：
 
 ```
 命令：node .dsh-src/extract-session.mjs（按 zstd 魔数切帧逐帧解压）
@@ -41,7 +41,7 @@
 ```
 输出：assistant/message with text: 9
       last one: {"seq":468,"turn":1,"step":65,
-      "text":"229 字节不对——182KB 的压缩文件解出 229 字节…"}
+      "text":"（该会话当时最后一条回话的原文，与上下文对得上；此处略去）"}
 ```
 
 即：给定会话 id，从日志尾部找 `type === 'assistant/message'`、取 `content[]` 里 `type==='text'` 的块、按 `seq` 排序取最后一条——这条链路在 1718 条真实事件上成立。**取 W47 的任务原文、取我每一步的回话，都精确对得上。**

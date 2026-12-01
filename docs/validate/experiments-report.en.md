@@ -23,7 +23,7 @@ The kernel must capture each party's reply to record and forward it (negotiation
 Read `@deepseek-ai/dsh-session/src/types.ts` (source extracted from the desktop installation): `session/event` includes type `'assistant/message'` with `turn`, `step`, `message`, `stream`, `usage` in data; `SessionEvent` carries `seq` and `time`. The `agent/assistant-stream` `end` frame carries `outcome.kind: 'committed'` plus `eventType: 'assistant/message' | 'assistant/attempt'` and `seq`. Both paths offer a definite structured signal — **capture never relies on reading words out of the text** (matching ADR-006's "rounds count only on structured signals").
 
 **Link 2: real on-disk session logs restore completely (not via in-memory objects).**
-All 17 sessions under `~/.dsh/sessions/--C-Users-YilinZhang-.dsh-bot-workspace-team--/` were unpacked and checked:
+All 17 sessions under the per-working-directory session folder of `~/.dsh/sessions/` (`<machine-specific directory>`, shaped like `--<working directory path>--`) were unpacked and checked:
 
 ```
 Command: node .dsh-src/extract-session.mjs (frame-split decompression by zstd magic)
@@ -41,7 +41,7 @@ Simulating the kernel forwarder over the session hosting #W47:
 ```
 Output: assistant/message with text: 9
         last one: {"seq":468,"turn":1,"step":65,
-        "text":"229 bytes is wrong — a 182KB file decompressing to 229 bytes…"}
+        "text":"(the session's actual last reply at the time, matched the context; elided here)"}
 ```
 
 Given a session id: scan the log for `type === 'assistant/message'`, take `type==='text'` blocks of `content[]`, sort by `seq`, take the last — this chain holds across 1718 real events. **Both the #W47 task text and each of my replies matched exactly.**
