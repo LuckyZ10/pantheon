@@ -30,6 +30,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Test files join the typecheck (PR #21): the `test/` directories of all three packages were outside every typecheck, so hand-written fake data in tests could omit required fields and still pass. The automated typecheck now covers tests too, and the accumulated type errors are cleared; the kernel gains two public read-only queries (`edgesOf` / `negotiationsOf`) so tests no longer reach into private state.
 - Project status, roadmap, and 0.1.0 acceptance checklist (PR #20): `docs/status.en.md` states, from the main branch's merge records and verification reports, how far each piece has got and on what evidence, distinguishing design walkthrough, passed in testing, and verified in practice; `ROADMAP.en.md` lists six directions after the first release, with no dates; `docs/first-release.en.md` proposes the acceptance for the first public release — section 0 and steps 1–10 on Pantheon's own blueprint, plus both installation routes and incubating a team from one sentence.
 
+### Changed
+
+- The root Node requirement goes from 22 or newer to 24 or newer: the three packages' test scripts start with `--test-isolation`, which Node 22 does not recognise, so the test command exits with an error before running a single test — that is exactly how PR #10 failed when the tests first reached the automated checks. Since then the automated checks have run on Node 24, while the root manifest still said 22, the floor set when the repository opened. The contributing guide now states it too: running the tests and the typecheck locally needs Node 24 or newer.
+
 ### Fixed
 
 - Race between a negotiation reply and a user pause (PR #7): reply validation (is the negotiation still open, whose turn) and recording now happen inside the sheet's queue; a late reply is dropped without changing state, with a line left in the activity log — it no longer overwrites the pause with its pre-queue view. Also fixed forwards that carried only a node id without the record, which were silently skipped.
