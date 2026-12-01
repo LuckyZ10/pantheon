@@ -462,6 +462,12 @@ export class Kernel implements PantheonBackend {
     return record
   }
 
+  private requireTask(sheetId: string, taskId: string | undefined): TaskRecord {
+    const record = taskId === undefined ? undefined : this.store.tasks.get(taskId)
+    if (record === undefined || record.sheetId !== sheetId) throw new KernelError('unknown', '这件活不在了', '回到图纸再点一次')
+    return record
+  }
+
   /** 一笔改动动了什么，说成人话（“连线「甲」→「乙」：先断开、批注「…」：在改”）。 */
   private describeWrites(writes: Write[]): string {
     if (writes.length === 0) return '（没有东西）'
@@ -1082,6 +1088,82 @@ export class Kernel implements PantheonBackend {
           writes: [{ table: 'negotiations', key: negotiation.id, value: { ...negotiation, status: 'cancelled', awaitingNodeId: undefined } }],
           toast: true,
           after: () => this.notifyParties(negotiation, `[商量 #${negotiation.id}] 用户叫停了这场商量。先不继续了。`),
+        })
+      }
+
+      // ---------- 任务与锁：用户在“在等锁”的活上能按的三下，外加重新排队（contracts §3.9）----------
+      // 四条都是流改动，不可撤销（“叫停”不能靠“撤销”变成“没叫停过”），但都进过程记录。
+      // after() 跑在图纸的队里（command → enqueue → commit → after），所以里面直接调 finishTask / wakeQueue，不再 enqueue。
+      case 'task.stop': {
+        const task = this.requireTask(sheetId, envelope.payload.taskId)
+        if (task.delivery === 'done') throw new KernelError('conflict', '这件活已经收尾了', '不用再管它')
+        const assignee = this.store.nodes.get(task.assignee)
+        return () => ({
+          kind: 'task.done',
+          by,
+          said: say('你', '叫停了一件活', task.title, `已叫停：${excerpt(task.title)}`),
+          writes: [{ table: 'tasks', key: task.id, value: { ...task, delivery: 'done', outcome: 'stopped', leases: [], waitingFor: undefined, updatedAt: this.clock.now() } }],
+          after: async () => {
+            this.activity.delete(task.assignee)
+            // 已送出的才要告诉队员“不用做了”；在等锁的从没送过，不打扰。
+            if ((task.delivery === 'delivered' || task.delivery === 'running') && assignee?.sessionId !== undefined) {
+              await this.agents.send(refOf(assignee), `[任务单 #${task.id}] 这件不用做了：${task.title}。用户叫停了。`, { kind: 'notice' })
+            }
+            await this.notifyCaptain(sheet, `用户叫停了「${excerpt(task.title)}」${assignee !== undefined ? `（${named(assignee.name)}的活）` : ''}。`)
+            await this.wakeQueue(sheet)
+          },
+        })
+      }
+      case 'task.reassign': {
+        const task = this.requireTask(sheetId, envelope.payload.taskId)
+        if (task.delivery === 'done') throw new KernelError('conflict', '这件活已经收尾了', '不用再换人')
+        if (task.delivery === 'shelved') throw new KernelError('conflict', '这件活先放着，先让它重新排队再换人', '点“重新排队”')
+        const to = this.store.nodes.get(envelope.payload.to)
+        if (to === undefined || to.sheetId !== sheetId) throw new KernelError('unknown', '找不到这位队员了', '回到图纸再点一次')
+        if (to.departedAt !== undefined) throw new KernelError('node-busy', `${named(to.name)}不在了`, '换个人')
+        if (to.sessionId === undefined) throw new KernelError('assembling', `${named(to.name)}还没出生`, '稍等')
+        const from = this.store.nodes.get(task.assignee)
+        return () => ({
+          kind: 'task.reassigned',
+          by,
+          said: say('你', '给一件活换了人', task.title, `「${excerpt(task.title)}」改交给${named(to.name)}了`),
+          writes: [{ table: 'tasks', key: task.id, value: { ...task, assignee: to.id, delivery: 'waiting-lock', leases: [], waitingFor: undefined, promptMessageId: undefined, updatedAt: this.clock.now() } }],
+          after: async () => {
+            // 原队员若已经拿到手，告诉它这件交给别人了；它的锁在上面已经放掉。
+            if ((task.delivery === 'delivered' || task.delivery === 'running') && from?.sessionId !== undefined && from.id !== to.id) {
+              this.activity.delete(from.id)
+              await this.agents.send(refOf(from), `[任务单 #${task.id}] 这件交给别人了，不用你做了：${task.title}。`, { kind: 'notice' })
+            }
+            await this.notifyCaptain(sheet, `用户把「${excerpt(task.title)}」改交给${named(to.name)}了。`)
+            await this.wakeQueue(sheet)
+          },
+        })
+      }
+      case 'task.shelve': {
+        const task = this.requireTask(sheetId, envelope.payload.taskId)
+        // 只对在等锁的活有效；已送出的只能叫停。不悄悄改成别的动作。
+        if (task.delivery !== 'waiting-lock') throw new KernelError('conflict', task.delivery === 'done' ? '这件活已经收尾了' : '这件活已经送到队员手里了，不能先放着，可以叫停', task.delivery === 'done' ? '' : '点“叫停”')
+        const assignee = this.store.nodes.get(task.assignee)
+        return () => ({
+          kind: 'task.shelved',
+          by,
+          said: say('你', '让一件活先放着', task.title, `「${excerpt(task.title)}」先放着${assignee !== undefined ? `，${named(assignee.name)}去干别的了` : ''}`),
+          writes: [{ table: 'tasks', key: task.id, value: { ...task, delivery: 'shelved', waitingFor: undefined, leases: [], updatedAt: this.clock.now() } }],
+          after: async () => {
+            await this.notifyCaptain(sheet, `用户让「${excerpt(task.title)}」先放着${assignee !== undefined ? `，${named(assignee.name)}可以去干别的` : ''}。要它回来就用 task.resume。`)
+            await this.wakeQueue(sheet)
+          },
+        })
+      }
+      case 'task.resume': {
+        const task = this.requireTask(sheetId, envelope.payload.taskId)
+        if (task.delivery !== 'shelved') throw new KernelError('conflict', task.delivery === 'done' ? '这件活已经收尾了' : '这件活没在放着，不用重新排队', task.delivery === 'done' ? '' : '')
+        return () => ({
+          kind: 'task.resumed',
+          by,
+          said: say('你', '让一件活重新排队', task.title, `「${excerpt(task.title)}」重新排队了`),
+          writes: [{ table: 'tasks', key: task.id, value: { ...task, delivery: 'waiting-lock', leases: [], updatedAt: this.clock.now() } }],
+          after: async () => { await this.wakeQueue(sheet) },
         })
       }
 
@@ -1908,6 +1990,13 @@ export class Kernel implements PantheonBackend {
       .sort((a, b) => a.since.localeCompare(b.since) || a.id.localeCompare(b.id))
     for (const task of waiting) await this.tryLocks(sheet, task.id)
     this.pushChange(sheet.id)
+  }
+
+  /** 用户动了某件活（叫停/换人/先放着/重新排队）：内核办了，也要告诉队长（contracts §3.9）。 */
+  private async notifyCaptain(sheet: SheetRecord, text: string): Promise<void> {
+    const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === 'captain')
+    if (captain?.sessionId === undefined) return
+    await this.agents.send(refOf(captain), `${markerText({ kind: 'notice' })} ${text}`, { kind: 'notice' })
   }
 
   /** 队长用：这张图纸的锁和队——谁占着什么、谁在等、排第几（task.status 工具的数据）。 */
