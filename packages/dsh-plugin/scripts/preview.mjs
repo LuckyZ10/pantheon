@@ -1,7 +1,8 @@
 /**
  * 在普通浏览器里验证图纸界面。沿用插件入口和构建方式，使用内存后台和模拟宿主。
  *
- * 用法：node scripts/preview.mjs  →  http://127.0.0.1:5178/  （?theme=dark 看深色）
+ * 用法：node scripts/preview.mjs  →  http://127.0.0.1:5178/  （?theme=dark 看深色；
+ *      ?backend=reject 后台连不上 / ?backend=503 后台读取报错——这两个用的是正式界面包，不是演示数据）
  */
 import { createServer } from 'node:http'
 import { readFileSync, existsSync } from 'node:fs'
@@ -29,6 +30,22 @@ function hostVars() {
 }
 const vars = hostVars()
 const clientJs = await buildClient({ preview: true })
+// ?backend=reject|503：正式界面包（走真后台的那份）+ 一个读不到东西的后台。看来“第一次没读到图册”时界面说什么。
+const realClientJs = await buildClient()
+// 正式包跟宿主要 zod（基线依赖，不打进包）；预览台没有，照样现场打一份，只在这个模式下挂。
+const zodRuntime = await build({
+  entryPoints: [join(pkgDir, 'node_modules', 'zod', 'index.js')],
+  bundle: true, format: 'iife', globalName: 'Zod', platform: 'browser', write: false, logLevel: 'silent',
+}).then((r) => r.outputFiles[0].text)
+
+/**
+ * 把 fetch 换成“读不到后台”：?backend=reject 连都不上（fetch 抛错）；?backend=503 连上了但读取报错。
+ * 只拦 /api/pantheon/，其余照常。页面里把 window.__backendUp 设成 true，下一次读取就成功（空图册）——
+ * 用来验“再试一次”真的会再读。
+ * @param {'reject' | '503'} mode
+ */
+const downScript = (mode) => `window.__backendUp=false;const down=${mode === 'reject' ? `() => Promise.reject(new TypeError('Failed to fetch'))` : `() => new Response(JSON.stringify({error:{code:'unavailable',message:'后台没起来',whatYouCanDo:'过一会儿再试'}}),{status:503,headers:{'x-pantheon-api-version':'1','content-type':'application/json'}})`};const up=(u)=>u.includes('/events')?new Response('',{status:200,headers:{'x-pantheon-api-version':'1'}}):new Response(JSON.stringify([]),{status:200,headers:{'x-pantheon-api-version':'1','content-type':'application/json'}});window.fetch=(input,init)=>{const u=String(input instanceof Request?input.url:input);return u.includes('/api/pantheon/')?(window.__backendUp?up(u):down()):realFetch(input,init)};`
+const REAL_BACKEND_QUERY = 'backend'
 
 // 宿主模块表里的 react/jsx-runtime：预览台没有 UMD 版，用 esbuild 现场打一份 IIFE 挂到全局（只给预览用）
 const jsxRuntime = await build({
@@ -37,7 +54,8 @@ const jsxRuntime = await build({
   external: ['react'], logLevel: 'silent',
 }).then((r) => 'var ReactJSX=(function(){var require=function(id){if(id!=="react")throw new Error(id);return React;};' + r.outputFiles[0].text + ';return ReactJSX;})();')
 
-const HTML = (theme) => `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>万神殿 · 图纸页预览（${theme}）</title>
+const HTML = (theme, backend = '') => `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>万神殿 · 图纸页预览（${theme}）</title>
+<script>var realFetch=window.fetch.bind(window);${backend ? downScript(backend) : ''}</script>
 <style>
 /* 宿主的外壳变量：浅色在 :root，深色在 body[data-ds-dark-theme] */
 :root{${vars.light}}
@@ -62,7 +80,8 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
   <main id="main"></main>
   <footer id="bottom"></footer>
 </div>
-<div id="banner"><span>预览台 · 演示数据</span></div>
+<div id="banner"><span>${backend ? '正式界面包 · 后台没起来（验证用）' : '预览台 · 演示数据'}</span></div>
+<script>${backend ? zodRuntime : ''}</script>
 <script src="/vendor/react.js"></script>
 <script src="/vendor/react-dom.js"></script>
 <script src="/vendor/react-jsx-runtime.js"></script>
@@ -88,7 +107,7 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
     }
   };
   // —— 模拟宿主的模块表：React 18 + jsx-runtime（宿主基线里就有） ——
-  var table={'react':React,'react/jsx-runtime':ReactJSX,'react-dom':ReactDOM,'react-dom/client':ReactDOM};
+  var table={'react':React,'react/jsx-runtime':ReactJSX,'react-dom':ReactDOM,'react-dom/client':ReactDOM${backend ? `,'zod':Zod` : ''}};
   window.__ModuleLoader__={load:function(m){
     var exp=m.factory(function(id){if(!table[id])throw new Error('module table has no '+id);return table[id];});
     (exp.inject||[]).forEach(function(k){if(!(k in ctx))throw new Error('inject not ready: '+k)});
@@ -97,7 +116,7 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
   window.__preview={ctx:ctx};
 })();
 </script>
-<script src="/vendor/client.js"></script>
+<script src="/vendor/${backend ? 'client-real.js' : 'client.js'}"></script>
 <script>
   // 默认打开图纸页（宿主里是用户点左侧入口）
   setTimeout(function(){var b=document.querySelector('[data-panel]');if(b)b.click();},50);
@@ -110,10 +129,16 @@ const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://x')
   if (url.pathname === '/') {
     const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light'
-    res.writeHead(200, { 'content-type': MIME['.html'] }); res.end(HTML(theme)); return
+    const backend = url.searchParams.get(REAL_BACKEND_QUERY) === 'reject' ? 'reject' : url.searchParams.get(REAL_BACKEND_QUERY) === '503' ? '503' : ''
+    res.writeHead(200, { 'content-type': MIME['.html'] }); res.end(HTML(theme, backend)); return
   }
   if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return }
   let file = null, body = null
+  if (url.pathname === '/vendor/client-real.js') {
+    res.writeHead(200, { 'content-type': MIME['.js'], 'cache-control': 'no-store' })
+    res.end(realClientJs)
+    return
+  }
   if (url.pathname === '/vendor/client.js') {
     res.writeHead(200, { 'content-type': MIME['.js'], 'cache-control': 'no-store' })
     res.end(clientJs)

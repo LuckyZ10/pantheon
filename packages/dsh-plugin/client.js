@@ -9754,8 +9754,64 @@ var import_react4 = require("react");
 
 // src/client/ui/store.ts
 var import_react3 = require("react");
+
+// src/client/ui/loadError.ts
+var READ_FAILED = "\u6CA1\u8BFB\u5230\u56FE\u518C";
+var READ_LOADING = "\u6B63\u5728\u8BFB\u56FE\u518C\u2026";
+var RETRY = "\u518D\u8BD5\u4E00\u6B21";
+var readFailure = (error) => {
+  if (typeof error === "object" && error !== null) {
+    const e2 = error;
+    const message = typeof e2.message === "string" ? e2.message.trim() : "";
+    const youCan = typeof e2.whatYouCanDo === "string" ? e2.whatYouCanDo.trim() : "";
+    if (message) return { message, youCan };
+  }
+  return { message: READ_FAILED, youCan: "\u8FC7\u4E00\u4F1A\u513F\u518D\u8BD5" };
+};
+
+// src/client/ui/flowStore.ts
+var store = null;
+var sheetId = null;
+var listeners = /* @__PURE__ */ new Set();
+function setFlowStore(s) {
+  store = s;
+}
+function getFlowStore() {
+  return store;
+}
+function setBridgeSheet(id2) {
+  if (sheetId === id2) return;
+  sheetId = id2;
+  listeners.forEach((l) => l());
+}
+function getBridgeSheet() {
+  return sheetId;
+}
+function onBridgeSheet(l) {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+var listAttempt = 0;
+var listListeners = /* @__PURE__ */ new Set();
+function retryListEverywhere() {
+  listAttempt += 1;
+  listListeners.forEach((l) => l());
+}
+function onListRetry(l) {
+  listListeners.add(l);
+  return () => {
+    listListeners.delete(l);
+  };
+}
+
+// src/client/ui/store.ts
 function useSheetStore(client) {
   const [sheets, setSheets] = (0, import_react3.useState)([]);
+  const [sheetsState, setSheetsState] = (0, import_react3.useState)("loading");
+  const [sheetsHint, setSheetsHint] = (0, import_react3.useState)("");
+  const [listAttempt2, setListAttempt] = (0, import_react3.useState)(0);
   const [current, setCurrent] = (0, import_react3.useState)(null);
   const [toasts, setToasts] = (0, import_react3.useState)([]);
   const [talking, setTalking] = (0, import_react3.useState)(null);
@@ -9768,19 +9824,30 @@ function useSheetStore(client) {
   }, []);
   (0, import_react3.useEffect)(() => {
     let alive = true;
+    setSheetsState("loading");
+    setSheetsHint("");
     client.listSheets().then((l) => {
-      if (alive) setSheets(l);
-    }, () => {
+      if (!alive) return;
+      setSheets(l);
+      setSheetsState("ready");
+    }, (error) => {
+      if (!alive) return;
+      setSheetsState("failed");
+      setSheetsHint(readFailure(error).youCan);
     });
     return () => {
       alive = false;
     };
-  }, [client]);
+  }, [client, listAttempt2]);
+  const retrySheets = (0, import_react3.useCallback)(() => retryListEverywhere(), []);
+  (0, import_react3.useEffect)(() => onListRetry(() => setListAttempt((n) => n + 1)), []);
   (0, import_react3.useEffect)(() => {
     return client.subscribe((p) => {
       switch (p.kind) {
         case "sheet.list":
           setSheets(p.sheets);
+          setSheetsState("ready");
+          setSheetsHint("");
           break;
         case "sheet.changed":
           if (currentId.current !== p.sheetId) break;
@@ -9830,8 +9897,8 @@ function useSheetStore(client) {
   }, [send]);
   const dismissToast = (0, import_react3.useCallback)((id2) => setToasts((t) => t.filter((x) => x.id !== id2)), []);
   return (0, import_react3.useMemo)(
-    () => ({ client, sheets, current, toasts, talking, openToc, openSheet, talkTo: setTalking, send, undo, dismissToast }),
-    [client, sheets, current, toasts, talking, openToc, openSheet, send, undo, dismissToast]
+    () => ({ client, sheets, sheetsState, sheetsHint, retrySheets, current, toasts, talking, openToc, openSheet, talkTo: setTalking, send, undo, dismissToast }),
+    [client, sheets, sheetsState, sheetsHint, retrySheets, current, toasts, talking, openToc, openSheet, send, undo, dismissToast]
   );
 }
 var badgeClass = (s) => s === "working" ? "working" : s === "negotiating" ? "negotiating" : s === "needs-you" ? "needs-you" : s === "fixing" ? "fixing" : s === "done" ? "done" : s === "paused" ? "paused" : s === "queued" ? "queued" : "idle";
@@ -10261,20 +10328,32 @@ function Toc({ store: store2 }) {
   const mother = store2.sheets.find((s) => s.isMother);
   const sheets = store2.sheets.filter((s) => !s.isMother);
   const need = sheets.reduce((n, s) => n + s.counts.needsYou, 0);
-  return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "pt-toc", children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "wrap", children: [
+  if (store2.sheetsState === "failed") {
+    return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "pt-toc", children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "wrap", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("h2", { children: "\u56FE\u7EB8" }),
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-offline", role: "alert", "data-state": "failed", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("b", { children: READ_FAILED }),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { children: [
+          "\u6B64\u523B\u4E0D\u77E5\u9053\u56FE\u518C\u91CC\u6709\u4EC0\u4E48\uFF0C\u6240\u4EE5\u8FD9\u91CC\u4EC0\u4E48\u90FD\u4E0D\u5199\u3002",
+          store2.sheetsHint ? `${store2.sheetsHint}\u3002` : ""
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "pt-btn line", onClick: store2.retrySheets, children: RETRY })
+      ] })
+    ] }) });
+  }
+  const count = store2.sheetsState === "loading" ? READ_LOADING : `\u56FE\u518C\u91CC\u5171 ${sheets.length} \u5F20\u56FE\u7EB8${need ? ` \xB7 \u6709 ${need} \u4EF6\u4E8B\u9700\u8981\u4F60` : ""}`;
+  return /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "pt-toc", "data-state": store2.sheetsState, children: /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "wrap", children: [
     /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("h2", { children: "\u56FE\u7EB8" }),
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "sub", children: [
-      "\u56FE\u518C\u91CC\u5171 ",
-      sheets.length,
-      " \u5F20\u56FE\u7EB8",
-      need ? ` \xB7 \u6709 ${need} \u4EF6\u4E8B\u9700\u8981\u4F60` : ""
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-mother", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("b", { children: "\u6BCD\u4F53 \xB7 \u4E07\u795E\u6BBF" }),
+    /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "sub", children: count }),
+    mother && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-mother", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("b", { children: [
+        "\u6BCD\u4F53 \xB7 ",
+        mother.name
+      ] }),
       /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { style: { color: "var(--dsw-alias-label-secondary)" }, children: "\u6240\u6709\u56FE\u7EB8\u90FD\u7EE7\u627F\u5B83\u7684\u5708\u548C\u7ECF\u9A8C" }),
       /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("span", { className: "pt-sp-tag", children: [
         "\u7EE7\u627F ",
-        mother?.inherited ?? 3,
+        mother.inherited,
         " \u4E2A\u5708"
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("span", { className: "sp" })
@@ -10335,31 +10414,6 @@ function Row({ s, onOpen }) {
       ] })
     ] })
   ] });
-}
-
-// src/client/ui/flowStore.ts
-var store = null;
-var sheetId = null;
-var listeners = /* @__PURE__ */ new Set();
-function setFlowStore(s) {
-  store = s;
-}
-function getFlowStore() {
-  return store;
-}
-function setBridgeSheet(id2) {
-  if (sheetId === id2) return;
-  sheetId = id2;
-  listeners.forEach((l) => l());
-}
-function getBridgeSheet() {
-  return sheetId;
-}
-function onBridgeSheet(l) {
-  listeners.add(l);
-  return () => {
-    listeners.delete(l);
-  };
 }
 
 // src/client/ui/edges.tsx
@@ -10657,6 +10711,9 @@ var import_react10 = require("react");
 var import_jsx_runtime7 = require("react/jsx-runtime");
 function StatusRow({ client }) {
   const [sheets, setSheets] = (0, import_react10.useState)([]);
+  const [listState, setListState] = (0, import_react10.useState)("loading");
+  const [hint, setHint] = (0, import_react10.useState)("");
+  const [listAttempt2, setListAttempt] = (0, import_react10.useState)(0);
   const [line, setLine] = (0, import_react10.useState)("");
   const [status, setStatus] = (0, import_react10.useState)("idle");
   (0, import_react10.useEffect)(() => {
@@ -10680,13 +10737,24 @@ function StatusRow({ client }) {
   }, [client]);
   (0, import_react10.useEffect)(() => {
     let alive = true;
+    setListState("loading");
+    setHint("");
     client.listSheets().then((l) => {
-      if (alive) setSheets(l);
-    }, () => {
+      if (alive) {
+        setSheets(l);
+        setListState("ready");
+      }
+    }, (error) => {
+      if (!alive) return;
+      setListState("failed");
+      setHint(readFailure(error).youCan);
     });
     const off = client.subscribe((p) => {
-      if (p.kind === "sheet.list") setSheets(p.sheets);
-      else if (p.kind === "sheet.status" && p.sheetId === getBridgeSheet()) {
+      if (p.kind === "sheet.list") {
+        setSheets(p.sheets);
+        setListState("ready");
+        setHint("");
+      } else if (p.kind === "sheet.status" && p.sheetId === getBridgeSheet()) {
         setLine(p.statusLine);
         setStatus(p.status);
       } else if (p.kind === "sheet.changed" && p.sheetId === getBridgeSheet()) {
@@ -10694,17 +10762,26 @@ function StatusRow({ client }) {
         setStatus(p.view.sheet.status);
       }
     });
+    const offRetry = onListRetry(() => setListAttempt((n) => n + 1));
     return () => {
       alive = false;
       off();
+      offRetry();
     };
-  }, [client]);
-  const dot = status === "needs-you" ? "need" : status === "negotiating" ? "talk" : status === "working" ? "busy" : status === "done" ? "" : "idle";
+  }, [client, listAttempt2]);
+  const retry = (0, import_react10.useCallback)(() => retryListEverywhere(), []);
+  const dot = listState === "failed" ? "need" : status === "needs-you" ? "need" : status === "negotiating" ? "talk" : status === "working" ? "busy" : status === "done" ? "" : "idle";
   const total = sheets.filter((s) => !s.isMother).length;
   const need = sheets.reduce((n, s) => n + s.counts.needsYou, 0);
-  return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-status", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-status", "data-list": listState, children: [
     /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: `dot ${dot}` }),
-    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { children: line || (need ? `${need} \u4EF6\u4E8B\u9700\u8981\u4F60\u5B9A \xB7 \u56FE\u518C\u91CC\u5171 ${total} \u5F20\u56FE\u7EB8` : `\u4E00\u5207\u6B63\u5E38 \xB7 \u56FE\u518C\u91CC\u5171 ${total} \u5F20\u56FE\u7EB8`) })
+    line ? /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { children: line }) : listState === "failed" ? /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(import_jsx_runtime7.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("span", { role: "alert", children: [
+        READ_FAILED,
+        hint ? ` \xB7 ${hint}` : ""
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "pt-status-retry", onClick: retry, children: RETRY })
+    ] }) : listState === "loading" ? /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { children: READ_LOADING }) : /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { children: need ? `${need} \u4EF6\u4E8B\u9700\u8981\u4F60\u5B9A \xB7 \u56FE\u518C\u91CC\u5171 ${total} \u5F20\u56FE\u7EB8` : `\u4E00\u5207\u6B63\u5E38 \xB7 \u56FE\u518C\u91CC\u5171 ${total} \u5F20\u56FE\u7EB8` })
   ] });
 }
 
@@ -10966,6 +11043,12 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-mother{display:flex;align-items:center;gap:8px;background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l3);border-radius:12px;padding:10px 14px;font-size:13px}
 .pt-mother b{font-size:14px}
 .pt-mother .sp{margin-left:auto}
+/* \u6CA1\u8BFB\u5230\u56FE\u518C\uFF1A\u4E00\u5757\u8BF4\u4EBA\u8BDD\u7684\u63D0\u793A\uFF0C\u7EA2\u70B9 + \u4E00\u53E5\u539F\u56E0 + \u4E00\u4E2A\u201C\u518D\u8BD5\u4E00\u6B21\u201D\u3002\u4E0D\u753B\u4EFB\u4F55\u6570\u5B57\u3002 */
+.pt-offline{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-state-error-primary);border-radius:12px;padding:12px 14px;font-size:13px;color:var(--dsw-alias-label-secondary)}
+.pt-offline b{font-size:14px;color:var(--dsw-alias-label-primary)}
+.pt-offline .pt-btn{margin-left:auto;height:26px;padding:0 10px;font-size:12.5px}
+.pt-status-retry{margin-left:8px;height:20px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:600 12px/1 inherit;font-family:inherit;cursor:pointer}
+.pt-status-retry:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .pt-filters{display:flex;gap:6px;flex-wrap:wrap}
 .pt-cardrow{background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l3);border-radius:12px;padding:12px;display:flex;gap:12px;box-shadow:var(--dsw-shadow-1);cursor:pointer;text-align:left;font-family:inherit;color:inherit;width:100%}
 .pt-cardrow:hover{background:var(--dsw-alias-card-fill-hover)}

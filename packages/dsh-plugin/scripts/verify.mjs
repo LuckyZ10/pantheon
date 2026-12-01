@@ -6,9 +6,11 @@
  *   总目录 → 翻到图纸 → 看七位神 / 三个继承圈 / 队长的框 / 六根连线 → 点卡片 → 跟它说话 →
  *   写批注（待改 → 在改 → 已改）→ 断开一根线（留缺口、攒活）→ 接回 → 等推送让状态变 →
  *   回总目录 → 扫一遍页面有没有禁用词。
+ * 最后三遍是“正式界面包 + 读不到后台”：没读到就说没读到，不报正常、不编数字，再试一次能恢复。
  * 每一步截一张图到 --out，**必须亲眼看**：测试全过不等于做对（浅色深色各看）。
  *
  * 用法：node scripts/verify.mjs [--theme light|dark|both] [--out <目录>] [--keep]
+ *   --theme 只管演示数据那两遍；读不到后台那三遍总会跑。
  *   CHROME 环境变量或 --chrome：Chromium / Edge 的可执行文件路径（不给就自己找常见的几处）
  *   --keep：跑完不关预览台（留着人眼看）
  */
@@ -74,8 +76,10 @@ const stopPreview = () => { if (!KEEP) { try { preview.kill() } catch (_) { /* �
 /**
  * @param {Theme} theme
  * @param {string} chrome
+ * @param {'' | 'reject' | '503'} down 正式界面包 + 读不到后台：只跑“没读到图册”那一段
  */
-async function runTheme(theme, chrome) {
+async function runTheme(theme, chrome, down = '') {
+  const tag = down ? `${theme}-${down}` : theme
   const profile = path.join(OUT, `profile-${theme}-${Date.now()}`)
   const proc = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-crash-reporter', '--window-size=1440,900', '--user-data-dir=' + profile, '--remote-debugging-port=0', 'about:blank'], { stdio: ['ignore', 'pipe', 'pipe'] })
   let wsUrl = ''
@@ -126,7 +130,7 @@ async function runTheme(theme, chrome) {
   /** @param {string} text */
   const type = async (text) => { for (const ch of text) { await send('Input.insertText', { text: ch }, sid); await sleep(15) } }
   /** @param {string} name */
-  const shot = async (name) => { const s = await send('Page.captureScreenshot', { format: 'png' }, sid); fs.writeFileSync(path.join(OUT, `${name}-${theme}.png`), Buffer.from(s.data, 'base64')) }
+  const shot = async (name) => { const s = await send('Page.captureScreenshot', { format: 'png' }, sid); fs.writeFileSync(path.join(OUT, `${name}-${tag}.png`), Buffer.from(s.data, 'base64')) }
   /** @param {string} sel */
   const center = (sel) => ev(`const e=document.querySelector(${JSON.stringify(sel)});if(!e)return null;const r=e.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
   /** @param {string} expr */
@@ -149,9 +153,10 @@ async function runTheme(theme, chrome) {
       const args = m.params.args ?? []
       errors.push('console.error: ' + args.map((arg) => arg.value ?? arg.description).join(' ').slice(0, 300))
     }
-    else if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push('log: ' + m.params.entry.text.slice(0, 200))
+    // down 模式里网络报错是故意的，不算页面报错；脚本异常照记
+    else if (!down && m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push('log: ' + m.params.entry.text.slice(0, 200))
   })
-  const { targetId } = await send('Target.createTarget', { url: `http://127.0.0.1:${PORT}/?theme=${theme}` })
+  const { targetId } = await send('Target.createTarget', { url: `http://127.0.0.1:${PORT}/?theme=${theme}${down ? `&backend=${down}` : ''}` })
   sid = (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId
   await send('Runtime.enable', {}, sid); await send('Log.enable', {}, sid); await send('Page.enable', {}, sid)
 
@@ -166,7 +171,34 @@ async function runTheme(theme, chrome) {
     const nav = await center('#entries button')
     check('左侧栏有入口', !!nav)
     await click(nav.x, nav.y)
-    check('先落在总目录：母体一条 + 一张图纸卡片', await wait(`return !!document.querySelector('.pt-toc .pt-mother') && document.querySelectorAll('.pt-cardrow').length===1`, 6000), 'rows=' + await ev(`return document.querySelectorAll('.pt-cardrow').length`))
+
+    if (down) {
+      // 正式界面包 + 后台读不到。钉住：没读到就说没读到，不报正常、不编数字（W147 指出的疑点）。
+      /** @param {string} sel */
+      const text = async (sel) => ev(`return (document.querySelector(${JSON.stringify(sel)})||{}).textContent||''`)
+      check('没读到：总目录说“没读到图册”', await wait(`return /没读到图册/.test(document.querySelector('.pt-toc')?.textContent||'')`, 6000), await text('.pt-toc'))
+      const toc = await text('.pt-toc')
+      check('没读到：总目录不写“一切正常”、不写“共 0 张”、不写默认圈数', !/一切正常|共 0 张|继承/.test(toc), toc)
+      check('没读到：母体那条不画（没有数字可写）', await ev(`return !document.querySelector('.pt-toc .pt-mother')`))
+      const status = await text('.pt-status')
+      check('没读到：底栏说“没读到图册”，不说“一切正常 · 共 0 张”', /没读到图册/.test(status) && !/一切正常|0 张/.test(status), status)
+      check('没读到：总目录和底栏各有一个“再试一次”', await ev(`return !!document.querySelector('.pt-offline .pt-btn') && !!document.querySelector('.pt-status-retry')`))
+      await shot(down === 'reject' ? '40-backend-down' : '41-backend-503')
+      // 后台回来了，点“再试一次”（真鼠标）：要真的再读，并回到正常样子
+      await ev(`window.__backendUp=true`)
+      const retry = await center('.pt-offline .pt-btn')
+      check('找到“再试一次”', !!retry)
+      if (retry) {
+        await click(retry.x, retry.y)
+        check('再试一次后读到了：提示走开，底栏说的是后台给的数', await wait(`return !document.querySelector('.pt-offline') && !/没读到|正在读/.test(document.querySelector('.pt-status')?.textContent||'')`, 6000), await text('.pt-toc') + ' | ' + await text('.pt-status'))
+        check('后台说图册是空的：这才写“共 0 张”（数是后台给的，不是猜的）', /共 0 张/.test(await text('.pt-toc')), await text('.pt-toc'))
+        await shot('42-backend-back')
+      }
+      throw new Done()
+    }
+    // 演示数据里只有一张图纸、它自己不是母体：母体那条以前是写死画的（“继承 3 个圈”），现在只画后台真给的
+    check('先落在总目录：一张图纸卡片（演示数据没有母体，所以不画母体那条）', await wait(`return !document.querySelector('.pt-toc .pt-mother') && document.querySelectorAll('.pt-cardrow').length===1`, 6000), 'rows=' + await ev(`return document.querySelectorAll('.pt-cardrow').length`))
+    check('读到了：卡片上的圈数是后台给的（演示图纸继承 3 个圈，是真的）', await ev(`return (document.querySelector('.pt-cardrow')?.textContent||'').includes('继承 3 个圈')`))
     check('卡片上写着“7 位队员”和状态', await ev(`const r=document.querySelector('.pt-cardrow');return r&&r.textContent.includes('7 位队员')`))
     await shot('01-toc')
 
@@ -315,7 +347,7 @@ async function runTheme(theme, chrome) {
     const hits = banned.filter((w) => text.includes(w))
     check('页面上没有禁用词', hits.length === 0, hits.join(','))
   } catch (e) {
-    check('脚本执行', false, e instanceof Error ? e.message : String(e))
+    if (!(e instanceof Done)) check('脚本执行', false, e instanceof Error ? e.message : String(e))
   }
   ws.close()
   try { proc.kill() } catch (_) { /* 已退出 */ }
@@ -323,14 +355,19 @@ async function runTheme(theme, chrome) {
   await sleep(300)
   const fail = results.filter((r) => !r.ok).length
   const pass = fail === 0 && errors.length === 0
-  console.log(`RESULT[${theme}]: ${pass ? 'PASS' : 'FAIL'} · ${results.length - fail}/${results.length} 项通过`)
+  console.log(`RESULT[${tag}]: ${pass ? 'PASS' : 'FAIL'} · ${results.length - fail}/${results.length} 项通过`)
   for (const r of results) console.log((r.ok ? '  ✓ ' : '  ✗ ') + r.name + (r.ok ? '' : '  ← ' + r.info.slice(0, 160)))
   if (errors.length) console.log('页面报错:\n' + errors.join('\n'))
   console.log(`截图在 ${OUT}`)
   return pass
 }
 
+/** “这一段测完了”的信号：down 模式只跑前半段，用它跳过后半段，不算失败。 */
+class Done extends Error {}
+
 let all = true
 for (const t of THEMES) all = (await runTheme(t, CHROME)) && all
+// 正式界面包读不到后台：连不上、读取报错各一遍，深色也看一遍
+for (const [t, d] of /** @type {[Theme, 'reject' | '503'][]} */ ([['light', 'reject'], ['light', '503'], ['dark', 'reject']])) all = (await runTheme(t, CHROME, d)) && all
 stopPreview()
 process.exit(all ? 0 : 1)

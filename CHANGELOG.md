@@ -19,6 +19,7 @@
 - 后端三个包 + 插件宿主一半（`feat/kernel-and-channel`）：`packages/contract`（前后端契约与 `PantheonClient` 真实现）、`packages/core`（内核：改动流、撤销、投影成人话）、`packages/dsh-adapter`（DSH 适配层）、`packages/dsh-plugin` 的宿主入口与 `/api/pantheon/*` 通道。已带测试并在隔离的真 DSH 宿主上端到端验证过；恢复到这一刻等命令尚未实现。见 `packages/SCAFFOLD.md`。
 - `packages/dsh-plugin/` 界面壳：总目录翻到“万神殿”图纸，七位神的卡片、三个继承圈、队长的框和连线；点卡片跟它说话、写批注、断开/接回连线、看状态随推送变。用内存假后台跑通；真后台到了只换 `PantheonClient` 的实现。React Flow 私有打进界面包，样式只用宿主主题变量。
 - 万神殿图纸界面通过 `/api/pantheon/*` 接入真实后台（PR #28）。隔离 DSH 宿主中的对话测试使用离线模拟 AI。与真实队员的对话尚未验证。
+- 图纸界面读不到图册时如实说“没读到图册”并给“再试一次”（PR #28）：以前首次读取失败会显示“一切正常 · 图册里共 0 张图纸”，母体一条还写死“继承 3 个圈”；现在没读到就不报正常、不写任何数字，母体一条只画后台真给的。插件包的双语说明同步改成实话：画布已接真后台，真实队员对话尚未验证。
 - 商量中继、仲裁与可撤销写回（`feat/kernel-and-channel`，PR #3）：内核数轮、到预算停止转发并升级队长；用户加轮、插话、叫停；队长仲裁与用户决定写回连线，决定可撤销。工具：`raise_issue` / `agree` / `negotiation_status` / `decide_negotiation`。见 `docs/architecture/adr/ADR-014-批注回显与接口版本.md`。
 - 契约勘误与接口版本（`docs/architecture`，PR #5）：`contracts.md` 中英成对迁入；§12.4–12.6 定案——批注按会话回显、无圈主由母体队长代答、通道统一标接口版本（HTTP 响应头 + 每条推送带 `apiVersion`，版本对不上如实报错不将错就错）。
 - 任务锁与投递状态、母体督察队长（`docs/architecture`，PR #6）：锁的对象是任务不是内核写入；一件活四种真实样子（在等锁/已投递/在干/已完成），"在等锁"永不画成"空闲"；母体督察队长——内核记三个数（未读回报/未收回的活/静默时长），过线自动报母体。`hypergraph-model`、`negotiation-runtime` 双语迁入；ADR-003/007/009 演进说明；新 ADR-015/016。
