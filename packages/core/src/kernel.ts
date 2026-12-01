@@ -250,6 +250,7 @@ export class Kernel implements PantheonBackend {
       captainLoadOf: (sheetId) => self.captainLoadOf(sheetId),
       canRunOf: (sheet) => self.canRunOf(sheet),
       runJustStarted: (sheet) => self.runJustStarted(sheet),
+      motherCaptainSheetId: () => self.tryMotherCaptain()?.sheetId,
       domainsOfNode: (nodeId) => (self.nodeDomains.get(nodeId) ?? []).map((id) => self.store.domains.get(id) as DomainRecord),
       motherDomain: (id) => allOf(self.store.mother).find((r): r is Extract<typeof r, { kind: 'domain' }> => r.kind === 'domain' && r.id === id),
       allSheets: () => allOf(self.store.sheets).sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt)),
@@ -2327,6 +2328,13 @@ export class Kernel implements PantheonBackend {
       // 有权知道缓过来了——不然它会一直以为那队长还压着，可能白派个人去。
       // 给母体队长发一条。它在另一棵树里，宿主的 sendMessage 到不了，内核用自己的端口直接投递到它的会话。
       const mother = this.tryMotherCaptain()
+      // 这位队长自己就是母体队长（§3.9 第 284 行、ADR-016 决定 5）：链子走到头了，它上面只有用户。
+      // 不发给它自己——那条通知会落进被数的收件箱，越报越忙。它那张图纸标“需要你”是按数字算出来的
+      //（project.ts），问用户是它自己的本事（它是树根）。这里只留一行过程记录。
+      if (mother !== undefined && mother.id === captain?.id) {
+        this.log.info(`kernel: the mother captain itself is ${verdict === 'eased' ? 'easing' : 'overloaded'} (${sheet.id}); no one above it to tell, its sheet is marked for the user`)
+        return
+      }
       if (mother?.sessionId === undefined) {
         this.log.error(`kernel: captain of "${sheet.id}" ${verdict === 'eased' ? 'eased' : 'is overloaded'} but the mother has no captain to tell: ${said.text}`)
         return
@@ -2352,8 +2360,11 @@ export class Kernel implements PantheonBackend {
     }
   }
 
-  /** 队长自己喊“我压不住了，卡在……”（escalate_load 工具）。同一条通道送到母体队长，不改账。 */
-  async escalateLoad(sessionId: string, reason: string): Promise<{ sent: boolean }> {
+  /**
+   * 队长自己喊“我压不住了，卡在……”（escalate_load 工具）。同一条通道送到母体队长，不改账。
+   * 喊的人自己就是母体队长时没有人可送（§3.9 第 284 行）：账照记，回 sent: false 并说清原因，让工具如实回话。
+   */
+  async escalateLoad(sessionId: string, reason: string): Promise<{ sent: boolean; because?: string }> {
     const node = this.nodeBySession.get(sessionId)
     if (node === undefined || node.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能喊压不住了', '跟队长说'))
     const sheet = this.store.sheets.get(node.sheetId)
@@ -2366,6 +2377,11 @@ export class Kernel implements PantheonBackend {
       this.log.error(`kernel: ${node.name} escalated load but the mother has no captain to tell: ${reason}`)
       return { sent: false }
     }
+    // 喊的人就是母体队长：它上面只有用户，不送给它自己（§3.9 第 284 行）。账已经记在上面那一笔了。
+    if (mother.id === node.id) {
+      this.log.info(`kernel: the mother captain itself escalated load; no one above it to tell: ${reason}`)
+      return { sent: false, because: '你自己就是母体队长，上面没有别的队长了。你的话记下了；请直接问用户。' }
+    }
     await this.agents.send(refOf(mother), `${markerText({ kind: 'notice' })} [督察] ${named(node.name)}自己喊压不住了：${reason}。此刻${describeCaptainLoad(sheet.name, load)}`, { kind: 'notice' })
     return { sent: true }
   }
@@ -2376,11 +2392,13 @@ export class Kernel implements PantheonBackend {
     if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
     const isMotherCaptain = this.tryMotherCaptain()?.id === node.id
     if (!isMotherCaptain && node.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能看负荷', '跟队长说'))
-    // 母体队长看全貌；别的队长只看自己那张。
+    // 母体队长看全貌；别的队长只看自己那张。只有母体队长自己那一行若已过线，才带一句提醒：上面只有用户了（§3.9 第 284 行）。
+    // 普通队长过线不带——它上面还有母体队长，该走的是“喊压不住了”（escalateLoad）。
     const rows = isMotherCaptain ? this.captainLoads() : this.captainLoads().filter((r) => r.sheetId === node.sheetId)
     return rows.filter((r) => sheetId === undefined || r.sheetId === sheetId).map((r) => ({
       sheetId: r.sheetId, name: r.name, unreadReports: r.unreadReports, openDelegations: r.openDelegations,
       silenceSeconds: r.silenceSeconds, level: r.level,
+      ...(isMotherCaptain && r.sheetId === node.sheetId && r.level === 'over' ? { note: '你自己就是母体队长，压不住时直接问用户。' } : {}),
       waiting: this.ctx.tasksOf(r.sheetId).filter((t) => t.delivery === 'waiting-lock').map((t) => ({ task: t.title, who: named(this.store.nodes.get(t.assignee)?.name ?? '一位队员'), for: t.waitingFor?.holderName ?? '', position: t.waitingFor?.position ?? 0 })),
       locks: [...heldIndex(this.ctx.tasksOf(r.sheetId)).entries()].map(([key, holder]) => ({ lock: key, heldBy: named(this.store.nodes.get(holder.assignee)?.name ?? '一位队员') })),
     }))
