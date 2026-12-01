@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { Kernel, createMemoryStore, say, type AgentPort, type ConversationMessage, type NodeRef, type TeamSpec } from '../src/index.ts'
 import type { Push, SheetSummary, SheetView } from '../../contract/src/index.ts'
 import type { Marker } from '../src/ports.ts'
+import { SHEET_STATUS_LABEL } from '../src/plain.ts'
 import type { TaskRecord } from '../src/model.ts'
 
 /** 假的队员口子：记住送来的每句话，想让它回话就回话。 */
@@ -1137,6 +1138,74 @@ test('母体督察：找不到母体队长时过载——出声，不炸，账�
   // 账照记（过程记录里看得到），没有人可通知——不炸、不悄悄当成通知到了。
   assert.ok([...store.changes.entries()].some(([, c]) => c.kind === 'captain.load' && c.sheetId === 'demo'), '过载这条改动要记下来')
   assert.equal(agents.sent.filter((s) => s.text.includes('[督察]')).length, 0, '没有母体队长，确实一条也没发出去')
+})
+
+test('母体督察：母体队长自己过线——不报给它自己，它那张图标“需要你”；它喊压不住了没人可送，说实话（§3.9 第 284 行）', async () => {
+  const { kernel, agents, store } = await startedTeam()
+  await kernel.importTeam(PANTHEON_SPEC)
+  const pantheon = kernel.teamOf('pantheon')!
+  await kernel.attachSession(pantheon.captain!.id, 's-mother-lead')
+  await kernel.sealCaptain('pantheon')
+  await kernel.designateMotherCaptain(pantheon.captain!.id)
+  const reports = () => agents.sent.filter((s) => s.text.includes('[督察]'))
+  const mineChanges = () => [...store.changes.entries()].map(([, c]) => c).filter((c) => c.kind === 'captain.load' && c.sheetId === 'pantheon')
+  const viewOf = async () => await kernel.read('getSheet', { id: 'pantheon' }) as SheetView
+  const cardOf = async () => (await kernel.read('listSheets', {}) as SheetSummary[]).find((s) => s.id === 'pantheon')!
+
+  // 修之前的样子（Hestia 在 #17 评论里复现的）：母体队长收件箱压着 7 条回报没读、过线——
+  // 那条通知发进了它自己的收件箱，正是被数的那个。
+  agents.inbox.set('s-mother-lead', 7)
+  agents.setStatus('s-mother-lead', true)
+  agents.setStatus('s-mother-lead', false)
+  await new Promise((r) => setTimeout(r, 30))
+  // 账照记（过程记录里看得到），但它一条督察通知都没收到。
+  assert.equal(mineChanges().length, 1, '过载这条改动要记下来')
+  assert.equal(reports().length, 0, '不报给它自己')
+  // 别的图纸照旧报给它：链子在它下面那几段没断。
+  agents.inbox.set('s-captain', 6)
+  agents.setStatus('s-captain', true)
+  agents.setStatus('s-captain', false)
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(reports().length, 1, '别的队长过线，它照收')
+  assert.match(reports()[0]!.text, /「做 PPT」的队长压着 6 条回报没读/)
+  // 它自己那张图纸：标“需要你”，说的是数字；总目录也数进去。
+  const mine = await viewOf()
+  assert.equal(mine.sheet.status, 'needs-you')
+  assert.equal(mine.nodes.find((n) => n.kind === 'captain')!.name, '母体队长')
+  assert.match(mine.statusLine, /「母体队长」自己压不住了：压着 7 条回报没读、0 件活没收回，需要你搭把手/)
+  assert.doesNotMatch(mine.statusLine, /一切正常/, '它自己都压不住了，不能同时说“一切正常”')
+  assert.doesNotMatch(mine.statusLine.replaceAll(/「[^」]*」/g, ''), /[A-Za-z_]{3,}|\d{4,}/)
+  const card = await cardOf()
+  assert.equal(card.status, 'needs-you')
+  assert.equal(card.statusLabel, SHEET_STATUS_LABEL['needs-you'])
+  assert.equal(card.counts.needsYou, 1)
+  assert.equal(card.captain.level, 'over')
+  assert.equal(card.captain.unreadReports, 7)
+
+  // 它自己喊压不住了：上面没有别的队长了，不送给它自己；账照记，回话说清为什么。
+  const shouted = await kernel.escalateLoad('s-mother-lead', '七条回报堆着，额度断了读不动')
+  assert.deepEqual(shouted, { sent: false, because: '你自己就是母体队长，上面没有别的队长了。你的话记下了；请直接问用户。' })
+  assert.equal(reports().length, 1, '喊了也不送给它自己')
+  assert.equal(mineChanges().length, 2, '自己喊的也记一笔')
+  assert.match(mineChanges()[1]!.note, /「母体队长」说压不住了/)
+  // 它用 captain_load 看全貌：自己的数字是真的，那一行提醒它该找谁；别人的那一行不带这句。
+  const rows = await kernel.captainLoadSheet('s-mother-lead') as Array<{ sheetId: string; unreadReports: number; level: string; note?: string }>
+  const own = rows.find((r) => r.sheetId === 'pantheon')!
+  assert.equal(own.level, 'over')
+  assert.equal(own.unreadReports, 7)
+  assert.match(own.note ?? '', /直接问用户/)
+  assert.equal(rows.find((r) => r.sheetId === 'demo')!.note, undefined)
+
+  // 回报读完了、缓过来：图纸自动摘掉“需要你”（按此刻的数字算，不另存）。缓过来那次也不报给它自己。
+  agents.inbox.set('s-mother-lead', 0)
+  agents.setStatus('s-mother-lead', true)
+  agents.setStatus('s-mother-lead', false)
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(reports().length, 1, '缓过来了也不报给它自己')
+  assert.equal(mineChanges().length, 3)
+  assert.match(mineChanges()[2]!.note, /缓过来了/, '缓过来记一笔')
+  assert.equal((await viewOf()).sheet.status, 'idle')
+  assert.equal((await cardOf()).counts.needsYou, 0)
 })
 
 test('人话：禁用词换掉，换不掉的不出门；图上不出现英文和错误码', async () => {

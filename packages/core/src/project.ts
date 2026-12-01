@@ -23,6 +23,7 @@ import type { AnnotationRecord, ChangeRecord, DomainRecord, EdgeRecord, Lease, M
 import type { StorePort } from './store.ts'
 import type { AgentPort } from './ports.ts'
 import { isUndoableKind } from './changes.ts'
+import { describeCounts } from './captain-load.ts'
 import { MOTHER_ID } from './mother.ts'
 import { ANNOTATION_STATUS_LABEL, LEASE_KIND_LABEL, NODE_STATE_LABEL, SHEET_STATUS_LABEL, elapsedText, excerpt, named, toolLabel } from './plain.ts'
 
@@ -43,6 +44,8 @@ export interface ViewContext {
   tasksOf(sheetId: string): TaskRecord[]
   /** 这位队长的负荷（§3.9）：三个数 + 级别，内核判。 */
   captainLoadOf(sheetId: string): CaptainLoad
+  /** 母体队长所在的那张图纸；还没就位是 undefined。它自己过线时图纸标“需要你”（§3.9 第 284 行）。 */
+  motherCaptainSheetId(): string | undefined
   domainsOfNode(nodeId: string): DomainRecord[]
   motherDomain(id: string): MotherDomain | undefined
   /** 图册里所有图纸，按顺序（母体排最后）。 */
@@ -50,6 +53,7 @@ export interface ViewContext {
 }
 
 const nodeNameOf = (ctx: ViewContext, id: string): string => ctx.store.nodes.get(id)?.name ?? '一位队员'
+const captainNameOf = (ctx: ViewContext, sheetId: string): string => ctx.nodesOf(sheetId).find((n) => n.kind === 'captain')?.name ?? '队长'
 
 // ---------- 队员的状态（negotiation-runtime §1.1，全是算出来的） ----------
 export interface DerivedNode {
@@ -194,6 +198,8 @@ export function projectLocks(ctx: ViewContext, sheetId: string): LockView[] {
 // ---------- 图纸的状态（negotiation-runtime §1） ----------
 export function deriveSheetStatus(ctx: ViewContext, sheet: SheetRecord): SheetStatus {
   if (sheet.assembling) return 'assembling'
+  // 母体队长自己过线：链子走到头了，它上面只有用户（§3.9 第 284 行）。按此刻的数字算，不另存。
+  if (motherOverloaded(ctx, sheet)) return 'needs-you'
   const nodes = ctx.nodesOf(sheet.id)
   const states = nodes.map((n) => deriveNode(ctx, sheet, n).state)
   if (states.includes('needs-you')) return 'needs-you'
@@ -203,8 +209,15 @@ export function deriveSheetStatus(ctx: ViewContext, sheet: SheetRecord): SheetSt
   return 'idle'
 }
 
+/** 这张图纸的队长是不是母体队长、此刻是不是过载了（§3.9 第 284 行）。母体那张空壳图纸没有队长，永远是 false。 */
+function motherOverloaded(ctx: ViewContext, sheet: SheetRecord): boolean {
+  if (sheet.id !== ctx.motherCaptainSheetId()) return false
+  return ctx.captainLoadOf(sheet.id).level === 'over'
+}
+
 /** 底部状态栏那一句。 */
 export function statusLineOf(ctx: ViewContext, sheet: SheetRecord): string {
+  if (motherOverloaded(ctx, sheet)) return `「${captainNameOf(ctx, sheet.id)}」自己压不住了：${describeCounts(ctx.captainLoadOf(sheet.id))}，需要你搭把手`
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === undefined)
   const states = nodes.map((n) => deriveNode(ctx, sheet, n).state)
   const count = (state: NodeState): number => states.filter((s) => s === state).length
@@ -444,7 +457,7 @@ export function projectSummary(ctx: ViewContext, sheet: SheetRecord): SheetSumma
     counts: {
       working: count('working') + count('fixing'),
       negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'open' || n.status === 'escalated').length,
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length,
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (motherOverloaded(ctx, sheet) ? 1 : 0),
       freshLessons: 0,
       pendingPits: annotations.filter((a) => a.kind === 'pit' && a.status === 'open').length,
     },
