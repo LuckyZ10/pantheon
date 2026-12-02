@@ -33,6 +33,20 @@ export const SheetRecordSchema = z.object({
   paused: z.boolean(),
   /** 队长空壳期，正在组队。 */
   assembling: z.boolean(),
+  /**
+   * 正在进行的这一轮（negotiation-runtime §2.1）：你按了“试一次”、话已送到队长那里。
+   * 老图纸没有这一位——从没跑过。一轮结束了就把它拿掉，不另存“跑过几轮”（那是改动流里的事）。
+   */
+  run: z
+    .object({
+      id: id(),
+      startedAt: at(),
+      /** 你当时提的要求，原文。 */
+      input: z.string(),
+      /** 那句“开始一轮”在队长会话里的消息编号。 */
+      promptMessageId: at().optional(),
+    })
+    .optional(),
 })
 export type SheetRecord = z.infer<typeof SheetRecordSchema>
 

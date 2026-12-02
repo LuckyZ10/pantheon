@@ -95,6 +95,12 @@ export interface AgentPort {
 export interface ClockPort {
   /** 现在，ISO 时间。 */
   now(): string
+  /**
+   * 过了 ms 毫秒响一次，返回“别响了”的办法。不给就用宿主的（不拖住进程退出）。
+   * 内核里凡是“到点要自己做点什么”的都走这里，多久照 now() 算——
+   * 测试把 now 和它一起拨快，就不用等真的过去。
+   */
+  after?(ms: number, ring: () => void): () => void
 }
 
 export interface LoggerPort {

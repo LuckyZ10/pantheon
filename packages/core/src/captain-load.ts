@@ -35,11 +35,16 @@ export function judgeCaptainLoad(counts: LoadCounts): CaptainLoad {
   return { ...counts, silenceSeconds: s ?? 0, level: watch ? 'watch' : 'ok' }
 }
 
-/** 把级别和三个数说成一句人话，给母体队长看（“「做 PPT」的队长压着 7 条回报没读、8 件活没收回，已静默 12 分钟”）。 */
-export function describeCaptainLoad(sheetName: string, load: CaptainLoad): string {
+/** 三个数说成半句人话，不带图纸名、不带句号（给母体队长的那句话和图纸状态栏拼用）：“压着 7 条回报没读、8 件活没收回，已静默 12 分钟”。 */
+export function describeCounts(load: CaptainLoad): string {
   const minutes = Math.floor(load.silenceSeconds / 60)
   const silent = load.unreadReports >= 1 && minutes >= 1 ? `，已静默 ${minutes} 分钟` : ''
-  return `「${sheetName}」的队长压着 ${load.unreadReports} 条回报没读、${load.openDelegations} 件活没收回${silent}。`
+  return `压着 ${load.unreadReports} 条回报没读、${load.openDelegations} 件活没收回${silent}`
+}
+
+/** 把级别和三个数说成一句人话，给母体队长看（“「做 PPT」的队长压着 7 条回报没读、8 件活没收回，已静默 12 分钟”）。 */
+export function describeCaptainLoad(sheetName: string, load: CaptainLoad): string {
+  return `「${sheetName}」的队长${describeCounts(load)}。`
 }
 
 /** 两次“过载”报告之间至少隔多久（§3.9：一直过线，每 30 分钟最多再报一次）。 */
