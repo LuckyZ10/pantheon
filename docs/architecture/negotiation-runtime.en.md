@@ -193,6 +193,7 @@ The `budget` is set by the circle that contains **the line that this session of 
 
 - First find the frame that the teammate at this line's `to` end is in; if the frame's `settings.maxRounds` is set, use it; if not, go up and look for the default value of the Mother's “AI model management” circle.
 - The default is **5**. The captain can adjust it separately for a given teammate or a given line, within the ceiling set by the Mother (A10: “who gets what, and how much” can be adjusted).
+- The same item can be adjusted in two places (added 2026-12-02, W251): **per teammate** in the large-model management circle (`mother/llm`, 1–8 rounds, recorded in that circle's record under `settings.node[teammate]`), and **for the whole blueprint** in the captain's frame (the circle that comes from `mother/lead`, 1–10 rounds, recorded in its `settings.sheet`). **The per-teammate item wins**: first read the item adjusted for the teammate at `to`; if there is none, read the whole-blueprint item in the captain's frame; only when there is neither is the default 5 used.
 - This budget is recorded in `Negotiation.budget` and does not change while the session of talking things out is in progress; when the user adds to it, a separate `negotiation.budget-granted` entry is recorded.
 
 **Rounds are counted by the kernel, not by the teammates.** This is item 1 of the flow-back in Apollo's package 1 (“Apollo 1”): that evening the project team relied on the teammates counting by themselves, and the count got lost. Only when the kernel counts is there a definite record.
