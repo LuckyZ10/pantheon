@@ -31,7 +31,7 @@ import { createMemoryStore, type StorePort, type TeamSpec } from '../../core/src
 import type { CommandReceipt, ReadOp, SheetSummary, SheetView } from '../../contract/src/index.ts'
 import { API_VERSION } from '../../contract/src/schema.ts'
 import { API_ACCEPT_HEADER, COMMAND_PATH, READ_PATHS } from '../../contract/src/wire.ts'
-import type { DshAgent, DshAgentRegistry, DshContentBlock, DshContext, DshDomain, DshDomainSpec, DshFetchRoute, DshKvTable, DshMessage } from '../src/dsh.ts'
+import type { DshAgent, DshAgentRegistry, DshContext, DshDomain, DshDomainSpec, DshFetchRoute, DshKvTable, DshMessage } from '../src/dsh.ts'
 import { apply, inject, name as pluginName, type PantheonConfig } from '../src/index.ts'
 import { BIRTH_REFUSED } from '../src/phrases.ts'
 
@@ -58,12 +58,6 @@ const SPEC: TeamSpec = {
 const teamFile = join(mkdtempSync(join(tmpdir(), 'pantheon-default-model-')), 'team.json')
 writeFileSync(teamFile, JSON.stringify(SPEC), 'utf8')
 after(() => { rmSync(dirname(teamFile), { recursive: true, force: true }) })
-
-const textOutput = {
-  schema: { type: 'string' as const },
-  render: (_args: unknown, value: unknown) => [{ type: 'text', text: String(value) }],
-}
-const textOf = (content: readonly DshContentBlock[]): string => content.filter((block) => block.type === 'text').map((block) => block.text ?? '').join('\n')
 
 /** 宿主默认模型服务的最小形状（dsh-agent-default-model/src/index.ts：AgentDefaultModelConfig.currentSelection()）。 */
 interface HostDefaultModel {
@@ -101,7 +95,8 @@ interface FakeHost {
 async function fakeHost(store: StorePort, options: { defaultModelService?: boolean } = {}): Promise<FakeHost> {
   const root = new Context()
   root.systemPrompt = new SystemPrompt(root, { includeHarnessIdentity: false })
-  const tools = new ToolsService(root)
+  // 宿主的工具服务只构造、不接返回值：它构造时自己登记成 ctx.tools，出生后的挂工具要用它。
+  new ToolsService(root)
   const ctx = asDsh(root)
 
   const lines: string[] = []
@@ -111,6 +106,8 @@ async function fakeHost(store: StorePort, options: { defaultModelService?: boole
   const created: Created[] = []
   const activated: Created[] = []
   const agents = new Map<string, DshAgent>()
+  // 宿主广播 agent/created。宿主的 emit 是泛型，只收已声明的事件名（和 asDsh 同一条理由），只在这一处断言。
+  const emitCreated = (agent: DshAgent): void => { (root as unknown as { emit(name: string, payload: { agent: DshAgent }): void }).emit('agent/created', { agent }) }
 
   const registry: DshAgentRegistry = {
     get: (id) => agents.get(id),
@@ -131,7 +128,7 @@ async function fakeHost(store: StorePort, options: { defaultModelService?: boole
       agents.set(options.sessionId, agent)
       options.setup?.(agent.ctx, agent)
       // 宿主造好一位 agent 会广播 agent/created；插件的挂工具就监听这个。
-      root.emit('agent/created', { agent })
+      emitCreated(agent)
       return { agent, dispose: async () => { agents.delete(options.sessionId) } }
     },
     async resume() { throw new Error('this test never wakes a cold agent') },
@@ -152,7 +149,7 @@ async function fakeHost(store: StorePort, options: { defaultModelService?: boole
       }
       const agent = Object.assign(base, { ctx: asDsh(createScope(ctx, base).ctx) })
       agents.set(sessionId, agent)
-      root.emit('agent/created', { agent })
+      emitCreated(agent)
       return { childId: sessionId, dispose: async () => { agents.delete(sessionId) } }
     },
     async sendMessage() { throw new Error('this test never wakes a cold member') },
@@ -261,11 +258,13 @@ test('路 2：没配 modelRoute、宿主有默认模型 → 用宿主默认，�
     assert.ok(host.activated.length >= 1, '队员该由队长派出来')
     for (const born of host.created) {
       const route = born.route()
+      assert.ok(route !== undefined, '队长出生该带着路线')
       assert.equal(`${route.provider}/${route.model}`, 'host-default/host-a', '生下来用的是宿主此刻的默认')
       assert.equal(route.reasoningEffort, 'high', '宿主默认带着推理档位的，原样带上')
     }
     for (const born of host.activated) {
       const route = born.route()
+      assert.ok(route !== undefined, '队员出生该带着路线')
       assert.equal(`${route?.provider}/${route?.model}`, 'host-default/host-a', '队员用的也是宿主默认')
     }
     // 用户在“设置 → 模型”里换了一个。活取值器每次读都现问宿主——已出生的 agent 手里那份也跟着变。

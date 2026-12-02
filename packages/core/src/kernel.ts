@@ -1703,7 +1703,11 @@ export class Kernel implements PantheonBackend {
       const { kind, by, said, writes } = plan(id)
       const suppliedSheet = writes.find((w) => w.table === 'sheets')?.value as Partial<SheetRecord> | undefined
       const otherWrites = writes.filter((w) => w.table !== 'sheets')
-      const all = [...otherWrites, { table: 'sheets' as const, key: sheet.id, value: { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at } }]
+      const merged = { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at }
+      // 显式写 undefined 的可选字段 = 把它拿掉（比如队长合上时清掉出生被拒的原因）。不剔的话内存里留着一个值为空的键，
+      // 而 JSON 落盘会把它丢掉——内存测试和真宿主就成了两种样子。只动顶层、只动显式写了 undefined 的。
+      for (const key of Object.keys(merged) as (keyof SheetRecord)[]) if (merged[key] === undefined) delete merged[key]
+      const all = [...otherWrites, { table: 'sheets' as const, key: sheet.id, value: merged }]
       const change: ChangeRecord = { id, sheetId: sheet.id, seq, at, by, kind, before: await this.beforeOf(all), after: all, note: said.text, applied: false }
       await this.store.changes.put(id, change)
       await this.applyWrites(all)
