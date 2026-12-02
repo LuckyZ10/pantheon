@@ -2,6 +2,5 @@
   "meta": {
     "title": "Pantheon",
     "description": "Build software with a team of AI helpers that talk things through, on a living canvas: see who is working, click one to talk to it, pin notes on it. Under development. Installation uses a local checkout. The sheet page connects to the real backend. One real-model exchange with a test teammate was verified in an isolated host."
-  },
-  "panel": "Pantheon"
+  }
 }

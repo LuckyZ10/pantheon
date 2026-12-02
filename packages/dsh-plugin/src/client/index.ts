@@ -9,6 +9,8 @@
 // React Flow 自带的样式：esbuild 以 text 读入，和我们的样式一起挂（见 ui/styles.ts）
 import flowCss from '@xyflow/react/dist/style.css'
 import { createPantheonClient } from 'pantheon-contract/client'
+import { meta as enMeta } from '../../locale/en.json'
+import { meta as zhMeta } from '../../locale/zh.json'
 import { SheetPage } from './ui/SheetPage.tsx'
 import { StatusRow } from './ui/StatusRow.tsx'
 import { PanelIcon } from './ui/PanelIcon.tsx'
@@ -23,7 +25,10 @@ type Ctx = {
     register: (opts: Record<string, unknown>, component: unknown) => Dispose
   }
   layout: { selectPanel: (id: string) => void }
-  locale: { bind: (ns: string) => (key: string) => string }
+  locale: {
+    bind: (ns: string) => (key: string) => string
+    register: (ns: string, dictionaries: Record<'zh' | 'en', { panel: string }>) => Dispose
+  }
   effect: (setup: () => Dispose, label: string) => void
 }
 
@@ -37,6 +42,11 @@ export function apply(ctx: Ctx): void {
 
   const client = createPantheonClient()
 
+  // 侧栏和插件管理页共用正式名称；卸载时由宿主摘掉界面词典。
+  ctx.effect(() => ctx.locale.register('pantheon', {
+    zh: { panel: zhMeta.title },
+    en: { panel: enMeta.title },
+  }), 'pantheon: dictionaries')
   const t = ctx.locale.bind('pantheon')
 
   // 中间整页：图纸页（带自己的对话面板）。main 是带 key 的槽位，key 用我们自己的 id。

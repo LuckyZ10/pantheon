@@ -97,12 +97,16 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
 (function(){
   // —— 模拟宿主 ——
   var handlers={};
+  var dictionaries=new Map();
   var ctx={
     effect:function(setup,label){var d=setup();(window.__previewDisposers=window.__previewDisposers||[]).push({d:d,label:label});},
     layout:{selectPanel:function(id){
       Object.keys(handlers).forEach(function(k){var m=document.querySelector('[data-panel="'+k+'"]');if(m)m.classList.toggle('on',k===id)});
       var main=document.getElementById('main');main.innerHTML='';var list=handlers[id]||[];list.forEach(function(h){main.appendChild(h())});}},
-    locale:{bind:function(ns){return function(k){return ({'panel':'万神殿'})[k]||k;}}},
+    locale:{
+      register:function(ns,dicts){dictionaries.set(ns,dicts);return function(){dictionaries.delete(ns);}},
+      bind:function(ns){return function(k){return dictionaries.get(ns)?.zh[k]??k;}}
+    },
     slots:{
       inject:function(name,setup){
         var r=setup();var d=(r&&typeof r.next==='function')?(r.next().value||function(){}):(r||function(){});
