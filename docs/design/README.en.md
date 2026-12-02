@@ -6,7 +6,7 @@
 
 ## Open directly
 
-- [Light and dark style guide](设计语言-样式册.html): ten sections, from colours, member cards, lines, circles, marks, and controls to the negotiation window in the conversation panel, plus type and spacing, motion, and the house-rules checklist. The surrounding interface follows the host; members, connections, and circles show relationships on the sheet. **The dark section is an excerpt** taken from the host's style sheet; the host's style sheet is complete and authoritative, and this file only promises not to conflict with it.
+- [Light and dark style guide](设计语言-样式册.html): ten sections, from colours, member cards, lines, circles, marks, and controls to the two things in the conversation panel — the negotiation window and the requests you give a teammate — plus type and spacing, motion, and the house-rules checklist. The surrounding interface follows the host; members, connections, and circles show relationships on the sheet. **The dark section is an excerpt** taken from the host's style sheet; the host's style sheet is complete and authoritative, and this file only promises not to conflict with it.
 
 ## Design basis
 
