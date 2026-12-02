@@ -15,7 +15,7 @@ import {
   ReactFlowProvider,
   ViewportPortal,
 } from '@xyflow/react'
-import type { PantheonClient } from '../pantheon/types.ts'
+import type { PantheonClient } from 'pantheon-contract'
 import { AnnotatePop, Card, CardTools, Note, Zone } from './parts.tsx'
 import { Panel } from './Panel.tsx'
 import { projectDomains, projectEdges, projectNodes } from './project.ts'

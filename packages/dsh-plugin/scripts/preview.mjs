@@ -1,26 +1,29 @@
 /**
- * 预览台：在普通浏览器里加载真实的 client.js，模拟宿主给的几样东西：
- *   window.__ModuleLoader__.load / ctx.slots.inject + register / ctx.effect / ctx.layout / ctx.locale
- * 和宿主主题变量（照 Athena 的样式册抄 --dsw-* 浅深两套）。
+ * 在普通浏览器里验证图纸界面。沿用插件入口和构建方式，使用内存后台和模拟宿主。
  *
- * 为什么要有它：DSH 的界面包只能在宿主里加载，而开发中不能动用户装好的插件。
- * 这个台子让“壳”在真浏览器里跑起来，能截图、能点、能验证；用的就是构建出来的那份 client.js，
- * 不是另一份代码。宿主真正加载时走的也是同一个 factory。
- *
- * 用法：node scripts/preview.mjs  →  http://127.0.0.1:5178/  （?theme=dark 看深色）
+ * 用法：node scripts/preview.mjs  →  http://127.0.0.1:5178/  （?theme=dark 看深色；
+ *      ?backend=reject 后台连不上 / ?backend=503 后台读取报错 / ?backend=hang 后台一直不应答——
+ *      这三个用的是正式界面包，不是演示数据）
  */
 import { createServer } from 'node:http'
 import { readFileSync, existsSync } from 'node:fs'
 import { dirname, join, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { buildClient } from './build-client.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pkgDir = join(here, '..')
 const PORT = Number(process.env.PORT || 5178)
 
-// 宿主主题变量：从 Athena 的样式册里抽 .h / .h.dark 两块（它照宿主 design-platform.css 摘录）
-const STYLEBOOK = process.env.PANTHEON_STYLEBOOK || join(pkgDir, '..', '..', '..', 'docs', 'design', '设计语言-样式册.html')
+/**
+ * 宿主主题变量：从 Athena 的样式册里抽 .h / .h.dark 两块（它照宿主 design-platform.css 摘录）。
+ * 样式册是公开的设计文档，就在本仓库 docs/design/ 下（docs/design/README.md 列着，MIT）；也可以用 PANTHEON_STYLEBOOK 指别的。
+ * 默认路径按“本文件 → 包 → 仓库根”往上三层算，从哪个检出跑都找同一份。
+ * 没有它，“底是白色/深色”“宿主变量挂上了”这些检查必然挂——所以找不到就明说并退出，不静默用空变量往下跑
+ * （否则从分支单独检出跑出来的数，和有样式册的机器报的数对不上）。
+ */
+const STYLEBOOK = process.env.PANTHEON_STYLEBOOK || join(pkgDir, '..', '..', 'docs', 'design', '设计语言-样式册.html')
 function hostVars() {
   if (!existsSync(STYLEBOOK)) return { light: '', dark: '', found: false }
   const html = readFileSync(STYLEBOOK, 'utf8')
@@ -33,6 +36,24 @@ function hostVars() {
   return { light: grab('.h'), dark: grab('.h.dark'), found: true }
 }
 const vars = hostVars()
+const clientJs = await buildClient({ preview: true })
+// ?backend=reject|503：正式界面包（走真后台的那份）+ 一个读不到东西的后台。看来“第一次没读到图册”时界面说什么。
+const realClientJs = await buildClient()
+// 正式包跟宿主要 zod（基线依赖，不打进包）；预览台没有，照样现场打一份，只在这个模式下挂。
+const zodRuntime = await build({
+  entryPoints: [join(pkgDir, 'node_modules', 'zod', 'index.js')],
+  bundle: true, format: 'iife', globalName: 'Zod', platform: 'browser', write: false, logLevel: 'silent',
+}).then((r) => r.outputFiles[0].text)
+
+/**
+ * 把 fetch 换成“读不到后台”：?backend=reject 连都不上（fetch 抛错）；?backend=503 连上了但读取报错。
+ * 只拦 /api/pantheon/，其余照常。页面里把 window.__backendUp 设成 true，下一次读取就成功（空图册）——
+ * 用来验“再试一次”真的会再读。
+ * @param {'reject' | '503'} mode
+ */
+// ?backend=hang：后台收下了请求但一直不应答。钉住“还在读”的样子——总目录和底栏都不许出现数字。
+const downScript = (mode) => `window.__backendUp=false;const down=${mode === 'hang' ? `() => new Promise(()=>{})` : mode === 'reject' ? `() => Promise.reject(new TypeError('Failed to fetch'))` : `() => new Response(JSON.stringify({error:{code:'unavailable',message:'后台没起来',whatYouCanDo:'过一会儿再试'}}),{status:503,headers:{'x-pantheon-api-version':'1','content-type':'application/json'}})`};const up=(u)=>u.includes('/events')?new Response('',{status:200,headers:{'x-pantheon-api-version':'1'}}):new Response(JSON.stringify([]),{status:200,headers:{'x-pantheon-api-version':'1','content-type':'application/json'}});window.fetch=(input,init)=>{const u=String(input instanceof Request?input.url:input);return u.includes('/api/pantheon/')?(window.__backendUp?up(u):down()):realFetch(input,init)};`
+const REAL_BACKEND_QUERY = 'backend'
 
 // 宿主模块表里的 react/jsx-runtime：预览台没有 UMD 版，用 esbuild 现场打一份 IIFE 挂到全局（只给预览用）
 const jsxRuntime = await build({
@@ -41,10 +62,11 @@ const jsxRuntime = await build({
   external: ['react'], logLevel: 'silent',
 }).then((r) => 'var ReactJSX=(function(){var require=function(id){if(id!=="react")throw new Error(id);return React;};' + r.outputFiles[0].text + ';return ReactJSX;})();')
 
-const HTML = (theme) => `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>万神殿 · 图纸页预览（${theme}）</title>
+const HTML = (theme, backend = '') => `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>万神殿 · 图纸页预览（${theme}）</title>
+<script>var realFetch=window.fetch.bind(window);${backend ? downScript(backend) : ''}</script>
 <style>
-/* 宿主的外壳变量：浅色在 :root，深色在 body[data-ds-dark-theme] */
-:root{${vars.light}}
+/* 跟宿主一样，两套变量都设在 body；引用型变量才能用当前主题的值。 */
+body{${vars.light}}
 body[data-ds-dark-theme]{${vars.dark}}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
@@ -66,7 +88,8 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
   <main id="main"></main>
   <footer id="bottom"></footer>
 </div>
-<div id="banner"><span>预览台 · 加载的是构建出来的 client.js</span></div>
+<div id="banner"><span>${backend ? (backend === 'hang' ? '正式界面包 · 后台一直不应答（验证用）' : '正式界面包 · 后台没起来（验证用）') : '预览台 · 演示数据'}</span></div>
+<script>${backend ? zodRuntime : ''}</script>
 <script src="/vendor/react.js"></script>
 <script src="/vendor/react-dom.js"></script>
 <script src="/vendor/react-jsx-runtime.js"></script>
@@ -92,7 +115,7 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
     }
   };
   // —— 模拟宿主的模块表：React 18 + jsx-runtime（宿主基线里就有） ——
-  var table={'react':React,'react/jsx-runtime':ReactJSX,'react-dom':ReactDOM,'react-dom/client':ReactDOM};
+  var table={'react':React,'react/jsx-runtime':ReactJSX,'react-dom':ReactDOM,'react-dom/client':ReactDOM${backend ? `,'zod':Zod` : ''}};
   window.__ModuleLoader__={load:function(m){
     var exp=m.factory(function(id){if(!table[id])throw new Error('module table has no '+id);return table[id];});
     (exp.inject||[]).forEach(function(k){if(!(k in ctx))throw new Error('inject not ready: '+k)});
@@ -101,7 +124,7 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
   window.__preview={ctx:ctx};
 })();
 </script>
-<script src="/vendor/client.js"></script>
+<script src="/vendor/${backend ? 'client-real.js' : 'client.js'}"></script>
 <script>
   // 默认打开图纸页（宿主里是用户点左侧入口）
   setTimeout(function(){var b=document.querySelector('[data-panel]');if(b)b.click();},50);
@@ -114,11 +137,22 @@ const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://x')
   if (url.pathname === '/') {
     const theme = url.searchParams.get('theme') === 'dark' ? 'dark' : 'light'
-    res.writeHead(200, { 'content-type': MIME['.html'] }); res.end(HTML(theme)); return
+    const q = url.searchParams.get(REAL_BACKEND_QUERY)
+    const backend = q === 'reject' || q === '503' || q === 'hang' ? q : ''
+    res.writeHead(200, { 'content-type': MIME['.html'] }); res.end(HTML(theme, backend)); return
   }
   if (url.pathname === '/favicon.ico') { res.writeHead(204); res.end(); return }
   let file = null, body = null
-  if (url.pathname === '/vendor/client.js') file = join(pkgDir, 'client.js')
+  if (url.pathname === '/vendor/client-real.js') {
+    res.writeHead(200, { 'content-type': MIME['.js'], 'cache-control': 'no-store' })
+    res.end(realClientJs)
+    return
+  }
+  if (url.pathname === '/vendor/client.js') {
+    res.writeHead(200, { 'content-type': MIME['.js'], 'cache-control': 'no-store' })
+    res.end(clientJs)
+    return
+  }
   else if (url.pathname === '/vendor/react.js') file = join(pkgDir, 'node_modules', 'react', 'umd', 'react.production.min.js')
   else if (url.pathname === '/vendor/react-dom.js') file = join(pkgDir, 'node_modules', 'react-dom', 'umd', 'react-dom.production.min.js')
   else if (url.pathname === '/vendor/react-jsx-runtime.js') { body = jsxRuntime; jsxServed = true }
@@ -128,8 +162,19 @@ const server = createServer((req, res) => {
   res.end(body ?? readFileSync(file))
 })
 server.listen(PORT, '127.0.0.1', () => {
+  // 先验样式册再说“起来了”：verify.mjs 只认下面那行 preview: 当作就绪信号
+  if (!vars.found) { missingStylebook(`没找到样式册：${STYLEBOOK}`); return }
+  if (!vars.light || !vars.dark) { missingStylebook(`样式册里没抽到 .h / .h.dark 变量块：${STYLEBOOK}`); return }
   process.stdout.write(`preview: http://127.0.0.1:${PORT}/   dark: http://127.0.0.1:${PORT}/?theme=dark\n`)
-  if (!vars.found) process.stdout.write(`(没找到样式册 ${STYLEBOOK}，宿主变量是空的)\n`)
-  else if (!vars.light) process.stdout.write(`(样式册里没抽到 .h 变量块，宿主变量是空的)\n`)
-  else process.stdout.write(`(宿主变量：浅色 ${vars.light.split('\n').length} 行，深色 ${vars.dark.split('\n').length} 行)\n`)
+  process.stdout.write(`(宿主变量：浅色 ${vars.light.split('\n').length} 行，深色 ${vars.dark.split('\n').length} 行)\n`)
 })
+
+/** 没有宿主变量就没法验主题：说清原因和办法，再用非零码退出，让跑验证的人当场看见。 */
+function missingStylebook(why) {
+  process.stdout.write(`\n预览台退出——${why}\n`)
+  process.stdout.write('验证要用宿主的浅色/深色变量，它们在本仓库的 docs/design/设计语言-样式册.html 里。\n')
+  process.stdout.write('  设 PANTHEON_STYLEBOOK 指向那份文件再跑，例如：\n')
+  process.stdout.write('  PANTHEON_STYLEBOOK=/path/to/设计语言-样式册.html node scripts/verify.mjs\n\n')
+  server.close()
+  process.exit(2)
+}

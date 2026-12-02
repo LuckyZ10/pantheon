@@ -257,6 +257,12 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-mother{display:flex;align-items:center;gap:8px;background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l3);border-radius:12px;padding:10px 14px;font-size:13px}
 .pt-mother b{font-size:14px}
 .pt-mother .sp{margin-left:auto}
+/* 没读到图册：一块说人话的提示，红点 + 一句原因 + 一个“再试一次”。不画任何数字。 */
+.pt-offline{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-state-error-primary);border-radius:12px;padding:12px 14px;font-size:13px;color:var(--dsw-alias-label-secondary)}
+.pt-offline b{font-size:14px;color:var(--dsw-alias-label-primary)}
+.pt-offline .pt-btn{margin-left:auto;height:26px;padding:0 10px;font-size:12.5px}
+.pt-status-retry{margin-left:8px;height:20px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:600 12px/1 inherit;font-family:inherit;cursor:pointer}
+.pt-status-retry:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .pt-filters{display:flex;gap:6px;flex-wrap:wrap}
 .pt-cardrow{background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l3);border-radius:12px;padding:12px;display:flex;gap:12px;box-shadow:var(--dsw-shadow-1);cursor:pointer;text-align:left;font-family:inherit;color:inherit;width:100%}
 .pt-cardrow:hover{background:var(--dsw-alias-card-fill-hover)}

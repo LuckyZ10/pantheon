@@ -28,3 +28,23 @@ export function onBridgeSheet(l: () => void): () => void {
   listeners.add(l)
   return () => { listeners.delete(l) }
 }
+
+/**
+ * “再读一次总目录”。图纸页和底栏是两棵树、各自读清单；一边点了重试，另一边也要跟着重读，
+ * 不然一边已经好了、另一边还写着“没读到”。
+ */
+let listAttempt = 0
+const listListeners = new Set<() => void>()
+
+export function retryListEverywhere(): void {
+  listAttempt += 1
+  listListeners.forEach((l) => l())
+}
+
+export function getListAttempt(): number { return listAttempt }
+
+/** 清单重读时叫一声；返回退订函数 */
+export function onListRetry(l: () => void): () => void {
+  listListeners.add(l)
+  return () => { listListeners.delete(l) }
+}

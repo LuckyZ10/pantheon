@@ -13,7 +13,7 @@
  *   - 队长的 node / captain 两种入口是同一个人（见 ui/speaker.ts）。
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { Conversation, ConversationTarget, Message, NodeState, RequirementView } from '../pantheon/types.ts'
+import type { Conversation, ConversationTarget, Message, NodeState, RequirementView } from 'pantheon-contract'
 import type { SheetStore } from './store.ts'
 import { hm } from './store.ts'
 import { accentVar } from './project.ts'

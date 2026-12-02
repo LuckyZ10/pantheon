@@ -6,7 +6,7 @@ This is Pantheon's plugin package for the DeepSeek Harness.
 
 **Its host half is coming alive.** The package now carries real feature code: `host.js` bundles the kernel and the DSH adapter, opens the `/api/pantheon/*` channel (reads, commands, a push stream), stores teams in the host's storage domain, and imports the team named in its configuration at startup. See the [scaffold note](../SCAFFOLD.en.md) one level up.
 
-**Not installable yet.** It has been verified only from a local directory: an isolated test host on a development machine, installed from a local path, wired to a non-networking test AI, and driven through the full sheet/conversation/annotation/disconnect-reconnect flow. The client half (`dsh.client`) is being built by Iris in parallel; until both halves meet and a real AI is configured, nothing is published. What activates after installation — the channel and the kernel — genuinely runs, so this declaration is true, not a bluff.
+**Installation currently uses a local checkout.** The UI connects to the real backend (PR #28). An isolated test host with an offline mock AI covered sheets, conversations, annotations, and disconnecting and reconnecting edges. A separate isolated-host test verified one exchange with a test teammate using a real model and retrieved the same history after closing and reopening the conversation. The production workbench and captain behavior still await verification.
 
 Installing from a local directory (for adventurous developers):
 
@@ -21,4 +21,4 @@ dsh plugin --profile <your-profile> add <absolute path to this directory>
 | Installable | Local directory only | Market index when the first installable release ships |
 | `private` | `true` (npm refuses to publish it) | Removed before publishing |
 | Version | `0.0.0` (placeholder) | Semantic versioning, see the repository [changelog](../../CHANGELOG.en.md) |
-| UI | No canvas yet; talk to it over HTTP | Works out of the box once Iris's canvas merges |
+| UI | The catalog, sheets, conversation panel, annotations, and edge reconnection use `/api/pantheon/*` (PR #28). An isolated-host test verified one exchange with a test teammate using a real model | Verify the production workbench and captain behavior |

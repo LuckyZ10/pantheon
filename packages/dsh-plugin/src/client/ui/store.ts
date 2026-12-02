@@ -21,7 +21,9 @@ import type {
   SheetId,
   SheetSummary,
   SheetView,
-} from '../pantheon/types.ts'
+} from 'pantheon-contract'
+import { commandFailed, readFailure, SHEET_OPEN_FAILED } from './loadError.ts'
+import { onListRetry, retryListEverywhere } from './flowStore.ts'
 
 export type Toast = { id: string; text: string; changeId?: string; undoable: boolean; at: number }
 
@@ -29,6 +31,12 @@ export type SheetStore = {
   client: PantheonClient
   /** 总目录 */
   sheets: SheetSummary[]
+  /** 总目录读到没有：loading 还在读 / ready 读到了（哪怕是空的）/ failed 没读到。没读到时 sheets 不算数。 */
+  sheetsState: 'loading' | 'ready' | 'failed'
+  /** 没读到时后台让人做的事；读到了或还在读是空串 */
+  sheetsHint: string
+  /** 再读一次总目录 */
+  retrySheets: () => void
   /** 现在打开的图纸；null = 在总目录 */
   current: SheetView | null
   toasts: Toast[]
@@ -44,6 +52,9 @@ export type SheetStore = {
 
 export function useSheetStore(client: PantheonClient): SheetStore {
   const [sheets, setSheets] = useState<SheetSummary[]>([])
+  const [sheetsState, setSheetsState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [sheetsHint, setSheetsHint] = useState('')
+  const [listAttempt, setListAttempt] = useState(0)
   const [current, setCurrent] = useState<SheetView | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [talking, setTalking] = useState<ConversationTarget | null>(null)
@@ -57,19 +68,38 @@ export function useSheetStore(client: PantheonClient): SheetStore {
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4500)
   }, [])
 
-  // 总目录：打开就要
+  // 总目录：打开就要。没读到就如实记下，不把空清单当成“图册是空的”。
   useEffect(() => {
     let alive = true
-    client.listSheets().then((l) => { if (alive) setSheets(l) }, () => {})
+    setSheetsState('loading')
+    setSheetsHint('')
+    client.listSheets().then((l) => {
+      if (!alive) return
+      setSheets(l)
+      setSheetsState('ready')
+    }, (error: unknown) => {
+      if (!alive) return
+      // 以前这里把失败咽掉，界面就一直停在“一切正常 · 共 0 张”。
+      setSheetsState('failed')
+      setSheetsHint(readFailure(error).youCan)
+    })
     return () => { alive = false }
-  }, [client])
+  }, [client, listAttempt])
+
+  const retrySheets = useCallback(() => retryListEverywhere(), [])
+
+  // 底栏那棵树点了“再试一次”，这里也要重读
+  useEffect(() => onListRetry(() => setListAttempt((n) => n + 1)), [])
 
   // 订阅：整个页面活着就一直订着（总目录页只用到 sheet.list / mother.changed，其余丢弃）
   useEffect(() => {
     return client.subscribe((p: Push) => {
       switch (p.kind) {
         case 'sheet.list':
+          // 推送里带着清单，说明后台已经应答了：上一次没读到的事到此为止。
           setSheets(p.sheets)
+          setSheetsState('ready')
+          setSheetsHint('')
           break
         case 'sheet.changed':
           // 面板关着或看的是别的图纸：这份不是给我的
@@ -101,7 +131,12 @@ export function useSheetStore(client: PantheonClient): SheetStore {
     currentId.current = id
     setTalking(null)
     client.getSheet(id).then(setCurrent, () => addToast('这张图纸打不开了，回到总目录再点一次', undefined, false))
-    client.command(id, { type: 'sheet.open', payload: { id } }).catch(() => {})
+    // “打开”这个命令失败以前被咽掉：图纸画出来了，后台却不知道有人看着它，也没人说一声。
+    // 回执 ok 时不弹（后台会推提示，见 send）；不 ok 或根本没送到才说。
+    client.command(id, { type: 'sheet.open', payload: { id } }).then(
+      (r) => { if (!r.ok) addToast(commandFailed(SHEET_OPEN_FAILED, r.error.message, r.error.whatYouCanDo ?? ''), undefined, false) },
+      (error: unknown) => addToast(commandFailed(SHEET_OPEN_FAILED, readFailure(error).message, readFailure(error).youCan), undefined, false),
+    )
   }, [client, addToast])
 
   const openToc = useCallback(() => {
@@ -129,8 +164,8 @@ export function useSheetStore(client: PantheonClient): SheetStore {
   const dismissToast = useCallback((id: string) => setToasts((t) => t.filter((x) => x.id !== id)), [])
 
   return useMemo(
-    () => ({ client, sheets, current, toasts, talking, openToc, openSheet, talkTo: setTalking, send, undo, dismissToast }),
-    [client, sheets, current, toasts, talking, openToc, openSheet, send, undo, dismissToast],
+    () => ({ client, sheets, sheetsState, sheetsHint, retrySheets, current, toasts, talking, openToc, openSheet, talkTo: setTalking, send, undo, dismissToast }),
+    [client, sheets, sheetsState, sheetsHint, retrySheets, current, toasts, talking, openToc, openSheet, send, undo, dismissToast],
   )
 }
 

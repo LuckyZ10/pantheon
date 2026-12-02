@@ -7,6 +7,7 @@
     "strict": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
+    "allowJs": true,
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
     "skipLibCheck": true,
@@ -21,6 +22,8 @@
   "include": [
     "src/**/*.ts",
     "src/**/*.tsx",
+    "scripts/verify.mjs",
+    "test/**/*.ts",
     "../contract/src/**/*.ts",
     "../core/src/**/*.ts",
     "../dsh-adapter/src/**/*.ts",
