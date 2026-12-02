@@ -43566,20 +43566,33 @@ function createDshAgents(options) {
     return value;
   };
   const hostDefaultModel = () => ctx.get("agentDefaultModel");
-  const isBlank = (selection) => selection === void 0 || selection.provider.trim() === "" || selection.model.trim() === "";
+  const filled = (value) => typeof value === "string" && value.trim() !== "";
+  const blankHostSelection = (defaults) => {
+    let selection;
+    try {
+      selection = defaults.currentSelection();
+    } catch {
+      return true;
+    }
+    return selection === void 0 || typeof selection !== "object" || !filled(selection.provider) || !filled(selection.model);
+  };
   const routeOf = () => {
     if (options.agentOptions !== void 0) return options.agentOptions;
     const defaults = hostDefaultModel();
-    if (defaults === void 0 || isBlank(defaults.currentSelection())) return void 0;
+    if (defaults === void 0 || blankHostSelection(defaults)) return void 0;
+    const live = () => {
+      const now = defaults.currentSelection();
+      return filled(now.provider) && filled(now.model) ? { provider: now.provider, model: now.model, reasoningEffort: now.reasoningEffort } : void 0;
+    };
     return {
       get provider() {
-        return defaults.currentSelection().provider;
+        return live()?.provider ?? "";
       },
       get model() {
-        return defaults.currentSelection().model;
+        return live()?.model ?? "";
       },
       get reasoningEffort() {
-        return defaults.currentSelection().reasoningEffort;
+        return live()?.reasoningEffort;
       }
     };
   };
