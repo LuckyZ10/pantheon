@@ -56,8 +56,8 @@ export const SheetRecordSchema = z.object({
     .object({
       /** 现在怎么了，一句话（底栏、名牌、说话被拒时都说它）。 */
       message: z.string().min(1),
-      /** 你能做什么，一句话。 */
-      whatYouCanDo: z.string().min(1),
+      /** 你能做什么，一句话。抛出来的那个错没带就没有——不替它编一句。 */
+      whatYouCanDo: z.string().min(1).optional(),
       /** 记下的时刻。 */
       at: at(),
     })

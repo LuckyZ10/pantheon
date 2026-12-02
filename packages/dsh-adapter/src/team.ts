@@ -37,7 +37,7 @@ export async function bootstrapTeam(deps: BootstrapDeps, spec: TeamSpec): Promis
       if (!(error instanceof KernelError) || error.code !== 'needs-you') throw error
       // 只接“需要你”：宿主里没建会话，队伍一位都没生。原因记在图纸上，不只在日志里。
       await kernel.noteBirthRefused(spec.id, { message: error.message, ...(error.whatYouCanDo === undefined ? {} : { whatYouCanDo: error.whatYouCanDo }) })
-      log.warn(`pantheon: team "${spec.id}" was not born: ${error.message} · ${error.whatYouCanDo ?? ''}`)
+      log.warn(`pantheon: team "${spec.id}" was not born: ${error.message}${error.whatYouCanDo === undefined ? '' : ` · ${error.whatYouCanDo}`}`)
       return
     }
     await kernel.attachSession(captain.id, born.sessionId)

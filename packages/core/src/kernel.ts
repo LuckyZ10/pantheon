@@ -1734,14 +1734,15 @@ export class Kernel implements PantheonBackend {
    * 和 attachSession 一样是内部对照，不进改动流（它不是队伍的改动，也无处可撤）。每次启动都会再试一遍出生：
    * 配好模型、把插件关掉再打开，队伍生出来、队长合上（sealCaptain）时这一位就没了。
    */
-  noteBirthRefused(sheetId: string, problem: { message: string; whatYouCanDo: string }): Promise<void> {
+  noteBirthRefused(sheetId: string, problem: { message: string; whatYouCanDo?: string }): Promise<void> {
     const sheet = this.store.sheets.get(sheetId)
     if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
-    const birthRefused = { message: problem.message, whatYouCanDo: problem.whatYouCanDo, at: this.clock.now() }
+    const birthRefused = { message: problem.message, ...(problem.whatYouCanDo === undefined ? {} : { whatYouCanDo: problem.whatYouCanDo }), at: this.clock.now() }
     return this.enqueue(sheetId, async () => {
       const current = this.store.sheets.get(sheetId) as SheetRecord
-      // 同一句话已经记着就不重写：每次启动都会走到这里，别把时刻和推送刷一遍。
-      if (current.birthRefused !== undefined && current.birthRefused.message === birthRefused.message) return
+      // 两句都一样才不重写：每次启动都会走到这里，别把时刻和推送刷一遍。只比第一句不够——第二句改了字（定稿）得换上新那句。
+      const kept = current.birthRefused
+      if (kept !== undefined && kept.message === birthRefused.message && kept.whatYouCanDo === birthRefused.whatYouCanDo) return
       await this.store.sheets.put(sheetId, { ...current, birthRefused })
       this.rebuildIndexes()
       this.pushChange(sheetId)
@@ -1749,8 +1750,8 @@ export class Kernel implements PantheonBackend {
   }
 
   /** 这张图纸出生被拒时说的那两句（说话、开始被拒时回它）；没被拒是 undefined。 */
-  private birthRefusalOf(sheet: SheetRecord): { message: string; whatYouCanDo: string } | undefined {
-    return sheet.birthRefused === undefined ? undefined : { message: sheet.birthRefused.message, whatYouCanDo: sheet.birthRefused.whatYouCanDo }
+  private birthRefusalOf(sheet: SheetRecord): { message: string; whatYouCanDo?: string } | undefined {
+    return sheet.birthRefused === undefined ? undefined : { message: sheet.birthRefused.message, ...(sheet.birthRefused.whatYouCanDo === undefined ? {} : { whatYouCanDo: sheet.birthRefused.whatYouCanDo }) }
   }
 
   /** 这个会话是哪位队员的（适配层挂工具、认消息时用）。 */
