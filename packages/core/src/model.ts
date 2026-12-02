@@ -47,6 +47,21 @@ export const SheetRecordSchema = z.object({
       promptMessageId: at().optional(),
     })
     .optional(),
+  /**
+   * 队伍出生被拒的原因（W242 定的：宿主里既没配路线、也没有默认模型，就不在宿主里建会话）。
+   * 记在图纸上，不只写日志——否则它一直“正在组队”，底栏却写“一切正常”。两句话都是人话，界面原样照抄。
+   * 队伍出生成功（合上队长）时拿掉；每次启动都会再试一遍出生，所以配好模型、把插件关掉再打开，它就活过来。
+   */
+  birthRefused: z
+    .object({
+      /** 现在怎么了，一句话（底栏、名牌、说话被拒时都说它）。 */
+      message: z.string().min(1),
+      /** 你能做什么，一句话。 */
+      whatYouCanDo: z.string().min(1),
+      /** 记下的时刻。 */
+      at: at(),
+    })
+    .optional(),
 })
 export type SheetRecord = z.infer<typeof SheetRecordSchema>
 

@@ -969,6 +969,9 @@ export class Kernel implements PantheonBackend {
         if ((envelope.payload.attachments?.length ?? 0) > 0) throw notDone()
         const node = this.requireNode(sheetId, envelope.payload.nodeId)
         if (node.departedAt !== undefined) throw new KernelError('node-busy', `${named(node.name)}已经不在了`, '换一位说')
+        // 队伍出生被拒的，说“稍等”是在骗人：等多久都不会出生。回记在图纸上的那两句。
+        const refused = this.birthRefusalOf(sheet)
+        if (refused !== undefined) throw new KernelError('needs-you', refused.message, refused.whatYouCanDo)
         if (node.sessionId === undefined) throw new KernelError('assembling', `${named(node.name)}还没出生`, '稍等')
         const text = envelope.payload.text
         let messageId: string | undefined
@@ -1148,6 +1151,9 @@ export class Kernel implements PantheonBackend {
         const domain = this.requireDomain(sheetId, envelope.payload.domainId)
         const node = this.resolveTarget(sheetId, { kind: 'domain', id: domain.id })
         if (node.departedAt !== undefined) throw new KernelError('node-busy', `${named(node.name)}已经不在了`, '换一位说')
+        // 出生被拒的队伍，名牌上写的就是那两句；点名牌却回“稍等”是自相矛盾。和 node.talk 同一个判断。
+        const refused = this.birthRefusalOf(sheet)
+        if (refused !== undefined) throw new KernelError('needs-you', refused.message, refused.whatYouCanDo)
         if (node.sessionId === undefined) throw new KernelError('assembling', `${named(node.name)}还没出生`, '稍等')
         const text = envelope.payload.text
         let messageId: string | undefined
@@ -1272,6 +1278,9 @@ export class Kernel implements PantheonBackend {
       // ---------- 试一次：你按了“开始”（negotiation-runtime §2.1）----------
       // 内核不替队长派活：只把你的要求送到队长那里，它读了队伍的约定，自己决定谁先谁后。
       case 'run.start': {
+        // 出生被拒排在“正在组队”前面：被拒的队伍 assembling 还是真，可“组好了才能开始”不是实话。
+        const refused = this.birthRefusalOf(sheet)
+        if (refused !== undefined) throw new KernelError('needs-you', refused.message, refused.whatYouCanDo)
         if (sheet.assembling) throw new KernelError('assembling', '队伍还在组，组好了才能开始', '稍等')
         if (sheet.paused) throw new KernelError('conflict', '这张图纸先停着，要先让它继续', '点“继续”')
         const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain' && n.departedAt === undefined)
@@ -1718,6 +1727,32 @@ export class Kernel implements PantheonBackend {
     })
   }
 
+  /**
+   * 这支队伍出生被拒了：把原因记在图纸上（适配层调）。宿主里既没有配好的路线、也没有默认模型时，适配层不在宿主里
+   * 建会话、直接拒（W242 定的）。只写日志不够——图纸会一直“正在组队”，底栏却写“一切正常”；记在图纸上，
+   * 状态、底栏、名牌、总目录的“需要我”、说话和开始被拒时的回执都从它推。两句话都是人话，原样给界面。
+   * 和 attachSession 一样是内部对照，不进改动流（它不是队伍的改动，也无处可撤）。每次启动都会再试一遍出生：
+   * 配好模型、把插件关掉再打开，队伍生出来、队长合上（sealCaptain）时这一位就没了。
+   */
+  noteBirthRefused(sheetId: string, problem: { message: string; whatYouCanDo: string }): Promise<void> {
+    const sheet = this.store.sheets.get(sheetId)
+    if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
+    const birthRefused = { message: problem.message, whatYouCanDo: problem.whatYouCanDo, at: this.clock.now() }
+    return this.enqueue(sheetId, async () => {
+      const current = this.store.sheets.get(sheetId) as SheetRecord
+      // 同一句话已经记着就不重写：每次启动都会走到这里，别把时刻和推送刷一遍。
+      if (current.birthRefused !== undefined && current.birthRefused.message === birthRefused.message) return
+      await this.store.sheets.put(sheetId, { ...current, birthRefused })
+      this.rebuildIndexes()
+      this.pushChange(sheetId)
+    })
+  }
+
+  /** 这张图纸出生被拒时说的那两句（说话、开始被拒时回它）；没被拒是 undefined。 */
+  private birthRefusalOf(sheet: SheetRecord): { message: string; whatYouCanDo: string } | undefined {
+    return sheet.birthRefused === undefined ? undefined : { message: sheet.birthRefused.message, whatYouCanDo: sheet.birthRefused.whatYouCanDo }
+  }
+
   /** 这个会话是哪位队员的（适配层挂工具、认消息时用）。 */
   nodeOfSession(sessionId: string): NodeRef & { duty: string } | undefined {
     const node = this.nodeBySession.get(sessionId)
@@ -1805,13 +1840,14 @@ export class Kernel implements PantheonBackend {
     })
   }
 
-  /** 队员都到齐了，队长“合上”（ADR-010）。 */
+  /** 队员都到齐了，队长“合上”（ADR-010）。出生被拒时记在图纸上的原因到这里清掉：队伍真的生出来了，那两句不再成立。 */
   sealCaptain(sheetId: string): Promise<void> {
     const sheet = this.store.sheets.get(sheetId)
     const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain')
     if (sheet === undefined || captain === undefined) return Promise.reject(new KernelError('unknown', '这张图纸还没有队长', '稍等'))
+    const { birthRefused: _refused, ...born } = sheet
     return this.commitAs(sheet, { kind: 'system' }, 'captain.sealed', say('万神殿', '把队伍合上了', named(sheet.name), `${named(sheet.name)}组好了`),
-      [{ table: 'sheets', key: sheet.id, value: { ...sheet, assembling: false } }, { table: 'nodes', key: captain.id, value: { ...captain, assembling: false } }]).then(() => undefined)
+      [{ table: 'sheets', key: sheet.id, value: { ...born, assembling: false, birthRefused: undefined } }, { table: 'nodes', key: captain.id, value: { ...captain, assembling: false } }]).then(() => undefined)
   }
 
   // ================================================================

@@ -28,7 +28,10 @@ export const inject = ['connection', 'storageDomain', 'sessions', 'tools', 'syst
 export interface PantheonConfig {
   /** 一支队伍的档案文件（JSON）。第一次启动时照它建队、出生；之后是空操作。绝对路径，或相对 DSH_HOME。 */
   team?: string
-  /** 给这支队生的队员指定 AI 路线（开发和测试用；正式界面由母体的大模型管理圈调）。 */
+  /**
+   * 给这支队生的队员指定 AI 路线（开发和测试用；正式界面由母体的大模型管理圈调）。不配就用宿主默认
+   * （DeepSeek Harness「设置 → 模型」里选的那个）；两样都没有，队伍出生前就被拒，不在宿主里建会话，图纸上说为什么。
+   */
   modelRoute?: { provider: string; model: string }
   /** 把通道里的问题也写进宿主日志（调试用）。 */
   debug?: boolean
