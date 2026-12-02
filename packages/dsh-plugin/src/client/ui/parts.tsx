@@ -2,9 +2,9 @@
  * 图纸上的三样东西：队员卡片、圈、批注纸条，一眼分得清（设计语言“形状”一节）。
  * 卡片是 React Flow 的节点；圈和纸条放在 ViewportPortal 里，和节点同一个坐标系。
  */
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useState, type ReactNode } from 'react'
 import { Handle, Position, type NodeProps } from '@xyflow/react'
-import type { AnnotationView, DomainView, NodeView } from 'pantheon-contract'
+import type { AnnotationView, DomainView, Frame, NodeView } from 'pantheon-contract'
 import type { SheetStore } from './store.ts'
 import { badgeClass } from './store.ts'
 import { PHRASES_FAILED } from './loadError.ts'
@@ -65,27 +65,51 @@ export function CardTools({ v, onTalk, onAnnotate, onMore }: {
   )
 }
 
-/** 圈：画在图纸上的矩形，带左上角名牌。三种样子：继承（实线带锁）/ 队长的框（实线）/ 自己的（虚线淡彩） */
-export function Zone({ d, r, memberCount, onClick }: {
-  d: DomainView
-  r: { x: number; y: number; w: number; h: number }
-  memberCount: number
-  onClick: () => void
-}) {
-  const cls = d.origin === 'inherited' ? 'inherited' : d.ownerId ? 'captain' : 'own'
-  const hue = `var(${accentVar(d.accent)})`
+function zoneKind(d: DomainView, captain: boolean) {
+  if (captain) return 'captain'
+  if (d.origin === 'inherited') return 'inherited'
+  return d.origin === 'own' && d.locked ? 'fixed' : 'own'
+}
+
+/** 边框和名牌分开画，三个圈能共用一条框线，也各自保留圈的身份。 */
+export function Zone({ d, r, captain, children }: { d: DomainView; r: Frame; captain: boolean; children?: ReactNode }) {
+  const kind = zoneKind(d, captain)
+  const style = { left: r.x, top: r.y, width: r.w, ['--h' as string]: `var(${accentVar(d.accent)})` }
   return (
-    <div className={`pt-zone ${cls}`} style={{ left: r.x, top: r.y, width: r.w, height: r.h, ['--h' as string]: hue }}>
-      <button type="button" className="pt-tag" onClick={(e) => { e.stopPropagation(); onClick() }} title={d.gives}>
-        {d.origin === 'inherited' && (
-          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" /><path d="M5 7V5a3 3 0 0 1 6 0v2" /></svg>
-        )}
-        {d.origin !== 'inherited' && <i />}
-        {d.origin === 'inherited' ? '继承 · ' : ''}{d.name}
-        {d.origin === 'derived' && d.fromName ? <small>从「{d.fromName}」长出来</small> : null}
-        <span className="pt-zc">{memberCount} 位队员</span>
-      </button>
-    </div>
+    <>
+      <div className={`pt-zone ${kind}`} style={{ ...style, height: r.h }} />
+      {children && <div className={`pt-zone-tags ${kind}`} style={style}>{children}</div>}
+    </>
+  )
+}
+
+export function ZoneTag({ d, captainName, expanded, onOpen }: {
+  d: DomainView
+  captainName?: string
+  expanded: boolean
+  onOpen: (id: string) => void
+}) {
+  const captain = captainName !== undefined
+  const kind = zoneKind(d, captain)
+  const name = captain ? (captainName ? `队长 · ${captainName}` : '队长') : `${kind === 'inherited' ? '继承 · ' : ''}${d.name}`
+  const title = (
+    <>
+      {kind === 'inherited' && (
+        <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1.5" /><path d="M5 7V5a3 3 0 0 1 6 0v2" /></svg>
+      )}
+      {(kind === 'captain' || kind === 'own') && <i />}
+      <span className="pt-tag-name">{name}</span>
+      {!captain && d.origin === 'derived' && d.fromName && <small>从「{d.fromName}」长出来</small>}
+      {(kind === 'captain' || kind === 'own') && <span className="pt-zc">{d.members.length} 位队员</span>}
+    </>
+  )
+  const hint = d.gives ? `${name} · ${d.gives}` : name
+  if (captain || d.origin === 'derived') return <span className={`pt-tag ${kind}`} title={hint}>{title}</span>
+  return (
+    <button type="button" className={`pt-tag ${kind} nodrag nopan`} data-domain-id={d.id} aria-expanded={expanded} title={hint}
+      onClick={(e) => { e.stopPropagation(); onOpen(d.id) }}>
+      {title}
+    </button>
   )
 }
 

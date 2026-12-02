@@ -153,22 +153,28 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-cutchip:hover{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-state-business-primary)}
 .pt-cutchip svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 
-/* ===== 圈：框（虚线淡彩） / 继承圈（实线带锁，底色极淡） / 队长的框（实线） ===== */
-.pt-zone{position:absolute;border-radius:16px;pointer-events:none}
+/* ===== 圈：框（虚线淡彩） / 继承圈（实线带锁，底色极淡） / 母体队伍自己的固定圈（实线，不带锁） / 队长的框（实线） ===== */
+.pt-zone{position:absolute;z-index:-1;box-sizing:border-box;border-radius:16px;pointer-events:none}
+.pt-zone-tags{position:absolute;z-index:4;pointer-events:none}
 .pt-zone.own{border:2px dashed var(--h);background:color-mix(in srgb,var(--h) 11%,transparent)}
 .pt-zone.inherited{border:1.5px solid color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent);background:color-mix(in srgb,var(--h) 4%,transparent)}
+/* 万神殿队伍那张上的三个圈（ADR-017 D3）：实线，和继承圈一个底色，但不带锁、不写“继承” */
+.pt-zone.fixed{border:1.5px solid color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent);background:color-mix(in srgb,var(--dsw-alias-label-primary) 3%,transparent)}
 .pt-zone.captain{border:2.5px solid var(--h);background:color-mix(in srgb,var(--h) 7%,transparent)}
-.pt-zone .pt-tag{pointer-events:auto;position:absolute;left:16px;top:0;transform:translateY(-50%);display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px 0 9px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--h);color:var(--dsw-alias-label-primary);font-size:12px;font-weight:600;white-space:nowrap;box-shadow:var(--dsw-shadow-1);cursor:pointer;font-family:inherit}
-/* 继承圈的名牌：贴在自己框线的里侧顶上（要写在通用规则后面才赢）。
-   三层框线相隔 24px，名牌 24 高，天然一层一个，不叠、不压卡片 */
-.pt-zone.inherited .pt-tag{top:2px;transform:none;height:24px;border-radius:6px;background:var(--dsw-alias-tooltip-bg);color:var(--dsw-alias-tooltip-label);border-color:var(--dsw-alias-tooltip-bg);cursor:default}
-/* 队长的框：最大的那个，名牌骑在框线右上角（左上角让给三层继承圈的名牌） */
-.pt-zone.captain .pt-tag{left:auto;right:16px}
-.pt-zone .pt-tag i{width:8px;height:8px;border-radius:50%;background:var(--h)}
-.pt-zone.inherited .pt-tag i{display:none}
-.pt-zone .pt-tag small{font-weight:500;opacity:.7;font-size:11.5px}
-.pt-zone .pt-tag svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.pt-zone .pt-zc{padding-left:8px;border-left:1px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);font-weight:500}
+.pt-zone-tags .pt-tag{pointer-events:auto;position:absolute;left:16px;top:0;transform:translateY(-50%);box-sizing:border-box;display:inline-flex;align-items:center;gap:6px;max-width:calc(100% - 32px);height:26px;padding:0 10px 0 9px;border-radius:999px;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--h);color:var(--dsw-alias-label-primary);font-size:12px;font-weight:600;white-space:nowrap;box-shadow:var(--dsw-shadow-1);cursor:pointer;font-family:inherit}
+/* 三个小签共用最外圈框线。各自按内容取宽，名字太长时在签内省略。 */
+.pt-zone-tags .pt-tag-row{position:absolute;left:16px;right:16px;top:0;display:flex;gap:10px;transform:translateY(-50%)}
+.pt-zone-tags .pt-tag-row .pt-tag{position:static;transform:none;min-width:0;max-width:min(320px,50%)}
+.pt-zone-tags .pt-tag.inherited,.pt-zone-tags .pt-tag.fixed{height:22px;border-radius:6px}
+.pt-zone-tags .pt-tag.inherited{background:var(--dsw-alias-tooltip-bg);color:var(--dsw-alias-tooltip-label);border-color:var(--dsw-alias-tooltip-bg)}
+.pt-zone-tags .pt-tag.fixed{background:var(--dsw-alias-bg-layer-1);border-color:color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent)}
+.pt-zone-tags button.pt-tag:hover,.pt-zone-tags button.pt-tag:focus-visible,.pt-zone-tags button.pt-tag[aria-expanded="true"]{outline:2px solid var(--dsw-alias-state-business-primary);outline-offset:1px}
+.pt-zone-tags .pt-tag.captain{height:24px;cursor:default}
+.pt-zone-tags .pt-tag-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.pt-zone-tags .pt-tag i{flex:none;width:8px;height:8px;border-radius:50%;background:var(--h)}
+.pt-zone-tags .pt-tag small{font-weight:500;opacity:.7;font-size:11.5px}
+.pt-zone-tags .pt-tag svg{flex:none;width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.pt-zone-tags .pt-zc{flex:none;padding-left:8px;border-left:1px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-secondary);font-weight:500}
 
 /* ===== 批注：钉在图上的小纸条 ===== */
 .pt-note{position:absolute;width:216px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l3);border-left-width:3px;border-radius:10px;padding:8px 10px;box-shadow:var(--dsw-shadow-1);font-size:12.5px;line-height:1.45;color:var(--dsw-alias-label-primary);z-index:4}
@@ -204,6 +210,31 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-pop label{display:block;font-size:12.5px;color:var(--dsw-alias-label-secondary);margin:10px 0 5px}
 .pt-pop input{width:100%;height:34px;border:1px solid var(--dsw-alias-border-l4);border-radius:8px;padding:0 10px;font-size:13.5px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-family:inherit}
 .pt-pop input:focus{outline:none;border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent)}
+
+/* 点开的圈（ADR-017 ②）：浮层按屏幕坐标钉在名牌下面，不跟画布缩放——字要能读。
+   它挂在 pt-center 上（不在 React Flow 里），坐标是相对 pt-center 的，要减去它的位置 */
+.pt-domain-anchor{position:absolute;z-index:20;pointer-events:auto}
+.pt-pop.pt-domain-pop{position:relative;width:320px;padding:14px 16px 16px}
+.pt-domain-pop header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pt-domain-pop header h4{margin:0;min-width:0;overflow-wrap:anywhere}
+.pt-domain-pop header .pt-btn{flex:none;height:24px;padding:0 6px;font-size:12px}
+.pt-domain-pop>p{margin:6px 0 12px;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
+.pt-domain-setting{margin-top:10px}
+.pt-domain-setting>label{display:block;font-size:12.5px;color:var(--dsw-alias-label-secondary);margin-bottom:5px}
+.pt-domain-setting form{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+/* 没办成：琥珀色的点 + “再试一次”，在“应用”旁边（06 §5.5）。办成了：一句回执。 */
+.pt-retry{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 8px;border:0;background:transparent;color:var(--dsw-alias-label-primary);font:600 12.5px/1 inherit;font-family:inherit;cursor:pointer}
+.pt-retry i{width:8px;height:8px;border-radius:50%;background:var(--dsw-alias-state-warn-primary)}
+.pt-receipt{font-size:12.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.pt-domain-setting input{flex:1;min-width:0;height:32px;border:1px solid var(--dsw-alias-border-l4);border-radius:8px;padding:0 10px;font-size:13.5px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-family:inherit}
+.pt-domain-setting input:focus{outline:none;border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent)}
+.pt-domain-setting form>span{font-size:12.5px;color:var(--dsw-alias-label-tertiary);flex:none}
+.pt-domain-setting form .pt-btn{height:28px;padding:0 10px;font-size:12.5px;flex:none;white-space:nowrap}
+.pt-domain-setting form select{flex:1;min-width:0;width:auto}
+.pt-domain-setting select{width:100%;height:32px;border:1px solid var(--dsw-alias-border-l4);border-radius:8px;padding:0 10px;font-size:13.5px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-family:inherit}
+.pt-domain-setting select:focus{outline:none;border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent)}
+.pt-domain-setting input:disabled,.pt-domain-setting select:disabled{opacity:.55;cursor:default}
+.pt-domain-setting [role="alert"]{margin:6px 0 0;font-size:12px;line-height:1.45;color:var(--dsw-alias-state-error-primary)}
 
 .pt-toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);display:flex;align-items:center;gap:12px;height:38px;padding:0 6px 0 14px;background:var(--dsw-alias-toast-bg);color:var(--dsw-alias-toast-label);border-radius:10px;font-size:13px;box-shadow:var(--dsw-shadow-2);white-space:nowrap;z-index:40;animation:pt-born .2s ease-out}
 .pt-toast b{color:var(--dsw-alias-toast-action);font-weight:600;padding:4px 8px;border-radius:6px;cursor:pointer}
@@ -254,9 +285,6 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-toc .wrap{max-width:960px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
 .pt-toc h2{margin:4px 0 0;font-size:17px}
 .pt-toc .sub{font-size:13px;color:var(--dsw-alias-label-secondary)}
-.pt-mother{display:flex;align-items:center;gap:8px;background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l3);border-radius:12px;padding:10px 14px;font-size:13px}
-.pt-mother b{font-size:14px}
-.pt-mother .sp{margin-left:auto}
 /* 没读到图册：一块说人话的提示，红点 + 一句原因 + 一个“再试一次”。不画任何数字。 */
 .pt-offline{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-state-error-primary);border-radius:12px;padding:12px 14px;font-size:13px;color:var(--dsw-alias-label-secondary)}
 .pt-offline b{font-size:14px;color:var(--dsw-alias-label-primary)}
@@ -264,6 +292,11 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-status-retry{margin-left:8px;height:20px;padding:0 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:600 12px/1 inherit;font-family:inherit;cursor:pointer}
 .pt-status-retry:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .pt-filters{display:flex;gap:6px;flex-wrap:wrap}
+.pt-filters button{height:26px;padding:0 11px;border-radius:999px;border:1px solid var(--dsw-alias-border-l3);background:transparent;color:var(--dsw-alias-label-secondary);font:500 12.5px/1 inherit;font-family:inherit;cursor:pointer;white-space:nowrap}
+.pt-filters button:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.pt-filters button[aria-pressed="true"]{background:var(--dsw-alias-bg-multi-select);border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary);font-weight:600}
+/* 序号：从 01 起（06 §1） */
+.pt-seq{flex:none;align-self:center;min-width:22px;font-size:13px;font-weight:600;color:var(--dsw-alias-label-tertiary);font-variant-numeric:tabular-nums}
 .pt-cardrow{background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l3);border-radius:12px;padding:12px;display:flex;gap:12px;box-shadow:var(--dsw-shadow-1);cursor:pointer;text-align:left;font-family:inherit;color:inherit;width:100%}
 .pt-cardrow:hover{background:var(--dsw-alias-card-fill-hover)}
 .pt-cardrow.on{border-color:var(--dsw-alias-state-business-primary)}

@@ -7,16 +7,18 @@
  * 坐标系：圈、批注纸条、选中卡片的小工具条，都放进 React Flow 的 ViewportPortal——
  * 和节点在同一个坐标系里，跟着一起缩放平移，不用自己算变换（之前自己算过一次，飘了）。
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
   ReactFlow,
   ReactFlowProvider,
   ViewportPortal,
+  useViewport,
 } from '@xyflow/react'
 import type { PantheonClient } from 'pantheon-contract'
-import { AnnotatePop, Card, CardTools, Note, Zone } from './parts.tsx'
+import { AnnotatePop, Card, CardTools, Note, Zone, ZoneTag } from './parts.tsx'
+import { DomainPop } from './DomainPop.tsx'
 import { Panel } from './Panel.tsx'
 import { projectDomains, projectEdges, projectNodes } from './project.ts'
 import { Toc } from './Toc.tsx'
@@ -54,16 +56,20 @@ function SheetView({ store }: { store: SheetStore }) {
   const [menu, setMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null)
   const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; edgeId: string } | null>(null)
   const [annotating, setAnnotating] = useState<string | null>(null)
+  const [zoneOpen, setZoneOpen] = useState<string | null>(null)
+  const popAnchor = useRef<HTMLDivElement>(null)
+  const { x, y, zoom } = useViewport()
 
   const nodes = useMemo(() => projectNodes(view, selected), [view, selected])
   const edges = useMemo(() => projectEdges(view), [view])
-  const domains = useMemo(() => projectDomains(view), [view])
+  const { zones, tagRow } = useMemo(() => projectDomains(view), [view])
+  const captainName = view.nodes.find((n) => n.id === view.captain.ownerId)?.name ?? ''
   const selectedNode = view.nodes.find((n) => n.id === selected) ?? null
 
   // 关菜单：不挂 window 监听（React 的 onEdgeClick 先开菜单，同一次点击再冒泡到 window 就把它关了）；
   // 改成点图纸空白 / 点卡片 / 按 Esc 时关
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') { setMenu(null); setEdgeMenu(null); setAnnotating(null) } }
+    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') { setMenu(null); setEdgeMenu(null); setAnnotating(null); setZoneOpen(null) } }
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
   }, [])
@@ -78,14 +84,28 @@ function SheetView({ store }: { store: SheetStore }) {
     setAnnotating(null)
   }
 
-  const pickNode = (id: string) => { setSelected(id); setMenu(null); setAnnotating(null) }
+  const pickNode = (id: string) => { setSelected(id); setMenu(null); setAnnotating(null); setZoneOpen(null) }
+
+  const openDomain = zones.find(({ d, captain }) => !captain && d.id === zoneOpen)?.d
+  // 等视口变换和小签排版都写入 DOM 后再量，浮层才跟得上拖动和缩放。浮层文字保持屏幕字号。
+  useLayoutEffect(() => {
+    const anchor = popAnchor.current
+    const host = anchor?.parentElement
+    if (!anchor || !host || !zoneOpen) return
+    const tag = host.querySelector(`[data-domain-id="${CSS.escape(zoneOpen)}"]`)?.getBoundingClientRect()
+    if (!tag) return
+    const page = host.getBoundingClientRect()
+    anchor.style.left = `${tag.left - page.left}px`
+    anchor.style.top = `${tag.bottom + 6 - page.top}px`
+  }, [zoneOpen, view, x, y, zoom])
 
   return (
     <div className="pt-center">
       <header className="pt-head">
         <button type="button" className="pt-tocbtn" onClick={store.openToc}>☰ 总目录</button>
         <span className="pt-name">{view.header.name}</span>
-        <span className="pt-cnt">第 {view.header.index} 张 · 共 {view.header.total} 张</span>
+        {/* 只有一张时不写页码（06 §1.1）：只有一页的书不需要页码 */}
+        {view.header.total > 1 && <span className="pt-cnt">第 {view.header.index} 张 · 共 {view.header.total} 张</span>}
         <span className="pt-sp" />
         <button type="button" className="pt-btn ghost pt-tip" data-tip={view.undo.label} disabled={!view.undo.available} onClick={() => void store.undo()}>撤销</button>
         <button type="button" className="pt-btn line pt-tip" data-tip="看看通不通（这一步还没做好）" disabled>试一次</button>
@@ -107,18 +127,26 @@ function SheetView({ store }: { store: SheetStore }) {
           elementsSelectable
           onNodeClick={(_, n) => { pickNode(n.id); setEdgeMenu(null) }}
           onEdgeClick={(ev, e) => { ev.stopPropagation(); setSelected(null); setAnnotating(null); setMenu(null); setEdgeMenu({ x: 0, y: 0, edgeId: e.id }) }}
-          onPaneClick={() => { setSelected(null); setAnnotating(null); setEdgeMenu(null); setMenu(null) }}
+          onPaneClick={() => { setSelected(null); setAnnotating(null); setEdgeMenu(null); setMenu(null); setZoneOpen(null) }}
           className="pt-flow"
           proOptions={{ hideAttribution: true }}
         >
           <Background variant={BackgroundVariant.Dots} gap={22} size={1.2} color="var(--dsw-alias-border-l3)" />
-          {/* 圈：和节点同一个坐标系，画在节点下面（ViewportPortal 不收 style，层级放在里面这层） */}
+          {/* 框在连线和卡片后面，名牌在前面。同在视口里，连线经过名牌时也点得到圈。 */}
           <ViewportPortal>
-            <div style={{ position: 'absolute', inset: 0, zIndex: -1, pointerEvents: 'none' }}>
-              {domains.map(({ d, r }) => (
-                <Zone key={d.id} d={d} r={r} memberCount={d.members.length} onClick={() => {}} />
-              ))}
-            </div>
+            {zones.map(({ d, r, captain }) => (
+              <Zone key={d.id} d={d} r={r} captain={captain}>
+                {tagRow?.frameId === d.id ? (
+                  <div className="pt-tag-row">
+                    {tagRow.domains.map((domain) => (
+                      <ZoneTag key={domain.id} d={domain} expanded={zoneOpen === domain.id} onOpen={setZoneOpen} />
+                    ))}
+                  </div>
+                ) : !tagRow?.domains.includes(d) && (
+                  <ZoneTag d={d} captainName={captain ? captainName : undefined} expanded={zoneOpen === d.id} onOpen={setZoneOpen} />
+                )}
+              </Zone>
+            ))}
           </ViewportPortal>
           {/* 批注纸条：钉在卡片下面（不挡右边的邻居），和节点同一个坐标系 */}
           <ViewportPortal>
@@ -176,6 +204,12 @@ function SheetView({ store }: { store: SheetStore }) {
           {n.can.depart && <button type="button" className="last" onClick={() => { setMenu(null) }}>请它离开</button>}
         </div>
       ) })()}
+
+      {openDomain && (
+        <div className="pt-domain-anchor" ref={popAnchor} onClick={(e) => e.stopPropagation()}>
+          <DomainPop key={openDomain.id} domain={openDomain} nodes={view.nodes} send={store.send} onClose={() => setZoneOpen(null)} />
+        </div>
+      )}
 
       {edgeMenu && (() => { const e = view.edges.find((x) => x.id === edgeMenu.edgeId); if (!e) return null; return (
         <div className="pt-menu" style={{ left: '50%', top: 52, transform: 'translateX(-50%)' }} onClick={(ev) => ev.stopPropagation()}>

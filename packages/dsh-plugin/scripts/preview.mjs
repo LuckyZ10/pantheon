@@ -4,6 +4,8 @@
  * 用法：node scripts/preview.mjs  →  http://127.0.0.1:5178/  （?theme=dark 看深色；
  *      ?backend=reject 后台连不上 / ?backend=503 后台读取报错 / ?backend=hang 后台一直不应答——
  *      这三个用的是正式界面包，不是演示数据）
+ * 验证脚本从这里拿 window.__previewClient（界面手里那个后台对象），用来看“界面发出了什么命令”；
+ * 只在模拟宿主里挂，正式入口不碰
  */
 import { createServer } from 'node:http'
 import { readFileSync, existsSync } from 'node:fs'
@@ -109,7 +111,7 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
         if(d)(window.__previewDisposers=window.__previewDisposers||[]).push({d:d,label:name});},
       register:function(opts,Component){var name=opts.name;
         if(name==='sidebar.panellist'){var b=document.createElement('button');b.className='it';b.setAttribute('data-panel',opts.id);b.onclick=function(){ctx.layout.selectPanel(opts.id)};var ic=document.createElement('span');ic.style.cssText='display:inline-flex;width:16px;height:16px';b.appendChild(ic);ReactDOM.createRoot(ic).render(React.createElement(Component));b.appendChild(document.createTextNode(opts.label()));document.getElementById('entries').appendChild(b);handlers[opts.id]=handlers[opts.id]||[];return function(){};}
-        if(name==='main'){handlers[opts.key]=handlers[opts.key]||[];handlers[opts.key].push(function(){var props=opts.inject?opts.inject():{};var el=document.createElement('div');el.style.cssText='position:absolute;inset:0';ReactDOM.createRoot(el).render(React.createElement(Component,props));return el;});return function(){};}
+        if(name==='main'){handlers[opts.key]=handlers[opts.key]||[];handlers[opts.key].push(function(){var props=opts.inject?opts.inject():{};if(props&&props.client)window.__previewClient=props.client;var el=document.createElement('div');el.style.cssText='position:absolute;inset:0';ReactDOM.createRoot(el).render(React.createElement(Component,props));return el;});return function(){};}
         if(name==='shell.bottom'){var el=document.createElement('div');el.style.cssText='position:relative';var props=opts.inject?opts.inject():{};ReactDOM.createRoot(el).render(React.createElement(Component,props));document.getElementById('bottom').appendChild(el);return function(){};}
         return function(){};}
     }

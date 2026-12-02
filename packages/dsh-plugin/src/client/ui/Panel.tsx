@@ -47,6 +47,9 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
   const [loadingMore, setLoadingMore] = useState(false)
   const [sending, setSending] = useState(false)
   const bodyRef = useRef<HTMLDivElement>(null)
+  // 认推送时要拿快照的会话编号（见 samePerson）
+  const convRef = useRef(conv)
+  convRef.current = conv
   const tokenRef = useRef(token)
   tokenRef.current = token
   const alive = () => tokenRef.current === token
@@ -68,7 +71,7 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
     return store.client.subscribe((p) => {
       if (p.kind !== 'conversation' || p.sheetId !== sheetId) return
       const view = store.current
-      if (!view || !samePerson(view, target, p.target)) return
+      if (!view || !samePerson(view, target, p.target, convRef.current?.conversationId, p.conversationId)) return
       setConv((c) => (c ? { ...c, messages: mergeMessages(c.messages, p.messages), requirements: p.requirements ?? c.requirements } : c))
       setStatus((s) => {
         if (p.status === undefined) return s
@@ -218,8 +221,21 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
   )
 }
 
-/** 推送的目标和面板的目标在这张图纸里是不是同一个人 */
-function samePerson(view: NonNullable<SheetStore['current']>, panel: Target, push: ConversationTarget): boolean {
+/**
+ * 推送的目标和面板的目标是不是同一个人。
+ * 两条路，任一条成立就算：
+ *   - 按队员编号：两个目标在这张图纸里指到同一位（有圈主的圈、队长、队员）；
+ *   - 按会话编号（契约 §12.5）：后台说这段推送就属于面板打开的这段真实会话。
+ *     没有圈主的圈由母体队长代答（§12.4），他不在项目图纸上，按编号认不到，只能走这条。
+ */
+function samePerson(
+  view: NonNullable<SheetStore['current']>,
+  panel: Target,
+  push: ConversationTarget,
+  panelConversationId?: string,
+  pushConversationId?: string,
+): boolean {
+  if (panelConversationId !== undefined && pushConversationId !== undefined && panelConversationId === pushConversationId) return true
   const a = resolveSpeaker(view, panel)
   const b = resolveSpeaker(view, push)
   return a !== null && a === b
