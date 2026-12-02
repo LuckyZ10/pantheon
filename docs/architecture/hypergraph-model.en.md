@@ -250,7 +250,7 @@ The captain only sends update notices; each teammate changes its own understandi
 
 ### 2.8 The Mother `Mother`
 
-The Mother is the blueprint with `id = 'mother'`. It **has no teammates and does no work**. It holds definitions only:
+The Mother is the blueprint with `id = 'mother'`. It **has no teammates and does no work**, and it is neither a page nor a row of the table of contents: opening page 01 of the collection shows the Pantheon team's own blueprint (`pantheon`), where the three circles are drawn, only projected to the interface without “Inherited” (ADR-017). It holds definitions only:
 
 ```ts
 type MotherDomain = {             // The definition of a shared ability
