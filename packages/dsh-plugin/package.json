@@ -24,7 +24,7 @@
   },
   "homepage": "https://github.com/LuckyZ10/pantheon#readme",
   "engines": {
-    "node": ">=20",
+    "node": ">=24.9.0",
     "dsh": ">=0.2.2-rc.5 <0.3.0"
   },
   "exports": {
