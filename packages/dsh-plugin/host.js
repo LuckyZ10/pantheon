@@ -20925,6 +20925,8 @@ var Kernel = class {
   hostTools = [];
   offs = [];
   started = false;
+  /** 读明白那半段正在跑（或者跑完了）的那个 Promise。同一时刻只读一遍。 */
+  loading;
   ctx;
   constructor(options) {
     this.store = options.store;
@@ -20957,14 +20959,34 @@ var Kernel = class {
   // ================================================================
   // 启动
   // ================================================================
-  /** 启动：游标、母体、索引、没办完的改动、队员那边的动静。只该跑一次。 */
+  /**
+   * 启动的前半段：把存着的东西读明白——游标、母体、索引、没办完的改动。不送一句话。
+   *
+   * 单独露出来是给适配层的。插件重载时宿主里已经有活着的 agent，要给它们把工具挂回去；认出“这个会话是哪位队员”
+   * 靠的是索引，而索引以前在 start() 里才立——补挂跑在它前面，一位都认不出，队长、队员手里都是空的
+   * （PR #30 上 Theseus 的验证审）。次序于是必须是：load()（认得人）→ 挂工具 → start()（恢复投递）。
+   * 不能反过来把补挂挪到 start() 之后：start() 里有两处会给活着的队员送话（线上攒着的活交过去、没确认送到的
+   * 任务单重发），话一到队员就动手，动手要用工具。
+   *
+   * 读失败了不留“在读”的记号：下次调用从头再读，而不是带着空索引悄悄往下走。
+   */
+  async load() {
+    this.loading ??= (async () => {
+      if (this.store.meta.get("cursor") === void 0) await this.store.meta.put("cursor", { kind: "cursor", seq: 0 });
+      await this.ensureMother();
+      this.rebuildIndexes();
+      await this.recover();
+    })().catch((error123) => {
+      this.loading = void 0;
+      throw error123;
+    });
+    return this.loading;
+  }
+  /** 启动的后半段：接上队员那边的动静，再做恢复投递（攒着的活、没确认送到的任务单）。前面先走一遍 load()。只该跑一次。 */
   async start() {
     if (this.started) return;
     this.started = true;
-    if (this.store.meta.get("cursor") === void 0) await this.store.meta.put("cursor", { kind: "cursor", seq: 0 });
-    await this.ensureMother();
-    this.rebuildIndexes();
-    await this.recover();
+    await this.load();
     this.hostTools = await this.agents.availableTools();
     this.offs.push(
       this.agents.events.onStatus((sessionId, status) => this.onAgentStatus(sessionId, status)),
@@ -44180,8 +44202,12 @@ function apply(ctx, rawConfig) {
     ledger = mounts;
     const mountOptions = { ctx, kernel: started, log, pending, toolkits, mounts };
     installMemberSupport(mountOptions);
+    await started.load();
     const agentsService = ctx.get("agents");
-    for (const agent of agentsService?.list() ?? []) mountMember(mountOptions, agent);
+    if (agentsService === void 0) log.warn("pantheon: this host shows no agent registry; tools will be mounted as agents are created");
+    const live = agentsService?.list() ?? [];
+    for (const agent of live) mountMember(mountOptions, agent);
+    log.info(`pantheon: tools mounted on ${live.filter((agent) => mounts.has(agent.id)).length} of ${live.length} live agent(s)`);
     await started.start();
     for (const listener of listeners) started.subscribe(listener);
     if (config3.team !== void 0) {
