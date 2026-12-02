@@ -127,7 +127,12 @@ export interface DshToolDefinition {
 export interface DshToolsService {
   register(definition: DshToolDefinition): () => void
   restrict(filter: { allow?: readonly string[]; deny?: readonly string[] }): () => void
-  definitions(): readonly { readonly name: string }[]
+  /**
+   * 某个作用域此刻看得见的工具。scope 是“看的那一方”——宿主的文档写的是 the viewing scope (the agent)，
+   * 所以问“这位 agent 看得见什么”就把它自己传进去（dsh-tools/src/index.ts：view(scope) 按钥匙身份找这一层）。
+   * 不带是全局那一层——挂在 agent 作用域里的工具不在里面。
+   */
+  definitions(scope?: object): readonly { readonly name: string }[]
 }
 
 /** dsh-system-prompt/src/index.ts PromptSection。 */
