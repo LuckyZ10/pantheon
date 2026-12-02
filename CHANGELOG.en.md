@@ -43,6 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The annotation submit button is readable in the dark preview (PR #28). Both themes now set their variables on the same element so the button fill follows the active theme. The browser check measures text contrast in both themes and clicks the button to submit an annotation.
 - Race between a negotiation reply and a user pause (PR #7): reply validation (is the negotiation still open, whose turn) and recording now happen inside the sheet's queue; a late reply is dropped without changing state, with a line left in the activity log — it no longer overwrites the pause with its pre-queue view. Also fixed forwards that carried only a node id without the record, which were silently skipped.
 - The seven `task.*` change kinds were not classified as flow changes (activity-log only, not undoable) and were treated as undoable major changes (PR #11) — a "stop" must never be undone into "never stopped". They are now classified, with a single rule covering every `task.*` kind in the activity log.
 - After a captain was reported overloaded, the "eased" transition was only recorded, never sent (PR #17): the Mother's captain had been told "overloaded" and would never learn it eased. Overload and easing are both sent now.

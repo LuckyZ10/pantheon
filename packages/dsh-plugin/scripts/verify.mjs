@@ -4,7 +4,7 @@
  *
  * 它做什么：起预览台（scripts/preview.mjs）→ 用无头 Chromium 加载 → 走真实鼠标键盘事件：
  *   总目录 → 翻到图纸 → 看七位神 / 三个继承圈 / 队长的框 / 六根连线 → 点卡片 → 跟它说话 →
- *   写批注（待改 → 在改 → 已改）→ 断开一根线（留缺口、攒活）→ 接回 → 等推送让状态变 →
+ *   写批注（检查提交按钮对比度、待改 → 在改 → 已改）→ 断开一根线（留缺口、攒活）→ 接回 → 等推送让状态变 →
  *   回总目录 → 扫一遍页面有没有禁用词。
  * 最后几遍是“正式界面包 + 读不到后台”：没读到就说没读到，不报正常、不编数字，再试一次能恢复；
  * 还有一遍后台一直不应答：还在读就只说“正在读”，同样不出现数字。
@@ -292,7 +292,28 @@ async function runTheme(theme, chrome, down = '') {
     await click(popTa.x, popTa.y)
     await type('对话面板的气泡照宿主右侧栏做，深色也要对。')
     await shot('05-annotate-pop')
-    const submit = await ev(`const b=[...document.querySelectorAll('.pt-pop .pt-btn')].find(b=>b.textContent==='贴上去');const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    const submit = await ev(`
+      const button = [...document.querySelectorAll('.pt-pop button')].find(b => b.textContent === '贴上去')
+      const { color, backgroundColor } = getComputedStyle(button)
+      const r = button.getBoundingClientRect()
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, color, backgroundColor, enabled: !button.disabled }
+    `)
+    // 主按钮用宿主的不透明 sRGB 色；13px 字的 WCAG AA 对比度下限是 4.5:1。
+    /** @param {string} color */
+    const luminance = (color) => {
+      const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color)
+      if (!rgb) return NaN
+      const [r, g, b] = rgb.slice(1).map(value => {
+        const channel = Number(value) / 255
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+      })
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+    const fg = luminance(submit.color)
+    const fill = luminance(submit.backgroundColor)
+    const contrast = (Math.max(fg, fill) + 0.05) / (Math.min(fg, fill) + 0.05)
+    check('“贴上去”可用，文字与底色的对比度至少 4.5:1', submit.enabled && contrast >= 4.5,
+      `${contrast.toFixed(2)}:1 · ${submit.color} / ${submit.backgroundColor}${submit.enabled ? '' : ' · 按钮不可用'}`)
     await click(submit.x, submit.y)
     check('批注纸条钉在图上', await wait(`return !!document.querySelector('.pt-note')`, 4000))
     check('状态先是“待改”', (await ev(`return document.querySelector('.pt-note .st')&&document.querySelector('.pt-note .st').textContent`)) === '待改')

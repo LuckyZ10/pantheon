@@ -65,8 +65,8 @@ const jsxRuntime = await build({
 const HTML = (theme, backend = '') => `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>万神殿 · 图纸页预览（${theme}）</title>
 <script>var realFetch=window.fetch.bind(window);${backend ? downScript(backend) : ''}</script>
 <style>
-/* 宿主的外壳变量：浅色在 :root，深色在 body[data-ds-dark-theme] */
-:root{${vars.light}}
+/* 跟宿主一样，两套变量都设在 body；引用型变量才能用当前主题的值。 */
+body{${vars.light}}
 body[data-ds-dark-theme]{${vars.dark}}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
