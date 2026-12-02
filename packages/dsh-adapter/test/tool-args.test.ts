@@ -1,9 +1,9 @@
 /**
  * 工具参数的翻译：模型给的松散 JSON → 内核要的严格形状。
  *
- * 只测这一层，因为它是真正容易错的地方，而且它不 import DSH、在本机跑得起来。
- * tools.ts 本身依赖 @deepseek-ai/dsh-tools，在这个仓库里解析不到（只在真宿主的 profile 里才有），
- * 那边只能做类型检查；“队长有派活、队员没有”这条留给真宿主验证。
+ * 只测这一层，因为它是真正容易错的地方，而且它不 import DSH、本机跑得起来。
+ * tools.ts 本身依赖 @deepseek-ai/dsh-tools（宿主包，按 peer 声明装在 packages/dsh-adapter/node_modules 里）；
+ * “工具定义合不合宿主的规矩、队长队员各自挂上了没有”由 test/tools-mount.test.ts 用宿主真的工具服务证明。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'

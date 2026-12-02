@@ -20925,6 +20925,8 @@ var Kernel = class {
   hostTools = [];
   offs = [];
   started = false;
+  /** 读明白那半段正在跑（或者跑完了）的那个 Promise。同一时刻只读一遍。 */
+  loading;
   ctx;
   constructor(options) {
     this.store = options.store;
@@ -20957,14 +20959,34 @@ var Kernel = class {
   // ================================================================
   // 启动
   // ================================================================
-  /** 启动：游标、母体、索引、没办完的改动、队员那边的动静。只该跑一次。 */
+  /**
+   * 启动的前半段：把存着的东西读明白——游标、母体、索引、没办完的改动。不送一句话。
+   *
+   * 单独露出来是给适配层的。插件重载时宿主里已经有活着的 agent，要给它们把工具挂回去；认出“这个会话是哪位队员”
+   * 靠的是索引，而索引以前在 start() 里才立——补挂跑在它前面，一位都认不出，队长、队员手里都是空的
+   * （PR #30 上 Theseus 的验证审）。次序于是必须是：load()（认得人）→ 挂工具 → start()（恢复投递）。
+   * 不能反过来把补挂挪到 start() 之后：start() 里有两处会给活着的队员送话（线上攒着的活交过去、没确认送到的
+   * 任务单重发），话一到队员就动手，动手要用工具。
+   *
+   * 读失败了不留“在读”的记号：下次调用从头再读，而不是带着空索引悄悄往下走。
+   */
+  async load() {
+    this.loading ??= (async () => {
+      if (this.store.meta.get("cursor") === void 0) await this.store.meta.put("cursor", { kind: "cursor", seq: 0 });
+      await this.ensureMother();
+      this.rebuildIndexes();
+      await this.recover();
+    })().catch((error123) => {
+      this.loading = void 0;
+      throw error123;
+    });
+    return this.loading;
+  }
+  /** 启动的后半段：接上队员那边的动静，再做恢复投递（攒着的活、没确认送到的任务单）。前面先走一遍 load()。只该跑一次。 */
   async start() {
     if (this.started) return;
     this.started = true;
-    if (this.store.meta.get("cursor") === void 0) await this.store.meta.put("cursor", { kind: "cursor", seq: 0 });
-    await this.ensureMother();
-    this.rebuildIndexes();
-    await this.recover();
+    await this.load();
     this.hostTools = await this.agents.availableTools();
     this.offs.push(
       this.agents.events.onStatus((sessionId, status) => this.onAgentStatus(sessionId, status)),
@@ -43701,6 +43723,8 @@ var refusal = (error123) => {
   if (error123 instanceof KernelError) return `${error123.message}${error123.whatYouCanDo === void 0 ? "" : `\uFF08${error123.whatYouCanDo}\uFF09`}`;
   return "\u8FD9\u4EF6\u4E8B\u6CA1\u529E\u6210\u3002\u628A\u60C5\u51B5\u5199\u8FDB\u4F60\u7684\u7ED3\u679C\u91CC\uFF0C\u8BA9\u961F\u957F\u77E5\u9053\u3002";
 };
+var MEMBER_TOOLS = ["hand_over", "raise_issue", "agree", "negotiation_status", "ack_annotation", "resolve_annotation"];
+var CAPTAIN_TOOLS = ["task_assign", "task_status", "decide_negotiation", "captain_load", "escalate_load"];
 function memberTools(kernel, log) {
   const sessionOf = (exec) => {
     if (exec.agent === void 0) throw new Error("no agent in this tool call");
@@ -43840,11 +43864,21 @@ function captainTools(kernel, log) {
         for_whom: { type: "string", required: true, description: "\u7ED9\u8C01\u505A\u7684" },
         cares_most: { type: "string", required: true, description: "\u6700\u5728\u4E4E\u4EC0\u4E48" },
         edge_id: { type: "string", description: "\u505A\u597D\u4E86\u6CBF\u54EA\u6839\u7EBF\u4EA4\u56DE\u53BB\uFF08\u4ECE\u90A3\u4F4D\u961F\u5458\u51FA\u53D1\u7684\u8FDE\u7EBF\u7F16\u53F7\uFF09" },
+        // 对象必须明写 additionalProperties（宿主的规矩，不写就构造失败）；必填只能写在每个属性自己身上（required: true）。
         write_scope: {
           type: "object",
+          additionalProperties: false,
           description: "\u8FD9\u4EF6\u6D3B\u8981\u5360\u4EC0\u4E48\u3002\u4E0D\u586B\u5C31\u662F\u53EA\u5199\u5B83\u81EA\u5DF1\u7684\u6587\u4EF6\u5939\u3001\u4E0D\u6539\u56FE\u4E0A\u7684\u4E1C\u897F\u3002",
           properties: {
-            facts: { type: "array", items: { type: "object", properties: { kind: { type: "string", description: "edge / node / domain" }, id: { type: "string" } }, required: ["kind", "id"] }, description: "\u56FE\u4E0A\u8981\u6539\u7684\u4E1C\u897F" },
+            facts: {
+              type: "array",
+              description: "\u56FE\u4E0A\u8981\u6539\u7684\u4E1C\u897F",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                properties: { kind: { type: "string", required: true, description: "edge / node / domain" }, id: { type: "string", required: true } }
+              }
+            },
             workspace: { type: "string", description: "own\uFF08\u53EA\u5199\u81EA\u5DF1\u7684\u6587\u4EF6\u5939\uFF09\u6216 shared\uFF08\u8981\u5199\u961F\u4F0D\u5171\u7528\u7684\u90A3\u68F5\u6811\uFF09" }
           }
         },
@@ -43945,7 +43979,7 @@ ${briefing.requirements.map((r) => `- ${r}`).join("\n")}`
   lines.push("\u89C4\u77E9\uFF1A\u6536\u5230\u4EE5\u300C[\u6279\u6CE8 #\u7F16\u53F7]\u300D\u5F00\u5934\u7684\u8BDD\uFF0C\u5148\u8C03 ack_annotation \u56DE\u4E00\u53E5\uFF0C\u6539\u5B8C\u8C03 resolve_annotation\u3002\u53EA\u6709\u7528\u6237\u77E5\u9053\u7684\u4E8B\uFF0C\u5199\u8FDB\u4F60\u7684\u7ED3\u679C\u91CC\uFF0C\u8BA9\u961F\u957F\u53BB\u95EE\uFF0C\u4E0D\u8981\u81EA\u5DF1\u731C\u3002");
   if (briefing.kind === "captain") {
     lines.push(
-      "\u4F60\u662F\u961F\u957F\uFF0C\u591A\u4E09\u6837\u672C\u4E8B\uFF1A",
+      "\u4F60\u662F\u961F\u957F\uFF0C\u591A\u4E94\u6837\u672C\u4E8B\uFF1A",
       "- \u6D3E\u6D3B\u7528 task_assign\uFF1A\u4E00\u4EF6\u6D3B\u4E00\u5F20\u4EFB\u52A1\u5355\uFF0C\u5728 write_scope \u91CC\u8BF4\u6E05\u5B83\u8981\u5360\u4EC0\u4E48\u3002\u5185\u6838\u5148\u62FF\u9501\u3001\u62FF\u9F50\u4E86\u624D\u9001\u53BB\uFF1B\u62FF\u4E0D\u5230\u7684\u4F1A\u6392\u961F\uFF0C\u4E0D\u4F1A\u6084\u6084\u8DF3\u8FC7\u3002",
       "- \u6D3E\u6D3B\u524D\u540E\u7528 task_status \u770B\u9501\u548C\u961F\uFF1A\u8C01\u5360\u7740\u4EC0\u4E48\u3001\u8C01\u5728\u7B49\u3001\u6392\u7B2C\u51E0\u3002",
       "- \u5546\u91CF\u6EE1\u4E86\u6B21\u6570\u4F1A\u5347\u7EA7\u7ED9\u4F60\uFF1A\u80FD\u5B9A\u7684\u7528 decide_negotiation \u5B9A\u4E0B\u6765\uFF08\u4F1A\u5199\u56DE\u8FDE\u7EBF\u3001\u53EF\u64A4\u9500\uFF09\uFF1B\u53EA\u6709\u7528\u6237\u77E5\u9053\u7684\u4E8B\u624D\u7528\u5BBF\u4E3B\u7684 ask_user_question \u53BB\u95EE\uFF0C\u4E0D\u8981\u66FF\u7528\u6237\u62FF\u4E3B\u610F\u3002",
@@ -43955,23 +43989,116 @@ ${briefing.requirements.map((r) => `- ${r}`).join("\n")}`
   }
   return lines.filter((line) => line !== "").join("\n");
 }
+function buildMemberToolkits(kernel, log) {
+  const member = memberTools(kernel, log);
+  const captain = captainTools(kernel, log);
+  assertToolNames("memberTools", member, MEMBER_TOOLS);
+  assertToolNames("captainTools", captain, CAPTAIN_TOOLS);
+  return { member, captain };
+}
+var assertToolNames = (label, built, expected) => {
+  const got = built.map((tool) => tool.name);
+  if (got.length !== expected.length || got.some((name2, index) => name2 !== expected[index])) {
+    throw new Error(`pantheon: ${label} built [${got.join(", ")}] but the mount checklist says [${expected.join(", ")}]`);
+  }
+};
+var MemberMounts = class {
+  mounted = /* @__PURE__ */ new Map();
+  log;
+  constructor(log) {
+    this.log = log;
+  }
+  /** 这位 agent 身上有没有我们挂的东西。 */
+  has(sessionId) {
+    return this.mounted.has(sessionId);
+  }
+  /** 记下这位 agent 身上挂了哪些（挂载成功的才记）。 */
+  record(sessionId, kind, disposers) {
+    this.mounted.set(sessionId, { kind, disposers });
+  }
+  /**
+   * 把这位 agent 身上我们挂过的东西卸掉。没挂过就什么都不做。
+   * 卸的时候某一样失败了不挡住其余的（每一样都要轮到），但要把话留下——最后一起抛。
+   */
+  unmount(sessionId) {
+    const record3 = this.mounted.get(sessionId);
+    if (record3 === void 0) return;
+    this.mounted.delete(sessionId);
+    const problems = [];
+    for (const dispose of record3.disposers) {
+      try {
+        dispose();
+      } catch (error123) {
+        problems.push(error123);
+      }
+    }
+    if (problems.length > 0) throw new Error(`pantheon: could not unmount ${problems.length} of ${record3.disposers.length} tools from ${sessionId} (${record3.kind}): ${problems.map((problem) => String(problem)).join(" | ")}`);
+    this.log.info(`pantheon: unmounted ${record3.disposers.length} tools from ${sessionId} (${record3.kind})`);
+  }
+  /** 插件卸载：把所有 agent 身上我们挂过的东西全卸掉。一位都不少，每位都轮到；有失败的留在最后一起抛。 */
+  disposeAll() {
+    const problems = [];
+    for (const sessionId of [...this.mounted.keys()]) {
+      try {
+        this.unmount(sessionId);
+      } catch (error123) {
+        problems.push(error123);
+      }
+    }
+    if (problems.length > 0) throw new Error(`pantheon: could not unmount tools from ${problems.length} agent(s): ${problems.map((problem) => String(problem)).join(" | ")}`);
+  }
+};
+function unloadPantheon(parts) {
+  try {
+    parts.ledger?.disposeAll();
+  } catch (error123) {
+    parts.log.error(`pantheon: could not unmount tools on unload: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+  }
+  parts.kernel?.dispose();
+  void parts.closeStore?.();
+}
 function mountMember(options, agent) {
   const pendingId = options.pending.get(agent.id);
   const node3 = pendingId === void 0 ? options.kernel.nodeOfSession(agent.id) : void 0;
   const kind = node3?.kind ?? (pendingId === void 0 ? void 0 : options.kernel.nodeKind(pendingId));
   if (node3 === void 0 && pendingId === void 0) return;
   options.pending.delete(agent.id);
+  options.mounts?.unmount(agent.id);
+  const toolkits = options.toolkits ?? buildMemberToolkits(options.kernel, options.log);
+  const wanted = kind === "captain" ? [...toolkits.member, ...toolkits.captain] : toolkits.member;
+  const checklist = wanted.map((tool) => tool.name);
+  const tools = agent.ctx.tools;
+  if (tools === void 0) throw new Error(`pantheon: cannot mount tools on ${agent.id} (${kind}): this agent's ctx has no tools service`);
+  const disposers = [];
   try {
-    for (const tool of memberTools(options.kernel, options.log)) agent.ctx.tools?.register(tool);
-    if (kind === "captain") for (const tool of captainTools(options.kernel, options.log)) agent.ctx.tools?.register(tool);
+    for (const tool of wanted) disposers.push(tools.register(tool));
+    const visible = new Set(tools.definitions(agent).map((definition) => definition.name));
+    const missing = checklist.filter((name2) => !visible.has(name2));
+    if (missing.length > 0) {
+      throw new Error(`pantheon: mounted tools on ${agent.id} (${kind}) but ${missing.length} of ${checklist.length} are not visible there: ${missing.join(", ")}`);
+    }
   } catch (error123) {
-    options.log.error(`pantheon: could not mount member tools on ${agent.id}: ${String(error123)}`);
+    for (const dispose of disposers) {
+      try {
+        dispose();
+      } catch (cleanupError) {
+        options.log.error(`pantheon: could not unmount a half-mounted tool from ${agent.id} (${kind}): ${cleanupError instanceof Error ? cleanupError.stack ?? cleanupError.message : String(cleanupError)}`);
+      }
+    }
+    throw error123;
   }
+  options.mounts?.record(agent.id, kind === "captain" ? "captain" : "worker", disposers);
+  options.log.info(`pantheon: mounted ${checklist.length} tools on ${agent.id} (${kind})`);
 }
 function installMemberSupport(options) {
   const { ctx, kernel } = options;
   ctx.on("agent/created", (payload) => {
-    mountMember(options, payload.agent);
+    try {
+      mountMember(options, payload.agent);
+    } catch (error123) {
+      options.log.error(`pantheon: could not mount tools on ${payload.agent.id}: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+      throw error123;
+    }
   });
   ctx.effect(() => ctx.systemPrompt.section({
     name: "pantheon-member",
@@ -44052,6 +44179,7 @@ function apply(ctx, rawConfig) {
   const pending = /* @__PURE__ */ new Map();
   const listeners = /* @__PURE__ */ new Set();
   let kernel;
+  let ledger;
   let closeStore;
   const ready = (async () => {
     const opened = await openPantheonStore(ctx);
@@ -44069,9 +44197,17 @@ function apply(ctx, rawConfig) {
     });
     const started = new Kernel({ store: opened.store, agents, log });
     kernel = started;
-    installMemberSupport({ ctx, kernel: started, log, pending });
+    const toolkits = buildMemberToolkits(started, log);
+    const mounts = new MemberMounts(log);
+    ledger = mounts;
+    const mountOptions = { ctx, kernel: started, log, pending, toolkits, mounts };
+    installMemberSupport(mountOptions);
+    await started.load();
     const agentsService = ctx.get("agents");
-    for (const agent of agentsService?.list() ?? []) mountMember({ ctx, kernel: started, log, pending }, agent);
+    if (agentsService === void 0) log.warn("pantheon: this host shows no agent registry; tools will be mounted as agents are created");
+    const live = agentsService?.list() ?? [];
+    for (const agent of live) mountMember(mountOptions, agent);
+    log.info(`pantheon: tools mounted on ${live.filter((agent) => mounts.has(agent.id)).length} of ${live.length} live agent(s)`);
     await started.start();
     for (const listener of listeners) started.subscribe(listener);
     if (config3.team !== void 0) {
@@ -44084,8 +44220,7 @@ function apply(ctx, rawConfig) {
     log.error(`pantheon: could not start: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
   });
   ctx.effect(() => () => {
-    kernel?.dispose();
-    void closeStore?.();
+    unloadPantheon({ ledger, kernel, closeStore, log });
   }, "pantheon: lifetime");
   const backend = {
     async read(op, args) {

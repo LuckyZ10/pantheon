@@ -1054,6 +1054,87 @@ test('重启：没确认的活重发还送不到 → 标没做成、放锁、出
   assert.ok(agents.sent.some((s) => s.marker.kind === 'task' && s.marker.id === 't-waiting'), '队首的任务单真的发出去')
 })
 
+test('启动分两半（适配层重载补挂靠它）：load() 认得人、一句不送；start() 才做恢复投递；重复调用无害', async () => {
+  const store = createMemoryStore()
+  const first = await startedTeam({ store })
+  const captain = first.captain
+  const jia = first.members[0]!
+  const yi = first.members[1]!
+  const jiaSession = `s-${jia.id}`
+  const yiSession = `s-${yi.id}`
+  const toYi = first.kernel.edgesOf('demo').find((e) => e.to === yi.id && e.from === captain.id)!
+  const toJia = first.kernel.edgesOf('demo').find((e) => e.to === jia.id && e.from === captain.id)!
+  // 账上留两样“断在半路”的活（和适配层那条重载测试同一个场面）：
+  //   ① 任务单发出去了、回执没记上——内核分不清“没发出去”和“发了没记”，启动时一律重发；
+  const assigned = await first.kernel.assignTask('s-captain', { nodeId: jia.id, title: '重排第 3 页', brief: { what: '把第 3 页重新排一遍', forWhom: '队长', caresMost: '别改字' }, edgeId: toJia.id })
+  assert.equal(assigned.delivery, 'delivered')
+  await store.tasks.update(assigned.taskId, (task) => ({ ...task, promptMessageId: undefined }))
+  //   ② 线上攒着一件活：线断着交的，接回去的时候乙叫不醒，活照旧攒着。
+  assert.equal((await first.kernel.command({ commandId: 'c1', sheetId: 'demo', type: 'edge.disconnect', payload: { edgeId: toYi.id } })).ok, true)
+  assert.equal((await first.kernel.handOver('s-captain', toYi.id, { key: 'draft-3', what: '第 3 页的初稿' })).hoarded, true)
+  first.agents.failNextSend = new Error('乙这时叫不醒')
+  assert.equal((await first.kernel.command({ commandId: 'c2', sheetId: 'demo', type: 'edge.reconnect', payload: { edgeId: toYi.id } })).ok, true)
+  assert.equal(store.edges.get(toYi.id)?.hoarded.length, 1, '线接着，活还攒在上面')
+  first.kernel.dispose()
+
+  // 新内核（同一个储物柜、新的假口子）：先只走前半段。
+  const agents = fakeAgents()
+  const kernel = new Kernel({ store, agents, log: { info: () => {}, warn: () => {}, error: () => {} } })
+  await kernel.load()
+  // 前半段读完：认得人（索引立好了）……
+  assert.equal(kernel.nodeOfSession(jiaSession)?.nodeId, jia.id, 'load() 之后认得“这个会话是哪位队员”')
+  assert.equal(kernel.nodeOfSession(yiSession)?.duty, yi.duty, '队员的职责也带出来')
+  assert.equal(kernel.nodeOfSession('s-nobody'), undefined, '不是队员的会话，认不出')
+  // ……可一句都没送：恢复投递在 start() 里，load() 不碰。
+  // 断言长度而不是 deepEqual(…, [])：后者会让类型检查把 sent 收窄成空数组，后面几句再取 .node 就报错。
+  assert.equal(agents.sent.length, 0, 'load() 不送话')
+  assert.equal(store.tasks.get(assigned.taskId)?.promptMessageId, undefined, '任务单还没重发')
+
+  // 后半段：这时候才送——先是线上攒着的那件活交给乙，再是任务单重发给甲。
+  await kernel.start()
+  assert.deepEqual(agents.sent.map((s) => s.node.sessionId), [yiSession, jiaSession], 'start() 的恢复投递：先交攒着的活，再重发任务单')
+  assert.match(agents.sent[0]!.text, /^\[交来\] 「队长」交来：第 3 页的初稿/)
+  assert.ok(agents.sent[1]!.text.startsWith(`[任务单 #${assigned.taskId}]`), '重发的就是那件断在半路的活')
+  assert.ok(store.tasks.get(assigned.taskId)?.promptMessageId, '重发之后回执补上')
+  // 如实记下现状（不是期望）：start() 把攒着的活交出去之后，线上的攒并不清——这一处不落盘，
+  // 和 edge.reconnect 交完就记账（kernel.ts 'edge.reconnect' 那一支）不一样。后果是宿主每重启一次，
+  // 同一件活就再交一遍，图纸上一直显示“线上还攒着 1 件”。这是主线既有的缺口，不在本单范围；已单独报出。
+  assert.equal(store.edges.get(toYi.id)?.hoarded.length, 1, '【已知缺口】启动交活之后线上的攒没清（如实记现状，修了这里要跟着改）')
+
+  // 重复调用无害：再来一遍 load()、start()，谁也不会再收到一句（恢复投递只做一次）。
+  await kernel.load()
+  await kernel.start()
+  assert.deepEqual(agents.sent.map((s) => s.node.sessionId), [yiSession, jiaSession], '重复启动不重复送话')
+  kernel.dispose()
+})
+
+test('启动分两半：load() 读失败不留“在读”的记号——报出来、不带着空索引往下走；修好之后第二次从头读通', async () => {
+  const store = createMemoryStore()
+  const agents = fakeAgents()
+  // 空柜子上 load() 的第二步（建母体）要问口子有哪些技能：让它第一回抛、第二回照常。
+  const listSkills = agents.listSkills.bind(agents)
+  let calls = 0
+  agents.listSkills = async () => {
+    calls += 1
+    if (calls === 1) throw new Error('技能目录这会儿读不出来')
+    return listSkills()
+  }
+  const kernel = new Kernel({ store, agents, log: { info: () => {}, warn: () => {}, error: () => {} } })
+
+  await assert.rejects(() => kernel.load(), /技能目录这会儿读不出来/, '读失败要报出来，不吞')
+  assert.equal(kernel.nodeOfSession('s-anybody'), undefined, '读失败之后认不出人（没有带着半截索引冒充读通了）')
+
+  // 第二次：从头读，读通了。母体建好、游标在——和头一回就成功一样。
+  await kernel.load()
+  assert.equal(store.sheets.get('mother')?.name, '万神殿', '第二次 load() 把母体建起来了')
+  assert.equal(store.meta.get('cursor')?.kind, 'cursor')
+  assert.equal(calls, 2)
+  // 读通了之后再走 start()：照常，不重复建母体。
+  await kernel.start()
+  assert.equal(calls, 2, 'start() 不再问一遍（它用的是读通的那一份）')
+  kernel.dispose()
+})
+
 test('母体督察：队长过线就报给母体队长，数字是真的；不刷屏；缓过来报一次（§3.9）', async () => {
   const { kernel, agents, store } = await startedTeam()
   // 部署把万神殿队伍搬进来，它的队长是母体队长——督察者。
