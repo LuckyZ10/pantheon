@@ -437,6 +437,29 @@ export class MemberMounts {
   }
 }
 
+/** 插件卸载时依次要收的东西。哪一样还没起来（启动失败）就没有哪一样。 */
+export interface PantheonUnloadParts {
+  ledger?: { disposeAll(): void }
+  kernel?: { dispose(): void }
+  closeStore?: () => Promise<void>
+  log: LoggerPort
+}
+
+/**
+ * 插件卸载：先卸工具、再关内核、最后关储物柜。这个次序不能换。
+ * 工具的卸下函数只是从宿主的登记簿里划掉名字，不碰内核；反过来先关内核，一位 agent 正按着的工具会连到一个正在关的内核上。
+ * 卸工具出了错不能挡住后面的：把话留下（日志），内核和储物柜照关——不然一次卸载失败会留下一个关不掉的内核。
+ */
+export function unloadPantheon(parts: PantheonUnloadParts): void {
+  try {
+    parts.ledger?.disposeAll()
+  } catch (error) {
+    parts.log.error(`pantheon: could not unmount tools on unload: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+  }
+  parts.kernel?.dispose()
+  void parts.closeStore?.()
+}
+
 /** 一位 agent 出生或冷恢复：认出它是哪位队员，挂上工具。挂不上就抛——不悄悄过去。 */
 export function mountMember(options: MemberMountOptions, agent: DshAgent): void {
   // 刚出生的会话还没记进档案，先在 pending 里按会话认出它是哪位队员；认出后再问种类。

@@ -44026,6 +44026,15 @@ var MemberMounts = class {
     if (problems.length > 0) throw new Error(`pantheon: could not unmount tools from ${problems.length} agent(s): ${problems.map((problem) => String(problem)).join(" | ")}`);
   }
 };
+function unloadPantheon(parts) {
+  try {
+    parts.ledger?.disposeAll();
+  } catch (error123) {
+    parts.log.error(`pantheon: could not unmount tools on unload: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+  }
+  parts.kernel?.dispose();
+  void parts.closeStore?.();
+}
 function mountMember(options, agent) {
   const pendingId = options.pending.get(agent.id);
   const node3 = pendingId === void 0 ? options.kernel.nodeOfSession(agent.id) : void 0;
@@ -44185,13 +44194,7 @@ function apply(ctx, rawConfig) {
     log.error(`pantheon: could not start: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
   });
   ctx.effect(() => () => {
-    try {
-      ledger?.disposeAll();
-    } catch (error123) {
-      log.error(`pantheon: could not unmount tools on unload: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
-    }
-    kernel?.dispose();
-    void closeStore?.();
+    unloadPantheon({ ledger, kernel, closeStore, log });
   }, "pantheon: lifetime");
   const backend = {
     async read(op, args) {

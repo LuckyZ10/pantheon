@@ -20,7 +20,7 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { Kernel, createMemoryStore, type AgentPort, type LoggerPort, type TeamSpec } from '../../core/src/index.ts'
 import type { DshAgent, DshContext, DshPromptSection, DshToolDefinition } from '../src/dsh.ts'
-import { buildMemberToolkits, installMemberSupport, MemberMounts, mountMember, CAPTAIN_TOOLS, MEMBER_TOOLS, type MemberMountOptions } from '../src/tools.ts'
+import { buildMemberToolkits, installMemberSupport, MemberMounts, mountMember, unloadPantheon, CAPTAIN_TOOLS, MEMBER_TOOLS, type MemberMountOptions } from '../src/tools.ts'
 
 // 宿主的 ToolsService 取运行时。类型这一层对它一无所知（环境声明把这个模块名的类型整个遮住了，见文件头），
 // 只能明写“按未知的转”。这个文件里类型上放不过的地方一共两处，各带着理由：这一处，和下面的 asDsh。
@@ -412,4 +412,57 @@ test('挂到一半失败：这一轮已经挂上的卸回去，不留半套，�
   assert.deepEqual(r.visible(agent), HOST_TOOLS)
   assert.equal(r.mounts.has('s-captain'), false)
   assert.equal(r.log.lines.filter((line) => line.includes('mounted 11')).length, 0)
+})
+
+/**
+ * 插件卸载走的那个函数。index.ts 的 'pantheon: lifetime' 里只有一句——把账、内核、储物柜交给它——所以次序和出错怎么办都在这里管。
+ */
+test('插件卸载的次序：先卸工具、再关内核、最后关储物柜；都顺利就一句日志也不记', () => {
+  const calls: string[] = []
+  const log = logbook()
+  unloadPantheon({
+    log,
+    ledger: { disposeAll: () => { calls.push('unmount') } },
+    kernel: { dispose: () => { calls.push('kernel') } },
+    closeStore: () => { calls.push('store'); return Promise.resolve() },
+  })
+  assert.deepEqual(calls, ['unmount', 'kernel', 'store'])
+  assert.equal(log.lines.length, 0)
+})
+
+test('卸工具出了错：留下完整的话，但不挡路——内核和储物柜照关（不然留下一个关不掉的内核）', () => {
+  const calls: string[] = []
+  const log = logbook()
+  assert.doesNotThrow(() => unloadPantheon({
+    log,
+    ledger: { disposeAll: () => { throw new Error('host refused') } },
+    kernel: { dispose: () => { calls.push('kernel') } },
+    closeStore: () => { calls.push('store'); return Promise.resolve() },
+  }))
+  assert.deepEqual(calls, ['kernel', 'store'])
+  assert.equal(log.lines.length, 1)
+  assert.match(log.lines[0]!, /^error pantheon: could not unmount tools on unload: Error: host refused/)
+})
+
+test('还没起来就卸载（比如启动失败）：什么都不做，不抛，也不记日志', () => {
+  const log = logbook()
+  assert.doesNotThrow(() => unloadPantheon({ log }))
+  assert.equal(log.lines.length, 0)
+})
+
+test('走卸载函数卸一本真的账（宿主真的工具服务）：卸工具在关内核之前；卸完队长手里只剩宿主自己的', async () => {
+  const r = await rig()
+  const captain = r.agent('s-captain')
+  mountMember(r.mountOptions(), captain)
+  assert.deepEqual(await r.stepTools(captain), [...HOST_TOOLS, ...MEMBER_TOOLS, ...CAPTAIN_TOOLS])
+  const calls: string[] = []
+  unloadPantheon({
+    log: r.log,
+    ledger: { disposeAll: () => { calls.push('unmount'); r.mounts.disposeAll() } },
+    kernel: { dispose: () => { calls.push('kernel') } },
+    closeStore: () => { calls.push('store'); return Promise.resolve() },
+  })
+  assert.deepEqual(calls, ['unmount', 'kernel', 'store'])
+  assert.deepEqual(await r.stepTools(captain), HOST_TOOLS)
+  assert.equal(r.mounts.has('s-captain'), false)
 })

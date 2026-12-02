@@ -18,7 +18,7 @@ import { createPantheonRoutes } from '../../contract/src/host.ts'
 import { createDshAgents } from './agents.ts'
 import type { DshAgentRegistry, DshContext } from './dsh.ts'
 import { openPantheonStore } from './storage.ts'
-import { buildMemberToolkits, installMemberSupport, MemberMounts, mountMember } from './tools.ts'
+import { buildMemberToolkits, installMemberSupport, MemberMounts, mountMember, unloadPantheon } from './tools.ts'
 import { bootstrapTeam } from './team.ts'
 
 export const name = 'pantheon'
@@ -124,16 +124,9 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     log.error(`pantheon: could not start: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
   })
 
-  // 卸载时先卸工具、再关内核：工具的卸下函数只是从宿主的登记簿里划掉名字，不碰内核；
-  // 反过来先关内核，一位 agent 正按着的工具会连到一个正在关的内核上。
+  // 卸载：先卸工具、再关内核、最后关储物柜，次序和理由写在 unloadPantheon 里（tools.ts），那边有测试管着。
   ctx.effect(() => () => {
-    try {
-      ledger?.disposeAll()
-    } catch (error) {
-      log.error(`pantheon: could not unmount tools on unload: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
-    }
-    kernel?.dispose()
-    void closeStore?.()
+    unloadPantheon({ ledger, kernel, closeStore, log })
   }, 'pantheon: lifetime')
 
   const backend: PantheonBackend = {
