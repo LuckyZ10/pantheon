@@ -59,10 +59,14 @@ const teamFile = join(mkdtempSync(join(tmpdir(), 'pantheon-default-model-')), 't
 writeFileSync(teamFile, JSON.stringify(SPEC), 'utf8')
 after(() => { rmSync(dirname(teamFile), { recursive: true, force: true }) })
 
-/** 宿主默认模型服务的最小形状（dsh-agent-default-model/src/index.ts：AgentDefaultModelConfig.currentSelection()）。 */
+/**
+ * 宿主默认模型服务的最小形状（dsh-agent-default-model/src/index.ts：AgentDefaultModelConfig.currentSelection()）。
+ * 字段可缺：宿主的配置引用对「没给」回的就是 undefined（cosmokit volatile.ts:10「including undefined for an absent value」），
+ * 服务在、组合时没给 provider/model 就是这种样子。
+ */
 interface HostDefaultModel {
-  /** 宿主此刻记着的默认模型；undefined = 用户还没选。 */
-  selection: { provider: string; model: string; reasoningEffort?: string } | undefined
+  /** 宿主此刻记着的默认模型；undefined = 这个服务不在或回不了。 */
+  selection: { provider?: string; model?: string; reasoningEffort?: string } | undefined
 }
 
 /** create 被调时收到的 agentOptions 原样（可能带活取值器，所以读的时候才取值）。 */
@@ -340,6 +344,32 @@ test('宿主里连“默认模型”这个服务都没有：一样是出生前�
     assert.equal(view.statusLine, BIRTH_REFUSED.message)
   } finally {
     await host.unload()
+  }
+})
+
+test('宿主有“默认模型”服务、可里面没给全（两个字段都没有 / 只有 provider / 空串）：也算没有，出生前就拒，插件照常起来', async () => {
+  // 宿主对「没给」回的是 undefined，不是空串、也不是抛（cosmokit volatile.ts:10）。判「有没有」的时候不能在这上面炸。
+  for (const [what, selection] of [
+    ['两个字段都没有', {}],
+    ['只有 provider', { provider: 'host-default' }],
+    ['只有 model', { model: 'host-a' }],
+    ['都是空串', { provider: '', model: '' }],
+    ['只有空格', { provider: '  ', model: ' ' }],
+  ] as const) {
+    const store = createMemoryStore()
+    const host = await fakeHost(store)
+    // 服务在，currentSelection() 照宿主的样子回一份缺字段的。
+    ;(host as { defaults: { selection: unknown } }).defaults.selection = selection
+    await host.load({ team: teamFile })
+    try {
+      assert.equal(host.created.length, 0, `${what}：create 不该被调`)
+      assert.ok(host.lines.includes('info pantheon: kernel ready'), `${what}：插件该照常起来；实际：\n${host.lines.join('\n')}`)
+      assert.ok(!host.lines.some((line) => line.startsWith('error pantheon: could not start')), `${what}：这一抛不该让插件起不来；实际：\n${host.lines.join('\n')}`)
+      assert.equal(store.sheets.get(SPEC.id)?.birthRefused?.message, BIRTH_REFUSED.message, `${what}：原因记在档案上`)
+      assert.equal((await host.sheet()).statusLine, BIRTH_REFUSED.message, `${what}：底栏写那一句`)
+    } finally {
+      await host.unload()
+    }
   }
 })
 

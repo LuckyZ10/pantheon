@@ -97,14 +97,34 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
     return value
   }
 
-  /** 宿主的默认模型服务（dsh-agent-default-model）。可选读：不进 inject，没有它插件照样装得上。 */
+  /**
+   * 宿主默认模型服务的最小形状（dsh-agent-default-model/src/index.ts：AgentDefaultModelConfig.currentSelection()）。
+   * 字段按“可缺”看：它的配置引用对「没给」回的是 undefined，不是空串、也不抛
+   * （cosmokit volatile.ts:10「including undefined for an absent value」）。照 string 写就会被类型骗过去。
+   */
+  type HostModelSelection = { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string }
+  /** 给宿主的路线：provider、model 一定有（出生前就判过）。 */
   type ModelSelection = { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
-  const hostDefaultModel = (): { currentSelection(): ModelSelection } | undefined =>
-    ctx.get('agentDefaultModel') as { currentSelection(): ModelSelection } | undefined
+  /** 宿主的默认模型服务（dsh-agent-default-model）。可选读：不进 inject，没有它插件照样装得上。 */
+  const hostDefaultModel = (): { currentSelection(): HostModelSelection } | undefined =>
+    ctx.get('agentDefaultModel') as { currentSelection(): HostModelSelection } | undefined
 
-  /** 宿主此刻的默认模型取出来是不是空的（它自己发请求前就是这么判的：provider 或 model 为空 = 没有模型）。 */
-  const isBlank = (selection: ModelSelection | undefined): boolean =>
-    selection === undefined || selection.provider.trim() === '' || selection.model.trim() === ''
+  /** 一个字段算“有”：是字符串、去掉空格后不空。undefined、null、空串、空格、别的类型都算没有。 */
+  const filled = (value: unknown): value is string => typeof value === 'string' && value.trim() !== ''
+
+  /**
+   * 宿主此刻的默认模型是不是空的（它自己发请求前就是这么判的：provider 或 model 为空 = 没有模型）。
+   * 服务回不了、回了个缺字段的，都算空——不能在这上面炸：一炸就成了“别的错”，插件起不来。
+   */
+  const blankHostSelection = (defaults: { currentSelection(): HostModelSelection }): boolean => {
+    let selection: HostModelSelection | undefined
+    try {
+      selection = defaults.currentSelection()
+    } catch {
+      return true
+    }
+    return selection === undefined || typeof selection !== 'object' || !filled(selection.provider) || !filled(selection.model)
+  }
 
   /**
    * 这支队用哪条 AI 路线，只从这里出（W242 定：显式 modelRoute 为主，宿主默认只兜底）：
@@ -117,11 +137,17 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
   const routeOf = (): ModelSelection | undefined => {
     if (options.agentOptions !== undefined) return options.agentOptions
     const defaults = hostDefaultModel()
-    if (defaults === undefined || isBlank(defaults.currentSelection())) return undefined
+    if (defaults === undefined || blankHostSelection(defaults)) return undefined
+    // 出生这一刻两样都有才走到这里。取值器是活的：用户后来在宿主里换了一个，读出来的就是新的。
+    // 用户后来把它清掉了（理论上界面上不让，可挡不住配置文件被改）：读到空就当没有，不让 undefined 混进宿主的路线里。
+    const live = (): ModelSelection | undefined => {
+      const now = defaults.currentSelection()
+      return filled(now.provider) && filled(now.model) ? { provider: now.provider, model: now.model, reasoningEffort: now.reasoningEffort } : undefined
+    }
     return {
-      get provider() { return defaults.currentSelection().provider },
-      get model() { return defaults.currentSelection().model },
-      get reasoningEffort() { return defaults.currentSelection().reasoningEffort },
+      get provider() { return live()?.provider ?? '' },
+      get model() { return live()?.model ?? '' },
+      get reasoningEffort() { return live()?.reasoningEffort },
     }
   }
 
