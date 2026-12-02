@@ -43504,14 +43504,39 @@ function createDshAgents(options) {
     if (value === void 0) throw new Error("this host has no subagent runtime (dsh-subagent)");
     return value;
   };
-  const ensureRootLive = async (sessionId) => {
-    if (sessionId === void 0) throw new Error("root agent has no session yet");
+  const recordRoute = (_agentCtx, agent) => {
+    const route = options.agentOptions;
+    if (route === void 0 || agent.model === void 0) return;
+    const previous = agent.model.current();
+    if (previous !== void 0 && (previous.provider !== route.provider || previous.model !== route.model)) return;
+    agent.model.select({ provider: route.provider, model: route.model, ...previous?.reasoningEffort === void 0 ? {} : { reasoningEffort: previous.reasoningEffort } });
+  };
+  const waking = /* @__PURE__ */ new Map();
+  const ensureRootLive = (sessionId, why) => {
+    if (sessionId === void 0) return Promise.reject(new Error("root agent has no session yet"));
     const agents = registry3();
     const live = agents.get(sessionId);
-    if (live !== void 0) return live;
-    if (ctx.get("sessionPersistence") === void 0) throw new Error("session persistence is not ready");
-    const handle = await agents.resume({ resumeSessionId: sessionId });
-    return handle.agent;
+    if (live !== void 0) return Promise.resolve(live);
+    const inflight = waking.get(sessionId);
+    if (inflight !== void 0) return inflight;
+    const started = (async () => {
+      try {
+        if (ctx.get("sessionPersistence") === void 0) throw new Error("session persistence is not ready");
+        const handle = await agents.resume({
+          resumeSessionId: sessionId,
+          ...options.agentOptions === void 0 ? {} : { agentOptions: options.agentOptions, setup: recordRoute }
+        });
+        log.info(`pantheon: woke root agent ${sessionId} (for ${why})`);
+        return handle.agent;
+      } catch (error123) {
+        log.error(`pantheon: could not wake root agent ${sessionId} (for ${why}): ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+        throw error123;
+      }
+    })().finally(() => {
+      waking.delete(sessionId);
+    });
+    waking.set(sessionId, started);
+    return started;
   };
   const eventsOf = async (sessionId) => {
     if (sessionId === void 0) return [];
@@ -43546,19 +43571,28 @@ function createDshAgents(options) {
       const agents = registry3();
       const live = node3.sessionId === void 0 ? void 0 : agents.get(node3.sessionId);
       if (node3.kind === "captain" || live !== void 0) {
-        const agent = live ?? await ensureRootLive(node3.sessionId);
+        const agent = live ?? await ensureRootLive(node3.sessionId, "a message for it");
         const message = createUserMessage({ content: blocks, source: { kind: "user" } });
         agent.followup(message);
         return { messageId: message.id };
       }
       if (node3.sessionId === void 0) throw new Error("this member has no session yet");
-      const receipt = await subagents().prompt({
-        requestId: globalThis.crypto.randomUUID(),
-        childSessionId: node3.sessionId,
-        delivery: "queue",
-        content: [{ type: "text", text }]
-      }, never3.signal);
-      return { messageId: receipt.messageId };
+      const root = options.rootOfChild?.(node3);
+      if (root?.sessionId !== void 0) await ensureRootLive(root.sessionId, `a message for member ${node3.sessionId}`);
+      try {
+        const receipt = await subagents().prompt({
+          requestId: globalThis.crypto.randomUUID(),
+          childSessionId: node3.sessionId,
+          delivery: "queue",
+          content: [{ type: "text", text }]
+        }, never3.signal);
+        return { messageId: receipt.messageId };
+      } catch (error123) {
+        const code = error123?.code;
+        if (code !== "subagent/delivery-unavailable") throw error123;
+        log.warn(`pantheon: member ${node3.sessionId} could not take a message [${String(code)}]: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+        throw new KernelError("unknown", "\u8FD9\u4F4D\u961F\u5458\u73B0\u5728\u53EB\u4E0D\u9192\uFF0C\u8FD9\u53E5\u8BDD\u6CA1\u9001\u5230", "\u8FC7\u4E00\u4F1A\u513F\u518D\u8BF4\u4E00\u6B21\uFF1B\u8FD8\u4E0D\u884C\u5C31\u5148\u8DDF\u961F\u957F\u8BF4");
+      }
     },
     status(node3) {
       if (node3.sessionId === void 0) return { live: false, running: false };
@@ -43621,11 +43655,11 @@ function createDshAgents(options) {
         const handle = await registry3().create({
           sessionId,
           ...node3.cwd === void 0 ? {} : { meta: { cwd: node3.cwd } },
-          ...options.agentOptions === void 0 ? {} : { agentOptions: options.agentOptions }
+          ...options.agentOptions === void 0 ? {} : { agentOptions: options.agentOptions, setup: recordRoute }
         });
         return { sessionId: handle.agent.id };
       }
-      const captain = await ensureRootLive(parent.sessionId);
+      const captain = await ensureRootLive(parent.sessionId, "spawning a member");
       const activation = await subagents().startActivation({
         provider: "spawn",
         label: node3.name,

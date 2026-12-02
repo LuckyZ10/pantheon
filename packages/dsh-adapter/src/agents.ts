@@ -4,12 +4,16 @@
  * 队员在宿主里是两种 agent：队长是树根（`ctx.agents.create`，一个持久会话）；队员是队长派出来的孩子
  * （`ctx.subagents.startActivation`，provider `spawn`）。发消息：
  *   - 活着的：直接 `agent.followup(一条用户说的话)`——会话日志里记一条 UserMessage（ADR-012）；
- *   - 冷的队长：先 `ctx.agents.resume` 再发；
- *   - 冷的队员：从树根把它叫醒（`ctx.subagents.sendMessage`，以队长的身份捎话）。
+ *   - 冷的队长：先 `ctx.agents.resume`（带着路线兜底）再发；
+ *   - 冷的队员：先把它的队长叫活——宿主的规矩，子代理树根不活着就不收给孩子的话——再 `ctx.subagents.prompt`
+ *     捎话（以用户的身份，原文和回执编号由宿主落进子会话）。
  * 队员做完一轮就冷下来，是 DSH 的规矩；要用时再叫。
+ *
+ * 路线（provider + model）两处都带：出生时在 setup 里记进会话，恢复时当兜底再带一次。只活在 agent 对象里不够——
+ * 队长一步模型都没跑过就关了宿主，落盘的状态里就没有路线，下次恢复永远跑不起来，还会把送到的话吃掉。
  */
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import type { AgentPort, AgentStatus, ConversationMessage, LoggerPort, NodeRef } from '../../core/src/index.ts'
+import { KernelError, type AgentPort, type AgentStatus, type ConversationMessage, type LoggerPort, type NodeRef } from '../../core/src/index.ts'
 import type { DshAgent, DshContentBlock, DshContext, DshMessage, DshSessionEvent } from './dsh.ts'
 
 /** 本事的逻辑名 → 宿主里实际注册的工具名（hypergraph-model §5：逻辑名和实际名要对一遍，缺的标“缺”）。 */
@@ -61,7 +65,11 @@ export interface DshAgentsOptions {
   rootOfChild?: (child: NodeRef) => NodeRef | undefined
   /** 刚保留、还没写进档案的会话编号 → 队员编号。agent/created 比档案先到，先在这里认。 */
   pending?: Map<string, string>
-  /** 给这支队生的队员指定 AI 路线；不配就用宿主默认。 */
+  /**
+   * 给这支队生的每一位队员指定 AI 路线，也是队长会话里记下的那条。
+   * 宿主不会替我们造的 agent 配默认模型（它的默认模型只给自己网页入口和 headless 建的会话读）——
+   * 不配的话谁都没模型，暖路径也一样；没配时怎么办（(C)）另行决定。
+   */
   agentOptions?: { readonly provider: string; readonly model: string }
   /** 调试时把宿主里的原始错误写到控制台（人话仍然只给界面）。 */
   debug?: boolean
@@ -83,15 +91,47 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
     return value
   }
 
-  /** 把一位树根（队长）叫活：活着就原样给，冷着就恢复。 */
-  const ensureRootLive = async (sessionId: string | undefined): Promise<DshAgent> => {
-    if (sessionId === undefined) throw new Error('root agent has no session yet')
+  /**
+   * 把配好的路线记进这位队长的会话。照宿主给自己配的 agent 的做法（agent-loop index.ts applyConfiguredRoute），
+   * 但只补空、不顶替：会话里记着别的路线（比如后来换过）就原样留着。没配路线、或这位 agent 没有 model（测试的占位）就什么都不做。
+   * 出生时（会话是新的）和恢复时会话里没记过路线，这两种 current() 给的就是 options 兜底的那条，于是记进去；
+   * 记过别的，current() 给的是记下的那条，对不上就不动。
+   */
+  const recordRoute = (_agentCtx: DshContext, agent: DshAgent): void => {
+    const route = options.agentOptions
+    if (route === undefined || agent.model === undefined) return
+    const previous = agent.model.current()
+    if (previous !== undefined && (previous.provider !== route.provider || previous.model !== route.model)) return
+    agent.model.select({ provider: route.provider, model: route.model, ...(previous?.reasoningEffort === undefined ? {} : { reasoningEffort: previous.reasoningEffort }) })
+  }
+
+  /** 正在叫醒的树根：会话编号 → 那一次恢复。同一队长同时在叫的共用这一回（宿主对同一会话恢复两回会打架）。 */
+  const waking = new Map<string, Promise<DshAgent>>()
+
+  /** 把一位树根（队长）叫活：活着就原样给，冷着就恢复——带着路线兜底，和出生时那条记路线的 setup。`why` 只进日志。 */
+  const ensureRootLive = (sessionId: string | undefined, why: string): Promise<DshAgent> => {
+    if (sessionId === undefined) return Promise.reject(new Error('root agent has no session yet'))
     const agents = registry()
     const live = agents.get(sessionId)
-    if (live !== undefined) return live
-    if (ctx.get('sessionPersistence') === undefined) throw new Error('session persistence is not ready')
-    const handle = await agents.resume({ resumeSessionId: sessionId })
-    return handle.agent
+    if (live !== undefined) return Promise.resolve(live)
+    const inflight = waking.get(sessionId)
+    if (inflight !== undefined) return inflight
+    const started = (async () => {
+      try {
+        if (ctx.get('sessionPersistence') === undefined) throw new Error('session persistence is not ready')
+        const handle = await agents.resume({
+          resumeSessionId: sessionId,
+          ...(options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions, setup: recordRoute }),
+        })
+        log.info(`pantheon: woke root agent ${sessionId} (for ${why})`)
+        return handle.agent
+      } catch (error) {
+        log.error(`pantheon: could not wake root agent ${sessionId} (for ${why}): ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+        throw error
+      }
+    })().finally(() => { waking.delete(sessionId) })
+    waking.set(sessionId, started)
+    return started
   }
 
   const eventsOf = async (sessionId: string | undefined): Promise<readonly DshSessionEvent[]> => {
@@ -130,7 +170,7 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
       // 树根，或者已经活着的：一条用户说的话，直接交给它。
       const live = node.sessionId === undefined ? undefined : agents.get(node.sessionId)
       if (node.kind === 'captain' || live !== undefined) {
-        const agent = live ?? (await ensureRootLive(node.sessionId))
+        const agent = live ?? (await ensureRootLive(node.sessionId, 'a message for it'))
         const message = createUserMessage({ content: blocks, source: { kind: 'user' } })
         agent.followup(message)
         return { messageId: message.id }
@@ -138,13 +178,27 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
       if (node.sessionId === undefined) throw new Error('this member has no session yet')
       // 冷队员用宿主的 user-source prompt 路径：原文与 MessageId 由宿主落进子会话，
       // 来源仍是 user；不经队长转述成 agent-message。
-      const receipt = await subagents().prompt({
-        requestId: globalThis.crypto.randomUUID(),
-        childSessionId: node.sessionId,
-        delivery: 'queue',
-        content: [{ type: 'text', text }],
-      }, never.signal)
-      return { messageId: receipt.messageId }
+      // 宿主的规矩：子代理树根不活着，就不收给孩子的话（dsh-subagent manager.ts resolveCreationAncestry → delivery-unavailable）。
+      // 所以先把它的队长叫活，再捎话。账上找不到队长就照旧直接捎——树根本来就活着的话宿主自己认得。
+      const root = options.rootOfChild?.(node)
+      if (root?.sessionId !== undefined) await ensureRootLive(root.sessionId, `a message for member ${node.sessionId}`)
+      try {
+        const receipt = await subagents().prompt({
+          requestId: globalThis.crypto.randomUUID(),
+          childSessionId: node.sessionId,
+          delivery: 'queue',
+          content: [{ type: 'text', text }],
+        }, never.signal)
+        return { messageId: receipt.messageId }
+      } catch (error) {
+        // 宿主拒收（树根叫不活、这棵树正在收拢、在场名额满了、会话读不了）：内核收到 KernelError 就原样回、不记日志，
+        // 所以真话先写进过程记录，再翻成能照着做的人话。别的错照旧往上抛。
+        const code = (error as { code?: unknown } | null)?.code
+        if (code !== 'subagent/delivery-unavailable') throw error
+        // 宿主的 RemoteError 把 code 单独放一个字段，message 里没有——所以 code 要自己写进这一行。
+        log.warn(`pantheon: member ${node.sessionId} could not take a message [${String(code)}]: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+        throw new KernelError('unknown', '这位队员现在叫不醒，这句话没送到', '过一会儿再说一次；还不行就先跟队长说')
+      }
     },
 
     status(node): AgentStatus {
@@ -211,15 +265,15 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
       const sessionId = globalThis.crypto.randomUUID()
       options.pending?.set(sessionId, node.nodeId)
       if (parent === undefined) {
-        // 树根：一位队长，一个持久的会话。
+        // 树根：一位队长，一个持久的会话。路线出生时就记进会话（setup 里，宿主给配置 agent 的做法）。
         const handle = await registry().create({
           sessionId,
           ...(node.cwd === undefined ? {} : { meta: { cwd: node.cwd } }),
-          ...(options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions }),
+          ...(options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions, setup: recordRoute }),
         })
         return { sessionId: handle.agent.id }
       }
-      const captain = await ensureRootLive(parent.sessionId)
+      const captain = await ensureRootLive(parent.sessionId, 'spawning a member')
       const activation = await subagents().startActivation({
         provider: 'spawn',
         label: node.name,
