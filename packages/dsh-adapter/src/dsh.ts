@@ -38,12 +38,30 @@ export interface DshSession {
   snapshotEvents(fromSeq?: number, toSeqExclusive?: number): readonly DshSessionEvent[]
 }
 
+/** dsh-agent/src/types.ts ModelSelection：一步用的 AI 路线（provider + model，思考力度可不带）。 */
+export interface DshModelSelection {
+  readonly provider: string
+  readonly model: string
+  readonly reasoningEffort?: string
+}
+/**
+ * dsh-agent/src/runtime-types.ts Model（agent.model）：这位 agent 下一步用的路线。
+ * current() = 会话里记下的选择（pending ?? lastUsed）> 活的 agentOptions；两处都没有回 undefined。
+ * select() 把一条选择记进会话（追加 `model/selection` 事件）；和记下的一模一样是空操作，只有 options 兜底时一定记。
+ */
+export interface DshModel {
+  current(): DshModelSelection | undefined
+  select(selection: DshModelSelection): void
+}
+
 /** dsh-agent/src/runtime-types.ts Agent（只列用到的）。 */
 export interface DshAgent {
   readonly id: string
   readonly status: 'idle' | 'running'
   readonly session: DshSession
   readonly ctx: DshContext
+  /** 路线的读和记（agent.ts:150 在构造里就挂上，setup 跑的时候已经有）。测试的占位 agent 可以不带。 */
+  readonly model?: DshModel
   /** 待处理的输入（dsh-agent Inbox）：nextTurn 等各自一轮、nextStep 等下一个步边界。督察队长时数它（§3.9）。 */
   readonly inbox?: { readonly nextTurn: readonly unknown[]; readonly nextStep: readonly unknown[] }
   followup(message: DshMessage): void
@@ -60,6 +78,8 @@ export interface DshCreateAgentOptions {
 }
 export interface DshResumeAgentOptions {
   readonly resumeSessionId: string
+  /** 路线兜底：会话里没记下选择时才用（记下的优先）。不带的话，没跑过模型步的队长恢复后就没有模型。 */
+  readonly agentOptions?: { readonly provider?: string; readonly model?: string }
   readonly setup?: (agentCtx: DshContext, agent: DshAgent) => unknown
 }
 
