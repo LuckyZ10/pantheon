@@ -33,7 +33,6 @@
   --dsw-alias-tooltip-bg:var(--dsw-static-neutral-bluish-850);--dsw-alias-tooltip-label:var(--dsw-static-neutral-bluish-00);
   --dsw-alias-toast-bg:var(--dsw-static-neutral-bluish-800);--dsw-alias-toast-label:var(--dsw-static-neutral-bluish-00);--dsw-alias-toast-action:var(--dsw-static-deepseek-400);
   --dsw-specific-bubble:var(--dsw-static-deepseek-50);
-  --dsw-alias-scrollbar-bg-l1:var(--dsw-static-neutral-200);
 }
 .h.dark{
   --dsw-alias-bg-base:var(--dsw-static-neutral-bluish-950);--dsw-alias-bg-layer-1:var(--dsw-static-neutral-bluish-875);
@@ -53,14 +52,14 @@
   --dsw-alias-state-done-primary:var(--dsw-static-violet-400);--dsw-alias-state-idle-primary:var(--dsw-static-neutral-600);
   --dsw-alias-toast-bg:var(--dsw-static-neutral-bluish-750);--dsw-alias-tooltip-bg:var(--dsw-static-neutral-bluish-750);
   --dsw-specific-bubble:var(--dsw-static-neutral-bluish-850);
-  --dsw-alias-scrollbar-bg-l1:var(--dsw-static-neutral-700);
 }
-.h.dark{--dsw-static-neutral-700:rgb(60 60 61);--dsw-static-neutral-800:rgb(41 41 41);--dsw-static-neutral-850:rgb(33 33 35)}
+.h.dark{--dsw-static-neutral-850:rgb(33 33 35)}
 @supports (corner-shape:superellipse(1.5)){.h,.h *,.h *::before,.h *::after{corner-shape:superellipse(1.5)}}
 
 /* 页面外壳（不是产品界面） */
 *{box-sizing:border-box}
 body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;color:#1E2330;background:#ECEEF2;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:underline;text-underline-offset:2px}
 .page{max-width:1560px;margin:0 auto;padding:28px 32px 48px}
 h1{font-size:28px;margin:0 0 6px}
 .lead{font-size:15px;line-height:1.7;color:#4A5162;margin:0 0 22px;max-width:900px}
@@ -89,18 +88,18 @@ h2 small{font-size:13px;color:#8B92A3;font-weight:500}
 .pill.ok{background:color-mix(in srgb,var(--dsw-alias-state-done-primary) 14%,transparent);color:var(--dsw-alias-state-done-primary)}
 .pill.fix{background:var(--dsw-alias-state-warn-tertiary);color:var(--dsw-alias-state-warn-label)}
 .card.fixing{border-color:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 16%,transparent)}
-.pills{display:flex;gap:8px;flex-wrap:wrap}
 .ln{fill:none;stroke:var(--dsw-alias-label-caption);stroke-width:2}
 .arrow{fill:var(--dsw-alias-label-caption)}
 .ln-g.busy .ln{stroke:var(--dsw-alias-state-business-primary);stroke-width:2.5}.ln-g.busy .arrow{fill:var(--dsw-alias-state-business-primary)}
 .ln-g.talk .ln{stroke:var(--dsw-alias-state-warn-primary);stroke-width:2.5;stroke-dasharray:7 5}.ln-g.talk .arrow{fill:var(--dsw-alias-state-warn-primary)}
 .ln-g.cut .ln{stroke:var(--dsw-alias-label-caption);stroke-dasharray:4 6}.ln-g.cut .arrow{fill:var(--dsw-alias-label-caption);opacity:.5}
+.ln-g.drag .ln{stroke:var(--dsw-alias-state-business-primary);stroke-dasharray:7 6}
 .zone{fill:color-mix(in srgb,var(--hue) 11%,transparent);stroke:var(--hue);stroke-width:2;stroke-dasharray:10 7}
 .zone.loop{stroke-width:2.5;stroke-dasharray:none}
 .rframe{fill:none;stroke:color-mix(in srgb,var(--dsw-alias-label-primary) 42%,transparent);stroke-width:1.5}
-.ztag{position:absolute;display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px 0 9px;border-radius:999px;corner-shape:round;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--hue);color:var(--dsw-alias-label-primary);font-size:12px;font-weight:600;white-space:nowrap;box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-bg-mask-1) 18%,transparent)}
-.ztag i{width:8px;height:8px;border-radius:50%;background:var(--hue)}
-.rtag{position:absolute;display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px 0 8px;border-radius:6px;background:var(--dsw-alias-tooltip-bg);color:var(--dsw-alias-tooltip-label);font-size:12px;font-weight:600;white-space:nowrap}
+.ztag{position:absolute;display:inline-flex;align-items:center;gap:min(6px,.9375cqw);height:min(26px,4.0625cqw);padding:0 min(10px,1.5625cqw) 0 min(9px,1.40625cqw);border-radius:999px;corner-shape:round;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--hue);color:var(--dsw-alias-label-primary);font-size:clamp(9px,calc(1.875cqw + 1.8px),12px);font-weight:600;white-space:nowrap;box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-bg-mask-1) 18%,transparent)}
+.ztag i{width:min(8px,1.25cqw);height:min(8px,1.25cqw);border-radius:50%;background:var(--hue)}
+.rtag{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px 0 8px;border-radius:6px;background:var(--dsw-alias-tooltip-bg);color:var(--dsw-alias-tooltip-label);font-size:12px;font-weight:600;white-space:nowrap}
 .rtag svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .rtag small{font-weight:500;opacity:.65;font-size:11.5px}
 .nb{display:inline-flex;align-items:center;gap:8px;height:34px;padding:0 12px 0 10px;border-radius:999px;corner-shape:round;background:var(--dsw-alias-bg-layer-1);border:1.5px solid var(--dsw-alias-state-warn-primary);font-size:13px;font-weight:600;color:var(--dsw-alias-state-warn-label);box-shadow:0 6px 16px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 26%,transparent)}
@@ -123,9 +122,6 @@ h2 small{font-size:13px;color:#8B92A3;font-weight:500}
 .sp{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:6px;font-size:11.5px;font-weight:600;background:var(--dsw-alias-bg-multi-select);color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .sp i{width:6px;height:6px;border-radius:50%;background:currentColor}
 .sp.busy{background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary)}.sp.talk{background:var(--dsw-alias-state-warn-tertiary);color:var(--dsw-alias-state-warn-label)}.sp.need{background:var(--dsw-alias-interactive-bg-hover-danger);color:var(--dsw-alias-state-error-primary)}.sp.pit{background:var(--dsw-alias-state-warn-tertiary);color:var(--dsw-alias-state-warn-label)}.sp.done{background:var(--dsw-alias-state-success-tertiary);color:var(--dsw-alias-state-success-primary)}
-.edge{display:inline-flex;align-items:center;gap:6px;height:170px;padding:0 5px;border-radius:8px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l3);writing-mode:vertical-rl;font-size:12px;color:var(--dsw-alias-label-secondary);box-shadow:0 1px 2px color-mix(in srgb,var(--dsw-alias-bg-mask-1) 18%,transparent),0 8px 22px color-mix(in srgb,var(--dsw-alias-bg-mask-1) 14%,transparent)}
-.edge b{color:var(--dsw-alias-label-primary);font-weight:600}
-.edge .st{display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:600}.edge .st i{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-success-primary)}.edge .st.talk i{background:var(--dsw-alias-state-warn-primary)}
 
 /* ===== 控件（全部照宿主） ===== */
 .btn{height:30px;padding:0 12px;border-radius:8px;border:1px solid transparent;font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:6px;background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground);white-space:nowrap}
@@ -155,16 +151,34 @@ h2 small{font-size:13px;color:#8B92A3;font-weight:500}
 .toast{display:inline-flex;align-items:center;gap:12px;height:38px;padding:0 6px 0 14px;background:var(--dsw-alias-toast-bg);color:var(--dsw-alias-toast-label);border-radius:10px;font-size:13px}
 .toast b{color:var(--dsw-alias-toast-action);font-weight:600;padding:4px 8px;border-radius:6px}
 .tip{display:inline-block;background:var(--dsw-alias-tooltip-bg);color:var(--dsw-alias-tooltip-label);border-radius:8px;padding:5px 9px;font-size:12.5px}
+.rrow{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:-4px 0 10px}
+.rnote{margin-left:auto;font-size:11px;color:var(--dsw-alias-label-tertiary);white-space:nowrap}
+/* 图纸、线样：宽度跟着面板走（最宽 640），窄窗口里不被面板裁掉 */
+.fit{display:block;width:100%;max-width:640px;margin:0 auto}
+/* 第④节 小图纸：名牌按比例钉在圈的左上角；图纸窄了名牌跟着缩（字最小 9px） */
+.sheet{position:relative;aspect-ratio:640/250;container-type:inline-size}
+.sheet>svg{position:absolute;left:0;top:0;width:100%;height:100%}
+.ptabs{display:flex;gap:4px;padding:8px 12px;background:var(--dsw-alias-card-fill);border:.5px solid var(--dsw-alias-border-l3);border-radius:10px 10px 0 0}
+.ptab{height:28px;padding:0 10px;border-radius:8px;font-size:13px;color:var(--dsw-alias-label-secondary);display:flex;align-items:center;white-space:nowrap}
+.ptab.on{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary);font-weight:600}
+.pb{background:var(--dsw-alias-card-fill);border:.5px solid var(--dsw-alias-border-l3);border-top:0;border-radius:0 0 10px 10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.req{display:flex;gap:8px;align-items:flex-start;background:var(--dsw-alias-bg-layer-1);border:.5px solid var(--dsw-alias-border-l3);border-radius:12px;padding:9px 10px;font-size:13.5px;line-height:1.45}
+.req .n{flex:none;width:20px;height:20px;border-radius:6px;background:var(--dsw-alias-card-fill);border:.5px solid var(--dsw-alias-border-l4);font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-secondary)}
+.req .tx{flex:1;min-width:0}
+.req b{flex:none;color:var(--dsw-alias-link);font-weight:600;white-space:nowrap;font-size:12.5px}
+.fresh{display:inline-block;font-size:11px;padding:1px 6px;border-radius:6px;background:var(--dsw-alias-state-business-tertiary);color:var(--dsw-alias-state-business-primary);margin-left:6px;vertical-align:1px;white-space:nowrap}
+.pnote{font-size:12px;color:var(--dsw-alias-label-tertiary);line-height:1.5}
+.prow{align-items:stretch}
+.pcol{display:flex;flex-direction:column}
+.pcol>.tb,.pcol>.pb{flex:1}
+.pcol>.tb>.row{margin-top:auto}
+.pcol>.pb>.pnote{margin-top:auto}
 .turn{display:flex;gap:8px;font-size:13.5px;align-items:flex-start}
-.turn .who{height:22px;padding:0 8px;border-radius:6px;font-size:11.5px;font-weight:600;display:flex;align-items:center;background:color-mix(in srgb,var(--dsw-static-deepseek-500) 16%,transparent)}
+.turn .who{flex:none;white-space:nowrap;height:22px;padding:0 8px;border-radius:6px;font-size:11.5px;font-weight:600;display:flex;align-items:center;background:color-mix(in srgb,var(--h) 16%,transparent)}
 .turn .sy{background:var(--dsw-alias-card-fill);border:.5px solid var(--dsw-alias-border-l3);border-radius:10px;padding:6px 10px}
 .th{background:var(--dsw-alias-state-warn-tertiary);border-radius:10px 10px 0 0;padding:10px 12px;font-size:12.5px;color:var(--dsw-alias-label-secondary)}
 .th b{color:var(--dsw-alias-state-warn-label);font-size:14px;margin-right:8px}
 .tb{background:var(--dsw-alias-card-fill);border:.5px solid var(--dsw-alias-border-l3);border-radius:0 0 10px 10px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
-.sw{display:flex;align-items:center;gap:8px;color:var(--dsw-alias-label-secondary);font-size:13px}
-.sw i{width:34px;height:20px;border-radius:999px;background:var(--dsw-alias-interactive-bg-active);position:relative}
-.sw i::after{content:"";position:absolute;left:2px;top:2px;width:16px;height:16px;border-radius:50%;background:var(--dsw-alias-label-primary)}
-.sw.on i{background:var(--dsw-alias-state-business-primary)}.sw.on i::after{left:16px;background:var(--dsw-alias-label-on-color)}
 .typ{display:flex;flex-direction:column;gap:10px}
 .typ .t1{font-size:20px;font-weight:700}.typ .t2{font-size:15px;font-weight:600}.typ .t3{font-size:14px;color:var(--dsw-alias-label-primary)}.typ .t4{font-size:13px;color:var(--dsw-alias-label-secondary)}.typ .t5{font-size:12px;color:var(--dsw-alias-label-tertiary)}.typ .t6{font-size:11.5px;color:var(--dsw-alias-label-caption)}
 .swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
@@ -223,7 +237,7 @@ code.k{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:#F1
         <div class="card" style="--h:var(--dsw-static-amber-600)"><div class="av">图</div><div><div class="nm">出图的</div><div class="jb">按需求画每一页图</div></div><span class="pill talk"><i></i>正在商量</span></div>
       </div><div class="gap"></div>
       <div class="row">
-        <div class="card" style="--h:var(--dsw-static-amber-600);border-color:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 16%,transparent)"><div class="av">图</div><div><div class="nm">出图的</div><div class="jb">按需求画每一页图</div></div><span class="pill fix"><i></i>正在改</span></div>
+        <div class="card fixing" style="--h:var(--dsw-static-amber-600)"><div class="av">图</div><div><div class="nm">出图的</div><div class="jb">按需求画每一页图</div></div><span class="pill fix"><i></i>正在改</span></div>
         <div class="card" style="--h:var(--dsw-static-green-500)"><div class="av">P</div><div><div class="nm">做PPT的</div><div class="jb">一比一做成 PPT</div></div><span class="pill need"><i></i>需要你</span></div>
         <div class="card" style="--h:var(--dsw-static-green-500)"><div class="av">P</div><div><div class="nm">做PPT的</div><div class="jb">一比一做成 PPT</div></div><span class="pill ok"><i></i>做好了</span></div>
       </div>
@@ -235,7 +249,7 @@ code.k{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:#F1
         <div class="card" style="--h:var(--dsw-static-amber-400)"><div class="av">图</div><div><div class="nm">出图的</div><div class="jb">按需求画每一页图</div></div><span class="pill talk"><i></i>正在商量</span></div>
       </div><div class="gap"></div>
       <div class="row">
-        <div class="card" style="--h:var(--dsw-static-amber-400);border-color:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 16%,transparent)"><div class="av">图</div><div><div class="nm">出图的</div><div class="jb">按需求画每一页图</div></div><span class="pill fix"><i></i>正在改</span></div>
+        <div class="card fixing" style="--h:var(--dsw-static-amber-400)"><div class="av">图</div><div><div class="nm">出图的</div><div class="jb">按需求画每一页图</div></div><span class="pill fix"><i></i>正在改</span></div>
         <div class="card" style="--h:var(--dsw-static-green-400)"><div class="av">P</div><div><div class="nm">做PPT的</div><div class="jb">一比一做成 PPT</div></div><span class="pill need"><i></i>需要你</span></div>
         <div class="card" style="--h:var(--dsw-static-green-400)"><div class="av">P</div><div><div class="nm">做PPT的</div><div class="jb">一比一做成 PPT</div></div><span class="pill ok"><i></i>做好了</span></div>
       </div>
@@ -246,23 +260,23 @@ code.k{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:#F1
   <h2>③ 连线 <small>2px 曲线 + 实心三角箭头；静 = 灰，跑 = 蓝 + 小圆点朝箭头流，商量 = 琥珀虚线</small></h2>
   <div class="pair">
     <div class="h" data-mode="LIGHT"><h5>五种线</h5>
-      <svg width="640" height="150" viewBox="0 0 640 150">
+      <svg class="fit" style="aspect-ratio:640/150" viewBox="0 0 640 150">
         <g class="ln-g"><path class="ln" d="M20,40 C110,40 110,40 200,40"/><polygon class="arrow" points="194,34 194,46 204,40"/><text x="100" y="24" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">静 · 没在跑</text></g>
         <g class="ln-g busy"><path class="ln" d="M20,80 C110,80 110,80 200,80"/><polygon class="arrow" points="194,74 194,86 204,80"/><circle r="4.5" cx="80" cy="80" fill="var(--dsw-alias-state-business-primary)"/><circle r="4.5" cx="140" cy="80" fill="var(--dsw-alias-state-business-primary)" opacity=".5"/><text x="100" y="106" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">跑 · 东西正在交过去</text></g>
         <g class="ln-g talk"><path class="ln" d="M240,40 C330,40 330,40 420,40"/><polygon class="arrow" points="414,34 414,46 424,40"/><text x="330" y="24" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">商量 · 琥珀虚线流动</text></g>
         <g class="ln-g cut"><path class="ln" d="M240,80 L300,80"/><path class="ln" d="M360,80 L420,80"/><polygon class="arrow" points="414,74 414,86 424,80"/><text x="330" y="106" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">先断开 · 线在，中间留缺口</text></g>
         <g class="ln-g" opacity=".35"><path class="ln" d="M460,40 C550,40 550,40 620,40" stroke-dasharray="2 6"/><text x="540" y="24" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">拆掉 · 线没了（只剩撤销）</text></g>
-        <g class="ln-g" opacity=".7"><path class="ln" d="M460,80 C550,80 550,80 620,80" stroke-dasharray="7 6" stroke="var(--dsw-alias-state-business-primary)"/><text x="540" y="106" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">拖的时候 · 蓝色虚线跟随</text></g>
+        <g class="ln-g drag" opacity=".7"><path class="ln" d="M460,80 C550,80 550,80 620,80"/><text x="540" y="106" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">拖的时候 · 蓝色虚线跟随</text></g>
       </svg>
     </div>
     <div class="h dark" data-mode="DARK"><h5>五种线</h5>
-      <svg width="640" height="150" viewBox="0 0 640 150">
+      <svg class="fit" style="aspect-ratio:640/150" viewBox="0 0 640 150">
         <g class="ln-g"><path class="ln" d="M20,40 C110,40 110,40 200,40"/><polygon class="arrow" points="194,34 194,46 204,40"/><text x="100" y="24" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">静 · 没在跑</text></g>
         <g class="ln-g busy"><path class="ln" d="M20,80 C110,80 110,80 200,80"/><polygon class="arrow" points="194,74 194,86 204,80"/><circle r="4.5" cx="80" cy="80" fill="var(--dsw-alias-state-business-primary)"/><circle r="4.5" cx="140" cy="80" fill="var(--dsw-alias-state-business-primary)" opacity=".5"/><text x="100" y="106" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">跑 · 东西正在交过去</text></g>
         <g class="ln-g talk"><path class="ln" d="M240,40 C330,40 330,40 420,40"/><polygon class="arrow" points="414,34 414,46 424,40"/><text x="330" y="24" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">商量 · 琥珀虚线流动</text></g>
         <g class="ln-g cut"><path class="ln" d="M240,80 L300,80"/><path class="ln" d="M360,80 L420,80"/><polygon class="arrow" points="414,74 414,86 424,80"/><text x="330" y="106" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">先断开 · 线在，中间留缺口</text></g>
         <g class="ln-g" opacity=".35"><path class="ln" d="M460,40 C550,40 550,40 620,40" stroke-dasharray="2 6"/><text x="540" y="24" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">拆掉 · 线没了（只剩撤销）</text></g>
-        <g class="ln-g" opacity=".7"><path class="ln" d="M460,80 C550,80 550,80 620,80" stroke-dasharray="7 6" stroke="var(--dsw-alias-state-business-primary)"/><text x="540" y="106" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">拖的时候 · 蓝色虚线跟随</text></g>
+        <g class="ln-g drag" opacity=".7"><path class="ln" d="M460,80 C550,80 550,80 620,80"/><text x="540" y="106" font-size="11.5" fill="var(--dsw-alias-label-tertiary)" text-anchor="middle">拖的时候 · 蓝色虚线跟随</text></g>
       </svg>
     </div>
   </div>
@@ -270,29 +284,33 @@ code.k{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:#F1
 
   <h2>④ 圈 <small>框（虚线边、淡彩底）= 他所在的组；环绕圈 = 再加一样本事；继承自母体的三个（画布、大模型管理、工具箱）= 实线 + 锁</small></h2>
   <div class="pair">
-    <div class="h" data-mode="LIGHT" style="min-height:320px"><h5>一张小图纸</h5>
-      <svg width="100%" height="250" viewBox="0 0 640 250" style="position:absolute;left:0;top:40px">
-        <rect class="rframe" x="4" y="4" width="632" height="242" rx="8"/>
-        <rect class="zone" style="--hue:var(--dsw-static-violet-600)" x="24" y="30" width="420" height="200" rx="16"/>
-        <path class="zone loop" style="--hue:var(--dsw-static-deepseek-500)" d="M 234,58 C 330,56 380,110 378,160 C 376,210 310,240 234,238 C 158,236 88,210 86,160 C 84,110 138,60 234,58 Z"/>
-        <rect class="zone" style="--hue:var(--dsw-static-green-500)" x="470" y="30" width="150" height="200" rx="16" stroke-dasharray="8 6"/>
-      </svg>
-      <div style="position:absolute;left:34px;top:46px" class="ztag" style="--hue:var(--dsw-static-violet-600)"><i style="background:var(--dsw-static-violet-600)"></i>会思考 · 3 位队员</div>
-      <div style="position:absolute;left:244px;top:84px" class="ztag"><i style="background:var(--dsw-static-deepseek-500)"></i>会调研 · 2 位队员</div>
-      <div style="position:absolute;left:480px;top:46px" class="ztag"><i style="background:var(--dsw-static-green-500)"></i>新环绕圈 · 1 位队员</div>
-      <div style="position:absolute;left:10px;top:8px;display:flex;gap:6px"><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 画布</span><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 大模型管理</span><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 工具箱</span></div><div style="position:absolute;right:14px;top:10px;font-size:11px;color:var(--dsw-alias-label-tertiary)">来自万神殿 · 只能调，不能拆</div>
+    <div class="h" data-mode="LIGHT"><h5>一张小图纸</h5>
+      <div class="rrow"><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 画布</span><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 大模型管理</span><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 工具箱</span><span class="rnote">来自万神殿 · 只能调，不能拆</span></div>
+      <div class="sheet fit">
+        <svg width="640" height="250" viewBox="0 0 640 250">
+          <rect class="rframe" x="4" y="4" width="632" height="242" rx="8"/>
+          <rect class="zone" style="--hue:var(--dsw-static-violet-600)" x="24" y="30" width="420" height="200" rx="16"/>
+          <path class="zone loop" style="--hue:var(--dsw-static-deepseek-500)" d="M 234,58 C 330,56 380,110 378,160 C 376,210 310,240 234,238 C 158,236 88,210 86,160 C 84,110 138,60 234,58 Z"/>
+          <rect class="zone" style="--hue:var(--dsw-static-green-500)" x="470" y="30" width="150" height="200" rx="16" stroke-dasharray="8 6"/>
+        </svg>
+        <div class="ztag" style="--hue:var(--dsw-static-violet-600);left:2.1875%;top:6.8%"><i style="background:var(--dsw-static-violet-600)"></i>会思考 · 3 位队员</div>
+        <div class="ztag" style="--hue:var(--dsw-static-deepseek-500);left:30.46875%;top:18%"><i style="background:var(--dsw-static-deepseek-500)"></i>会调研 · 2 位队员</div>
+        <div class="ztag" style="--hue:var(--dsw-static-green-500);left:71.875%;top:6.8%"><i style="background:var(--dsw-static-green-500)"></i>新环绕圈 · 1 位队员</div>
+      </div>
     </div>
-    <div class="h dark" data-mode="DARK" style="min-height:320px"><h5>一张小图纸</h5>
-      <svg width="100%" height="250" viewBox="0 0 640 250" style="position:absolute;left:0;top:40px">
-        <rect class="rframe" x="4" y="4" width="632" height="242" rx="8"/>
-        <rect class="zone" style="--hue:var(--dsw-static-violet-400)" x="24" y="30" width="420" height="200" rx="16"/>
-        <path class="zone loop" style="--hue:var(--dsw-static-deepseek-400)" d="M 234,58 C 330,56 380,110 378,160 C 376,210 310,240 234,238 C 158,236 88,210 86,160 C 84,110 138,60 234,58 Z"/>
-        <rect class="zone" style="--hue:var(--dsw-static-green-400)" x="470" y="30" width="150" height="200" rx="16" stroke-dasharray="8 6"/>
-      </svg>
-      <div style="position:absolute;left:34px;top:46px" class="ztag" style="--hue:var(--dsw-static-violet-400)"><i style="background:var(--dsw-static-violet-400)"></i>会思考 · 3 位队员</div>
-      <div style="position:absolute;left:244px;top:84px" class="ztag"><i style="background:var(--dsw-static-deepseek-400)"></i>会调研 · 2 位队员</div>
-      <div style="position:absolute;left:480px;top:46px" class="ztag"><i style="background:var(--dsw-static-green-400)"></i>新环绕圈 · 1 位队员</div>
-      <div style="position:absolute;left:10px;top:8px;display:flex;gap:6px"><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 画布</span><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 大模型管理</span><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 工具箱</span></div><div style="position:absolute;right:14px;top:10px;font-size:11px;color:var(--dsw-alias-label-tertiary)">来自万神殿 · 只能调，不能拆</div>
+    <div class="h dark" data-mode="DARK"><h5>一张小图纸</h5>
+      <div class="rrow"><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 画布</span><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 大模型管理</span><span class="rtag"><svg viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2"/></svg>继承 · 工具箱</span><span class="rnote">来自万神殿 · 只能调，不能拆</span></div>
+      <div class="sheet fit">
+        <svg width="640" height="250" viewBox="0 0 640 250">
+          <rect class="rframe" x="4" y="4" width="632" height="242" rx="8"/>
+          <rect class="zone" style="--hue:var(--dsw-static-violet-400)" x="24" y="30" width="420" height="200" rx="16"/>
+          <path class="zone loop" style="--hue:var(--dsw-static-deepseek-400)" d="M 234,58 C 330,56 380,110 378,160 C 376,210 310,240 234,238 C 158,236 88,210 86,160 C 84,110 138,60 234,58 Z"/>
+          <rect class="zone" style="--hue:var(--dsw-static-green-400)" x="470" y="30" width="150" height="200" rx="16" stroke-dasharray="8 6"/>
+        </svg>
+        <div class="ztag" style="--hue:var(--dsw-static-violet-400);left:2.1875%;top:6.8%"><i style="background:var(--dsw-static-violet-400)"></i>会思考 · 3 位队员</div>
+        <div class="ztag" style="--hue:var(--dsw-static-deepseek-400);left:30.46875%;top:18%"><i style="background:var(--dsw-static-deepseek-400)"></i>会调研 · 2 位队员</div>
+        <div class="ztag" style="--hue:var(--dsw-static-green-400);left:71.875%;top:6.8%"><i style="background:var(--dsw-static-green-400)"></i>新环绕圈 · 1 位队员</div>
+      </div>
     </div>
   </div>
   <div class="spec"><b>规矩</b>：框 = 圆角 16、2px 虚线（10/7）、底色 = 边线色 11%；环绕圈 = 2.5px 实线、同样的底色，闭合后自动圆润；继承圈 = 1.5px 实线、无底色（母体的三个：画布、大模型管理、工具箱，在每张图纸最底层），标签是宿主的 tooltip 样式带锁图标，写“只能调，不能拆”。名牌永远在圈的左上角，点它能跟圈主说话。</div>
@@ -368,27 +386,50 @@ code.k{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:#F1
 
   <h2>⑦ 对话面板里的两样：商量小窗、给它的要求 <small>图纸页自带的右侧面板，样子照宿主右侧栏</small></h2>
   <div class="pair">
-    <div class="h" data-mode="LIGHT"><h5>商量小窗</h5>
-      <div style="width:300px">
-        <div class="th"><b>● 正在商量</b>管资料的 和 出图的<div style="margin-top:4px">第 2 轮 · 最多 5 轮 · 已用 40 秒</div></div>
-        <div class="tb">
-          <div class="turn"><span class="who" style="--h:var(--dsw-static-amber-600);background:color-mix(in srgb,var(--dsw-static-amber-600) 16%,transparent)">出图的</span><span class="sy">画到第 5 页，资料里只有两张图，不够画。</span></div>
-          <div class="turn"><span class="who" style="background:color-mix(in srgb,var(--dsw-static-deepseek-500) 16%,transparent)">管资料的</span><span class="sy">我去调研一下，补三张图，十分钟后交。</span></div>
-          <div class="row" style="margin-top:4px"><button class="btn line" style="flex:1">让它们继续</button><button class="btn talk" style="flex:1">我来定</button><button class="btn ghost" style="flex:1">先停下</button></div>
+    <div class="h" data-mode="LIGHT">
+      <div class="row prow">
+        <div class="pcol" style="width:300px"><h5>商量小窗</h5>
+          <div class="th"><b>● 正在商量</b>管资料的 和 出图的<div style="margin-top:4px">第 2 轮 · 最多 5 轮 · 已用 40 秒</div></div>
+          <div class="tb">
+            <div class="turn"><span class="who" style="--h:var(--dsw-static-amber-600)">出图的</span><span class="sy">画到第 5 页，资料里只有两张图，不够画。</span></div>
+            <div class="turn"><span class="who" style="--h:var(--dsw-static-deepseek-500)">管资料的</span><span class="sy">我去调研一下，补三张图，十分钟后交。</span></div>
+            <div class="row"><button class="btn line" style="flex:1">让它们继续</button><button class="btn talk" style="flex:1">我来定</button><button class="btn ghost" style="flex:1">先停下</button></div>
+          </div>
+        </div>
+        <div class="pcol" style="width:360px"><h5>给它的要求</h5>
+          <div class="ptabs"><span class="ptab">说话</span><span class="ptab on">给它的要求</span></div>
+          <div class="pb">
+            <div class="req"><span class="n">1</span><span class="tx">按需求画每一页的图，风格统一。</span><b>改一改</b></div>
+            <div class="req"><span class="n">2</span><span class="tx">每页图顶部留一行放标题。<span class="fresh">刚刚加的</span></span><b>改一改</b></div>
+            <div class="req"><span class="n">3</span><span class="tx">画完交给「做PPT的」。</span><b>改一改</b></div>
+            <div class="pnote">这些都是它记住的要求，全是人话句子，随手能改。</div>
+          </div>
         </div>
       </div>
     </div>
-    <div class="h dark" data-mode="DARK"><h5>商量小窗</h5>
-      <div style="width:300px">
-        <div class="th"><b>● 正在商量</b>管资料的 和 出图的<div style="margin-top:4px">第 2 轮 · 最多 5 轮 · 已用 40 秒</div></div>
-        <div class="tb">
-          <div class="turn"><span class="who" style="background:color-mix(in srgb,var(--dsw-static-amber-400) 16%,transparent)">出图的</span><span class="sy">画到第 5 页，资料里只有两张图，不够画。</span></div>
-          <div class="turn"><span class="who" style="background:color-mix(in srgb,var(--dsw-static-deepseek-400) 16%,transparent)">管资料的</span><span class="sy">我去调研一下，补三张图，十分钟后交。</span></div>
-          <div class="row" style="margin-top:4px"><button class="btn line" style="flex:1">让它们继续</button><button class="btn talk" style="flex:1">我来定</button><button class="btn ghost" style="flex:1">先停下</button></div>
+    <div class="h dark" data-mode="DARK">
+      <div class="row prow">
+        <div class="pcol" style="width:300px"><h5>商量小窗</h5>
+          <div class="th"><b>● 正在商量</b>管资料的 和 出图的<div style="margin-top:4px">第 2 轮 · 最多 5 轮 · 已用 40 秒</div></div>
+          <div class="tb">
+            <div class="turn"><span class="who" style="--h:var(--dsw-static-amber-400)">出图的</span><span class="sy">画到第 5 页，资料里只有两张图，不够画。</span></div>
+            <div class="turn"><span class="who" style="--h:var(--dsw-static-deepseek-400)">管资料的</span><span class="sy">我去调研一下，补三张图，十分钟后交。</span></div>
+            <div class="row"><button class="btn line" style="flex:1">让它们继续</button><button class="btn talk" style="flex:1">我来定</button><button class="btn ghost" style="flex:1">先停下</button></div>
+          </div>
+        </div>
+        <div class="pcol" style="width:360px"><h5>给它的要求</h5>
+          <div class="ptabs"><span class="ptab">说话</span><span class="ptab on">给它的要求</span></div>
+          <div class="pb">
+            <div class="req"><span class="n">1</span><span class="tx">按需求画每一页的图，风格统一。</span><b>改一改</b></div>
+            <div class="req"><span class="n">2</span><span class="tx">每页图顶部留一行放标题。<span class="fresh">刚刚加的</span></span><b>改一改</b></div>
+            <div class="req"><span class="n">3</span><span class="tx">画完交给「做PPT的」。</span><b>改一改</b></div>
+            <div class="pnote">这些都是它记住的要求，全是人话句子，随手能改。</div>
+          </div>
         </div>
       </div>
     </div>
   </div>
+  <div class="spec"><b>规矩</b>：点一位队员，右边的面板打开，有两页：<b>说话</b>和<b>给它的要求</b>。它们商量的时候，面板换成商量小窗：一开始就能看全过程，不是事后转述——谁跟谁、第几轮、各自说了什么，每说一句冒一句，顶上写着最多几轮。底下三个选择，不选也行：让它们继续、我来定、先停下。谈成了，它们改了图上哪一处，一条一条写清楚，旁边有撤销。给它的要求全是人话句子，随手能改；在“说话”里跟它说一句新要求，它会记到这里，标上“刚刚加的”，并给你一条“已改”，能撤销。</div>
 
   <h2>⑧ 字号与间距 <small>照宿主正文 14；我们不发明字号</small></h2>
   <div class="pair">
@@ -428,7 +469,7 @@ code.k{font-family:ui-monospace,Consolas,monospace;font-size:12px;background:#F1
     <tr><td>一个队员、一根线、一个圈分得清吗？</td><td>闭着一只眼、黑白模式下也分得清（靠形状不靠颜色）</td></tr>
     <tr><td>“先断开”和“拆掉”分得清吗？</td><td>断开的线还在，中间有缺口和标签；拆掉的线没了</td></tr>
     <tr><td>每一处改动都有撤销吗？</td><td>有。加人、请走、连线、断开、交回母体、改要求——全部</td></tr>
-    <tr><td>界面上有禁用词吗？</td><td>对照 02 号用词表，一个都没有</td></tr>
+    <tr><td>界面上有禁用词吗？</td><td>对照仓库里的 <a href="../glossary.md">术语表</a>，一个都没有</td></tr>
   </table>
 </div>
 </body>
