@@ -12,8 +12,8 @@
  * 三条路各一条，外加“配好之后活过来”：
  *   1. 配了 modelRoute：用它，而且是固定的一条——宿主默认后来变了也不跟；
  *   2. 没配、宿主默认有：用宿主默认，拿到的是**活的取值器**（宿主给自己配的 agent 就是这么做的，session-controller agent.ts:453–461）；
- *   3. 两样都没有：create 一次都没被调（宿主里没建会话）；插件没哑（这一抛不进 ready）；图纸说“需要你”、底栏和名牌写那两句、
- *      总目录数上它；跟它说话、点名牌、开始，回的都是那两句；
+ *   3. 两样都没有：create 一次都没被调（宿主里没建会话）；插件没哑（这一抛不进 ready）；图纸说“需要你”、底栏写那句、
+ *      名牌照旧是圈名（长句不进名牌）、总目录数上它；跟它说话、点名牌、开始，回的都是那两句；
  *   4. 被拒之后配一个默认模型、把插件关掉再打开：队伍活过来，记着的原因清掉。
  *
  * 类型上同 tools-mount.test.ts：宿主的 ToolsService 只拿得到运行时（环境声明把那个模块名的类型整个遮住了），
@@ -300,13 +300,13 @@ test('路 3：没配 modelRoute、宿主也没有默认模型 → 出生前就�
     assert.equal(sheet.assembling, true, '队伍没生出来，还是“在组队”')
     // 日志里也有那一行。
     assert.ok(host.lines.some((line) => line === `warn pantheon: team "${SPEC.id}" was not born: ${BIRTH_REFUSED.message} · ${BIRTH_REFUSED.whatYouCanDo}`), `该有一行“没出生”的警告；实际：\n${host.lines.join('\n')}`)
-    // 底栏、名牌、总目录。
+    // 底栏、总目录；名牌不换字。
     const view = await host.sheet()
     assert.equal(view.sheet.status, 'needs-you', '图纸说“需要你”，不是“正在组队”')
     assert.equal(view.statusLine, BIRTH_REFUSED.message, '底栏写那一句')
     assert.equal(view.canRun, false, '“试一次”暗着')
     assert.ok(view.captain.ownerId !== undefined, '队长那个圈该在')
-    assert.equal(view.captain.name, BIRTH_REFUSED.message, '名牌写那一句')
+    assert.notEqual(view.captain.name, BIRTH_REFUSED.message, '名牌不写那一句：长句进名牌会被卡片压住（Athena 定稿，W280）')
     const row = demoRow(await host.read<SheetSummary[]>('listSheets'))
     assert.ok(row !== undefined)
     assert.equal(row.counts.needsYou, 1, '总目录“需要我”数上它')
@@ -394,7 +394,7 @@ test('被拒之后：配一个默认模型、把插件关掉再打开 → 队伍
     assert.equal(sheet.birthRefused, undefined, '记着的原因清掉了')
     const view = await host.sheet()
     assert.notEqual(view.statusLine, BIRTH_REFUSED.message, '底栏不再写那一句')
-    assert.notEqual(view.captain.name, BIRTH_REFUSED.message, '名牌不再写那一句')
+    assert.equal(view.captain.name, refused.captain.name, '名牌前后是同一块牌子：被拒的时候也不换字')
     assert.equal(view.sheet.status, 'idle', '图纸一切正常')
     assert.equal(demoRow(await host.read<SheetSummary[]>('listSheets'))?.counts.needsYou, 0, '总目录不再数它')
     // 现在说话不再被拒：话送到了队长手里。
@@ -404,4 +404,12 @@ test('被拒之后：配一个默认模型、把插件关掉再打开 → 队伍
   } finally {
     await host.unload()
   }
+})
+
+test('那两句是 Athena 逐字定的（07 号《没配 AI 的时候，图纸上怎么说》C 节；W280）：字变了得是有意识地变', () => {
+  // 界面整句由后台给、界面照抄，定稿权在 Athena（phrases.ts 文件头）。这条不测逻辑，是让“顺手改了字”出声：要改，连着这里一起改。
+  assert.deepEqual(BIRTH_REFUSED, {
+    message: '这支队伍还没配 AI，现在干不了活',
+    whatYouCanDo: '去「设置 → 模型」里配好 AI；再点左边一栏的「插件」，把万神殿关掉，再打开',
+  })
 })

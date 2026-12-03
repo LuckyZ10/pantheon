@@ -20824,7 +20824,6 @@ function projectSheet(ctx, sheetId) {
   const undo = latestUndoable(ctx.store.changes, sheet.id);
   const captainDomain = domains.find((d) => d.ownerId !== void 0 && ctx.store.nodes.get(d.ownerId)?.kind === "captain");
   const captain = captainDomain === void 0 ? { id: `${sheet.id}/captain`, name: "", gives: "", accent: 0, origin: "own", locked: false, shape: "frame", members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] } : projectDomain(ctx, captainDomain);
-  if (sheet.birthRefused !== void 0 && captain.ownerId !== void 0) captain.name = sheet.birthRefused.message;
   const status = deriveSheetStatus(ctx, sheet);
   const nodes = ctx.nodesOf(sheet.id);
   return {
@@ -43512,9 +43511,9 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 // ../dsh-adapter/src/phrases.ts
 var BIRTH_REFUSED = {
   /** 句 2：现在怎么了。 */
-  message: "\u73B0\u5728\u7528\u4E0D\u4E86 AI\uFF1A\u8FD9\u652F\u961F\u4F0D\u8FD8\u6CA1\u914D AI",
+  message: "\u8FD9\u652F\u961F\u4F0D\u8FD8\u6CA1\u914D AI\uFF0C\u73B0\u5728\u5E72\u4E0D\u4E86\u6D3B",
   /** 句 3：你能做什么。 */
-  whatYouCanDo: "\u53BB DeepSeek Harness \u7684\u300C\u8BBE\u7F6E \u2192 \u6A21\u578B\u300D\u91CC\u9009\u4E00\u4E2A\uFF1B\u9009\u597D\u4E86\uFF0C\u5728\u300C\u63D2\u4EF6\u300D\u91CC\u628A\u4E07\u795E\u6BBF\u5173\u6389\u518D\u6253\u5F00"
+  whatYouCanDo: "\u53BB\u300C\u8BBE\u7F6E \u2192 \u6A21\u578B\u300D\u91CC\u914D\u597D AI\uFF1B\u518D\u70B9\u5DE6\u8FB9\u4E00\u680F\u7684\u300C\u63D2\u4EF6\u300D\uFF0C\u628A\u4E07\u795E\u6BBF\u5173\u6389\uFF0C\u518D\u6253\u5F00"
 };
 
 // ../dsh-adapter/src/agents.ts

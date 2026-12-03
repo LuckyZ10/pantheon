@@ -428,9 +428,9 @@ export function projectSheet(ctx: ViewContext, sheetId: string): SheetView | und
   const captain: DomainView = captainDomain === undefined
     ? { id: `${sheet.id}/captain`, name: '', gives: '', accent: 0, origin: 'own', locked: false, shape: 'frame', members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] }
     : projectDomain(ctx, captainDomain)
-  // 队伍出生被拒：名牌不写圈名，写那句“现在怎么了”。名牌的字是内核给的（界面照抄），所以不用动界面。
-  // 契约线上一个字段不加：还是那个 name，只是此刻它该说的是这句。
-  if (sheet.birthRefused !== undefined && captain.ownerId !== undefined) captain.name = sheet.birthRefused.message
+  // 队伍出生被拒：名牌照旧写圈名（“队长 · 名字 · N 位队员”），不换字。名牌是为短名字做的小牌子，那句“现在怎么了”
+  // 放进去会被卡片压住、只露半截（Athena 07 号《没配 AI 的时候，图纸上怎么说》A 节定稿；W280 去掉了以前写进名牌的做法）。
+  // 那一句走底栏（statusLineOf）和被拒的回执；图纸页页头下那条常驻说明要的东西不在这里给。
   const status = deriveSheetStatus(ctx, sheet)
   const nodes = ctx.nodesOf(sheet.id)
   return {
