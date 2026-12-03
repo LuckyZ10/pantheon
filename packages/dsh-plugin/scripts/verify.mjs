@@ -175,7 +175,7 @@ async function runTheme(theme, chrome, down = '') {
 
     // 左侧入口 → 总目录（契约：打开先落在总目录）
     const nav = await center('#entries button')
-    check('左侧栏有入口', !!nav)
+    check('左侧栏入口显示“万神殿”', !!nav && await ev(`return document.querySelector('#entries button')?.textContent==='万神殿'`))
     await click(nav.x, nav.y)
 
     if (down) {
