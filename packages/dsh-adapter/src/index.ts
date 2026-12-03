@@ -93,13 +93,29 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     // 两处用它：适配层送话、读对话之前问「它此刻住在哪」（agents.ts 的 botSession）；内核认人时问「这个会话是哪位 Bot 的」。
     // 名单不在，两条都永远回空，和以前一模一样。
     const roster = readRoster(ctx, log)
+    // 出生被搁下的队员（队长是接上来的 Bot、出生那一刻够不着）：适配层照它画“需要你”，bootstrapTeam 往里记。同一个集合。
+    const heldBirths = new Set<string>()
     const agents = createDshAgents({
       ctx,
       log,
       pending,
+      heldBirths,
       ...(config.modelRoute === undefined ? {} : { agentOptions: config.modelRoute }),
       ...(config.debug === true ? { debug: true } : {}),
       botSession: (botId) => roster.botSession(botId),
+      // 适配层查到一位接上来的队员此刻住在哪、档案上还没记会话：让内核记上（它从此算「出生了」，不用重启插件）。
+      // 内核这时一定已经造好——status 只在内核起来之后才会被问。记上了、没记上，都写一行：事后查得到它是怎么回来的。
+      noteLocated: (nodeId, sessionId) => {
+        const noting = kernel?.attachSession(nodeId, sessionId)
+        if (noting === undefined) return Promise.reject(new Error('the kernel is not up yet'))
+        return noting.then(
+          () => { log.info(`pantheon: attached teammate ${nodeId} lives in session ${sessionId} now; recorded on its record`) },
+          (error: unknown) => {
+            log.warn(`pantheon: could not record where attached teammate ${nodeId} lives now: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+            throw error
+          },
+        )
+      },
       rootOfChild: (child) => {
         const captain = kernel?.teamOf(child.sheetId)?.captain
         return captain === undefined ? undefined : refOf(captain)
@@ -135,7 +151,7 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     await started.start()
     for (const listener of listeners) started.subscribe(listener)
     if (config.team !== undefined) {
-      await bootstrapTeam({ kernel: started, agents, log }, readTeamSpec(config.team))
+      await bootstrapTeam({ kernel: started, agents, log, heldBirths, botSession: (botId) => roster.botSession(botId) }, readTeamSpec(config.team))
     }
     log.info('pantheon: kernel ready')
     return started
