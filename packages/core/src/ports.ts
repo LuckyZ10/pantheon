@@ -16,6 +16,12 @@ export interface NodeRef {
   name: string
   /** 工作目录（生它的时候用）。 */
   cwd?: string
+  /**
+   * 这位队员接的是一位 Bot 本人（「七位接上图纸」步 2）。有它，上面的 sessionId 只是「上次见到它住在哪」——
+   * Bot 的对话会换段，换了的旧段送话不报错、却没人看得到。适配层送话、读对话之前先问 DS Bot 的名单它此刻住在哪。
+   * 内核只把它原样带出去（refOf），自己一处都不读。
+   */
+  botId?: string
 }
 
 /** 给队员的话开头带的记号（contracts.md 第 10 节）。队员回报时带同一个编号。 */
@@ -55,6 +61,12 @@ export interface AgentStatus {
   live: boolean
   /** 在不在干活。 */
   running: boolean
+  /**
+   * 这位队员此刻够不着，这一句说怎么回事（人话，图上原样给用户看）。有它＝图上画成“需要你”，
+   * 不画成“在商量 / 在改 / 在干活 / 等着接活”——它什么都收不到，画成在忙就是骗人。live、running 都按 false 看。
+   * 今天只有接上来的 Bot 会这样：找不到它此刻住在哪段对话。冷着不算够不着（冷着叫得醒）。
+   */
+  unreachable?: string
 }
 
 /** 宿主那边的队员。 */

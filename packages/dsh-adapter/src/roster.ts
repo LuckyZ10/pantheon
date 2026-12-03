@@ -1,5 +1,5 @@
 /**
- * DS Bot 的名单（「七位接上图纸」步 2 · A1；设计 docs/architecture/attach-live-bots.md §5，细则 docs/handoff/w291-conclusion.md §三 A1）。
+ * DS Bot 的名单（「七位接上图纸」步 2 · A1；细则 docs/handoff/w291-conclusion.md §三 A1。设计稿是 Daedalus 的，没进这个仓库）。
  *
  * 接上来的队员是 Bot 本人。Bot 的对话会换段（压缩一次换一个会话编号），档案上记的会话编号只是「上次见到它住在哪」；
  * 真相在 DS Bot 那里：这个会话是哪位 Bot 的（sessionBot）、这位 Bot 此刻住在哪（botSession）。

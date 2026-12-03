@@ -89,20 +89,22 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
   const ready: Promise<Kernel> = (async () => {
     const opened = await openPantheonStore(ctx)
     closeStore = () => opened.close()
+    // DS Bot 的名单（哪位 Bot 此刻住在哪个会话）：每次用都现取、不进 inject（没装 DS Bot 的宿主上它就是空的）。
+    // 两处用它：适配层送话、读对话之前问「它此刻住在哪」（agents.ts 的 botSession）；内核认人时问「这个会话是哪位 Bot 的」。
+    // 名单不在，两条都永远回空，和以前一模一样。
+    const roster = readRoster(ctx, log)
     const agents = createDshAgents({
       ctx,
       log,
       pending,
       ...(config.modelRoute === undefined ? {} : { agentOptions: config.modelRoute }),
       ...(config.debug === true ? { debug: true } : {}),
+      botSession: (botId) => roster.botSession(botId),
       rootOfChild: (child) => {
         const captain = kernel?.teamOf(child.sheetId)?.captain
         return captain === undefined ? undefined : refOf(captain)
       },
     })
-    // DS Bot 的名单（哪位 Bot 此刻住在哪个会话）：每次用都现取、不进 inject（没装 DS Bot 的宿主上它就是空的）。
-    // 内核只问它一样——这个会话是哪位 Bot 的（nodeOf 认人时用）。名单不在，这条就永远回空，和以前一模一样。
-    const roster = readRoster(ctx, log)
     const started = new Kernel({ store: opened.store, agents, log, sessionBot: (sessionId) => roster.sessionBot(sessionId) })
     kernel = started
     // 两套工具在这里构造一次。参数写得不合宿主的规矩，这一步就抛——进了下面 ready.catch，

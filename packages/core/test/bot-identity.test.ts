@@ -1,5 +1,6 @@
 /**
- * 队员接的是 Bot 本人时，内核按 Bot 编号认人、不按会话编号（「七位接上图纸」步 1；设计 docs/architecture/attach-live-bots.md §3.1–3.4）。
+ * 队员接的是 Bot 本人时，内核按 Bot 编号认人、不按会话编号（「七位接上图纸」步 1；怎么拆、每条怎么验见 docs/handoff/w291-conclusion.md）。
+ * （设计稿是 Daedalus 的，没进这个仓库——这里不引它的章节号。）
  *
  * Bot 的对话会换段：压缩一次换一个会话编号，Bot 编号从出生起不变。所以带 botId 的队员，宿主拿**新段**的编号来问
  * 「这是哪位队员」时，档案上没有这个编号——只有现问适配层（sessionBot：这个会话是哪个 Bot 的）才认得出。
@@ -9,11 +10,16 @@
  *   ② 换段还认得出，而且每次都现问（问两次就查两次——不存结果。存下来就是按旧编号认人）；
  *   ③ 不填口子 ＝ 以前的行为：同样的新段编号认不出，出生出来的队员照旧按会话编号认；
  *   ④ 两条索引一个真相：按会话编号（档案上记的）和经 Bot 编号（现问的）找到同一位；搬进来的档案上带 botId。
- * 口子里「这个 Bot 现在住哪」（botSession）步 1 里内核没有读它的地方，这里不验。
+ * 步 2（A2）内核这一侧，在文件后半：
+ *   ⑤ 调队员口子时把 botId 原样带出去（refOf）——内核自己不读它，适配层拿它问名单“此刻住在哪”；
+ *   ⑥ 口子说这位够不着（status.unreachable）：画成“需要你”、底栏数上它、不写“一切正常”；
+ *   ⑦ 够不着的队员，对话面板照样打得开。
+ * 「这个 Bot 现在住哪」（botSession）内核没有读它的地方，这里不验——那是适配层的事（适配层 test/attach-bots.test.ts）。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Kernel, createMemoryStore, type AgentPort, type NodeRecord, type TeamSpec } from '../src/index.ts'
+import { Kernel, createMemoryStore, type AgentPort, type NodeRecord, type NodeRef, type TeamSpec } from '../src/index.ts'
+import type { Conversation, SheetSummary, SheetView } from '../../contract/src/index.ts'
 
 /** 不说话的队员口子：只数送出去的话。 */
 function countingAgents(): AgentPort & { sent: number } {
@@ -63,9 +69,9 @@ const newKernel = (store: ReturnType<typeof createMemoryStore>, agents: AgentPor
   new Kernel({ store, agents, log: quiet, ...(ports === undefined ? {} : { sessionBot: (s: string) => ports.sessionBot(s) }) })
 
 /** 账上有一支队伍。withOldSession 时甲的档案上记着它出生时的旧会话（和 attachSession 做的一样）；记录都是事后从账上重读的。 */
-async function team(ports?: Roster, options: { withOldSession?: boolean } = {}) {
+async function team(ports?: Roster, options: { withOldSession?: boolean; agents?: AgentPort } = {}) {
   const store = createMemoryStore()
-  const agents = countingAgents()
+  const agents = options.agents ?? countingAgents()
   const kernel = newKernel(store, agents, ports)
   await kernel.start()
   await kernel.importTeam(SPEC)
@@ -85,7 +91,8 @@ test('① 认得出：带 botId 的队员换了一段，宿主拿新段编号来
   assert.equal(jia.botId, JIA_BOT)
   // 新段编号 → 同一位队员（不是 undefined，也不是别人）
   const found = kernel.nodeOfSession(JIA_NEW_SESSION)
-  assert.deepEqual(found, { sheetId: SPEC.id, nodeId: jia.id, sessionId: JIA_OLD_SESSION, kind: 'worker', name: '甲', duty: jia.duty })
+  // botId 是步 2（A2）加进 NodeRef 的：内核经 refOf 原样带出去给适配层、自己不读——适配层送话前拿它问名单“此刻住在哪”。
+  assert.deepEqual(found, { sheetId: SPEC.id, nodeId: jia.id, sessionId: JIA_OLD_SESSION, kind: 'worker', name: '甲', duty: jia.duty, botId: JIA_BOT })
   // 旧段编号照旧认得出（它还在会话索引里）
   assert.equal(kernel.nodeOfSession(JIA_OLD_SESSION)?.nodeId, jia.id)
   // 底稿也是同一位的
@@ -159,4 +166,116 @@ test('④ 搬进来的档案上带 botId：队长和甲有，乙没有；有它�
   await bareKernel.start()
   await bareKernel.importTeam({ ...SPEC, captain: { name: '队长', duty: '带队伍', charter: '你是队长。', bounds: '' }, members: [{ name: '甲', duty: '管资料', charter: '你是甲。', bounds: '' }] })
   for (const [, record] of bare.nodes.entries()) assert.equal('botId' in record, false)
+})
+
+// ================================================================
+// 步 2 · A2：内核这一侧——botId 原样带出去；够不着的队员画成“需要你”
+// ================================================================
+
+/** 这一句是测试自己的（产品那句在适配层 phrases.ts，定稿权在 Athena）。 */
+const LOST = '找不到「甲」现在的聊天'
+
+/** 说得出“够不着”的队员口子：lost 里记着 Bot 编号的队员，status 回 unreachable；还记下 send 收到的每一位（NodeRef）。 */
+function reachAgents(): AgentPort & { lost: Set<string>; refs: NodeRef[] } {
+  const self = {
+    sent: 0,
+    lost: new Set<string>(),
+    refs: [] as NodeRef[],
+    async send(node: NodeRef) { self.sent += 1; self.refs.push(node); return { messageId: `m${self.sent}` } },
+    status(node: NodeRef) {
+      return node.botId !== undefined && self.lost.has(node.botId) ? { live: false, running: false, unreachable: LOST } : { live: true, running: false }
+    },
+    async conversation() { return [] },
+    async availableTools() { return [] },
+    async listSkills() { return [] },
+    events: { onMessage: () => () => {}, onStatus: () => () => {}, onError: () => () => {} },
+  }
+  self satisfies AgentPort
+  return self
+}
+
+const viewOf = (kernel: Kernel): Promise<SheetView> => kernel.read('getSheet', { id: SPEC.id }) as Promise<SheetView>
+const rowOf = async (kernel: Kernel): Promise<SheetSummary | undefined> => ((await kernel.read('listSheets', {})) as SheetSummary[]).find((s) => s.id === SPEC.id)
+const say = (kernel: Kernel, nodeId: string, text: string) => kernel.command({ commandId: `talk-${Math.random()}`, sheetId: SPEC.id, type: 'node.talk', payload: { nodeId, text } })
+
+test('⑤ A2：内核调队员口子时把 botId 原样带出去——档案上有才带，没有的连键都没有；旧段编号照旧带着（内核不替谁判断它新不新）', async () => {
+  const agents = reachAgents()
+  const { kernel, jia, yi } = await team(undefined, { agents })
+  await kernel.attachSession(yi.id, 'sess-yi')
+  // 查得到的那一位（nodeOfSession）带着
+  assert.equal(kernel.nodeOfSession(JIA_OLD_SESSION)?.botId, JIA_BOT)
+  assert.equal('botId' in kernel.nodeOfSession('sess-yi')!, false, '乙不带 botId：不多出这个键')
+  // 送话时口子收到的那一位也带着：内核 27 处都经 refOf，这里验 send 这一条
+  await kernel.sealCaptain(SPEC.id)
+  const receipt = await say(kernel, jia.id, '在吗')
+  assert.equal(receipt.ok, true, `话该交给口子；实际：${JSON.stringify(receipt)}`)
+  assert.deepEqual(agents.refs.at(-1), { sheetId: SPEC.id, nodeId: jia.id, sessionId: JIA_OLD_SESSION, kind: 'worker', name: '甲', botId: JIA_BOT })
+  await say(kernel, yi.id, '在吗')
+  assert.deepEqual(agents.refs.at(-1), { sheetId: SPEC.id, nodeId: yi.id, sessionId: 'sess-yi', kind: 'worker', name: '乙' })
+  kernel.dispose()
+})
+
+test('⑥ A2：口子说这位够不着——名牌画成“需要你”、说明是那一句；图纸“需要你”；底栏数上它、不写“一切正常”；总目录“需要我”数上它；找回来了就回到原样', async () => {
+  const agents = reachAgents()
+  const { kernel, jia, yi } = await team(undefined, { agents })
+  await kernel.sealCaptain(SPEC.id)
+  try {
+    // 没人够不着：和以前一模一样
+    assert.equal((await viewOf(kernel)).statusLine, '一切正常 · 3 位队员等着接活 · 继承 3 个圈')
+    assert.equal((await rowOf(kernel))?.counts.needsYou, 0)
+    // 甲够不着了
+    agents.lost.add(JIA_BOT)
+    let view = await viewOf(kernel)
+    assert.equal(view.sheet.status, 'needs-you')
+    assert.deepEqual(view.nodes.find((n) => n.id === jia.id)?.badge, { state: 'needs-you', label: '需要你', note: LOST })
+    assert.equal(view.nodes.find((n) => n.id === yi.id)?.badge.state, 'idle', '别的队员照旧')
+    assert.equal(view.statusLine, '1 位队员找不到，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
+    assert.equal((await rowOf(kernel))?.status, 'needs-you')
+    assert.equal((await rowOf(kernel))?.counts.needsYou, 1, '总目录的“需要我”数上它')
+    // 队长也够不着：两位
+    agents.lost.add(SPEC.captain.botId!)
+    view = await viewOf(kernel)
+    assert.equal(view.statusLine, '2 位队员找不到，需要你看一眼 · 1 位队员等着接活 · 继承 3 个圈')
+    assert.equal((await rowOf(kernel))?.counts.needsYou, 2)
+    assert.equal(agents.refs.length, 0, '内核没有因为“够不着”自己去送什么——拒不拒是口子的事')
+    // 找回来了：回到原样，一句不多
+    agents.lost.clear()
+    assert.equal((await viewOf(kernel)).statusLine, '一切正常 · 3 位队员等着接活 · 继承 3 个圈')
+    assert.equal((await rowOf(kernel))?.counts.needsYou, 0)
+  } finally {
+    kernel.dispose()
+  }
+})
+
+test('⑥ A2：图纸暂停着也照画——暂停解决不了它（和“商量了太多轮”一个待遇）；别的队员还是“暂停”', async () => {
+  const agents = reachAgents()
+  const { kernel, store, jia, yi } = await team(undefined, { agents })
+  await kernel.sealCaptain(SPEC.id)
+  try {
+    await store.sheets.update(SPEC.id, (s) => ({ ...s, paused: true }))
+    agents.lost.add(JIA_BOT)
+    const view = await viewOf(kernel)
+    assert.equal(view.sheet.status, 'needs-you', '暂停的图纸上还是“需要你”')
+    assert.deepEqual(view.nodes.find((n) => n.id === jia.id)?.badge, { state: 'needs-you', label: '需要你', note: LOST })
+    assert.equal(view.nodes.find((n) => n.id === yi.id)?.badge.state, 'paused', '乙照旧是“暂停”')
+    // 暂停的图纸本来就不写“等着接活”（暂停着的队员不算空闲）；只多出“找不到”这一截
+    assert.equal(view.statusLine, '1 位队员找不到，需要你看一眼 · 继承 3 个圈')
+  } finally {
+    kernel.dispose()
+  }
+})
+
+test('⑦ A2：够不着的队员，对话面板照样打得开——读不到话就是空的，状态带着那一句，不报错', async () => {
+  const agents = reachAgents()
+  const { kernel, jia } = await team(undefined, { agents })
+  await kernel.sealCaptain(SPEC.id)
+  try {
+    agents.lost.add(JIA_BOT)
+    const conversation = await kernel.read('getConversation', { sheetId: SPEC.id, target: JSON.stringify({ kind: 'node', id: jia.id }) }) as Conversation
+    assert.deepEqual(conversation.messages, [], '它的话读不到：空的，不是报错')
+    assert.deepEqual(conversation.status, { state: 'needs-you', note: LOST }, '面板顶上带着那一句，用户看得出为什么是空的')
+    assert.equal(conversation.canSend, true, '面板照旧能发——发出去被拒时回的是口子那两句（适配层验）')
+  } finally {
+    kernel.dispose()
+  }
 })

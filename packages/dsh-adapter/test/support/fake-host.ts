@@ -106,6 +106,8 @@ export interface FakeHost {
   readonly lines: string[]
   /** 哪位 agent 收到了一句用户说的话。 */
   readonly followups: Followup[]
+  /** subagents.prompt 被调的每一回（给出生的冷队员捎话）：哪个子会话、说了什么。 */
+  readonly prompts: Array<{ childSessionId: string; text: string }>
   /** 会话控制器被请去叫过哪些会话（每一回记一次）。 */
   readonly resolved: string[]
   /** 会话控制器叫活了的冷会话。 */
@@ -116,6 +118,14 @@ export interface FakeHost {
   born(sessionId: string): DshAgent
   /** 一段落了盘、没活着的会话（会话控制器叫得活的那种）。 */
   cold(sessionId: string): void
+  /** 这段会话在宿主里整个没了（用户删了那段对话）：日志和活着的 agent 都拿掉。之后会话控制器对它回 session/not-found。 */
+  forget(sessionId: string): void
+  /** 让一位活着的 agent 变成“正在干活”（宿主广播 agent/status 的样子）。 */
+  running(agent: DshAgent): void
+  /** 这段会话日志里此刻的话（谁说的、说了什么），照写进去的次序。 */
+  saidOf(sessionId: string): Array<{ by: 'user' | 'node'; text: string }>
+  /** 会话控制器对冷会话也叫不活（照宿主 resume 失败：回 gateway/internal，不抛）。 */
+  readonly refuseWake: { on: boolean }
   /** 往一段会话的日志里落一条话（谁说的、说了什么）。 */
   say(sessionId: string, by: 'user' | 'node', text: string): void
   /**
@@ -154,20 +164,36 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
   const activated: Born[] = []
   const agents = new Map<string, DshAgent>()
   const followups: Followup[] = []
+  const prompts: Array<{ childSessionId: string; text: string }> = []
   const resolved: string[] = []
   const woke: string[] = []
   /** 落了盘的会话日志，按会话编号。 */
   const logs = new Map<string, { seq: number; events: DshSessionEvent[] }>()
   // 宿主广播 agent/created。宿主的 emit 是泛型，只收已声明的事件名（和 asDsh 同一条理由），只在这一处断言。
   const emitCreated = (agent: DshAgent): void => { (root as unknown as { emit(name: string, payload: { agent: DshAgent }): void }).emit('agent/created', { agent }) }
+  const emitStatus = (agent: DshAgent): void => { (root as unknown as { emit(name: string, payload: { agent: DshAgent; status: 'idle' | 'running' }): void }).emit('agent/status', { agent, status: agent.status }) }
+
+  const said = new Map<string, Array<{ by: 'user' | 'node'; text: string }>>()
+  const remember = (sessionId: string, by: 'user' | 'node', text: string) => {
+    const list = said.get(sessionId) ?? []
+    list.push({ by, text })
+    said.set(sessionId, list)
+  }
+
+  /**
+   * 每位假 agent 可变的底座（按会话编号）。DshAgent.status 照宿主是只读的——宿主自己会改它（开始跑一轮），
+   * 这里要改只能从底座上手，不去动 agent 的类型。
+   */
+  const bases = new Map<string, { status: 'idle' | 'running' }>()
 
   const makeAgent = (sessionId: string): DshAgent => {
     const base = {
       id: sessionId,
-      status: 'idle' as const,
+      status: 'idle' as 'idle' | 'running',
       session: { id: sessionId, get seq() { return logs.get(sessionId)?.seq ?? 0 }, snapshotEvents: () => logs.get(sessionId)?.events ?? [] },
       followup(message: DshMessage) {
         followups.push({ sessionId, text: textOf(message.content), message })
+        remember(sessionId, 'user', textOf(message.content))
         // 照宿主：followup 会在会话日志里记一条 UserMessage（ADR-012）。
         const log = logs.get(sessionId) ?? { seq: 0, events: [] }
         log.events.push({ type: 'user/message', seq: ++log.seq, time: Date.now(), data: message })
@@ -176,6 +202,7 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
       steer() {},
       async whenIdle() {},
     }
+    bases.set(sessionId, base)
     // 照宿主的约定：agent 自己就是它作用域的钥匙。所以 agent 得先存在，再铸它的 ctx、填回去。
     return Object.assign(base, { ctx: asDsh(createScope(ctx, base).ctx) })
   }
@@ -209,16 +236,30 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
       return { childId: sessionId, dispose: async () => { agents.delete(sessionId) } }
     },
     async sendMessage() { throw new Error('this fake host never sends agent-to-agent messages') },
-    async prompt() { throw new Error('this fake host never prompts a member') },
+    // 给出生的冷队员捎话（宿主的 user-source 投递路径）：照宿主把这句话当一条用户说的话落进子会话的日志，回它的编号。
+    // 子会话在宿主里不存在就像宿主那样拒收（delivery-unavailable）。
+    async prompt(request) {
+      const text = textOf(request.content)
+      prompts.push({ childSessionId: request.childSessionId, text })
+      const log = logs.get(request.childSessionId)
+      if (log === undefined) throw Object.assign(new Error(`no such child session "${request.childSessionId}"`), { code: 'subagent/delivery-unavailable' })
+      const message: DshMessage = { id: `m-${request.childSessionId}-${log.seq + 1}`, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } }
+      log.events.push({ type: 'user/message', seq: ++log.seq, time: Date.now(), data: message })
+      remember(request.childSessionId, 'user', text)
+      return { messageId: message.id }
+    },
   }
   // 宿主的会话控制器（dsh-api-session-controller src/agent.ts:151）：活的直接给；冷的自己叫活——照宿主的样子广播 agent/created；
   // 读不到的回 { error }，不抛（Theseus 在 W286 的真宿主上验过这条路：冷、热、并发、换段都成立）。
+  // refuseWake.on 打开时，冷的也叫不活（照宿主 resume 失败的样子回 gateway/internal，不抛）。
+  const state = { on: false }
   const sessionController = {
     async resolveAgent(sessionId: string): Promise<{ agent: DshAgent } | { error: { code: string; message: string } }> {
       resolved.push(sessionId)
       const live = agents.get(sessionId)
       if (live !== undefined) return { agent: live }
       if (!logs.has(sessionId)) return { error: { code: 'session/not-found', message: `session "${sessionId}" is not found` } }
+      if (state.on) return { error: { code: 'gateway/internal', message: `resume failed for session "${sessionId}": the session writer is held elsewhere` } }
       const agent = makeAgent(sessionId)
       agents.set(sessionId, agent)
       woke.push(sessionId)
@@ -273,7 +314,7 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
     return JSON.parse(text) as T
   }
   const host: FakeHost = {
-    defaults, created, activated, live: agents, lines, followups, resolved, woke,
+    defaults, created, activated, live: agents, lines, followups, prompts, resolved, woke, refuseWake: state,
     names: (agent) => tools.definitions(agent).map((tool) => tool.name),
     born(sessionId) {
       if (!logs.has(sessionId)) logs.set(sessionId, { seq: 0, events: [] })
@@ -283,9 +324,23 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
       return agent
     },
     cold(sessionId) { if (!logs.has(sessionId)) logs.set(sessionId, { seq: 0, events: [] }) },
+    forget(sessionId) {
+      agents.delete(sessionId)
+      logs.delete(sessionId)
+      said.delete(sessionId)
+      bases.delete(sessionId)
+    },
+    running(agent) {
+      const base = bases.get(agent.id)
+      if (base === undefined) throw new Error(`"${agent.id}" is not an agent this fake host made; call born() first`)
+      base.status = 'running'
+      emitStatus(agent)
+    },
+    saidOf(sessionId) { return [...(said.get(sessionId) ?? [])] },
     say(sessionId, by, text) {
       const log = logs.get(sessionId)
       if (log === undefined) throw new Error(`no session "${sessionId}" in this fake host; call cold() or born() first`)
+      remember(sessionId, by, text)
       const message: DshMessage = { id: `m-${sessionId}-${log.seq + 1}`, role: by === 'user' ? 'user' : 'assistant', content: [{ type: 'text', text }], source: { kind: by === 'user' ? 'user' : 'agent' } }
       log.events.push({ type: by === 'user' ? 'user/message' : 'assistant/message', seq: ++log.seq, time: Date.now(), data: by === 'user' ? message : { message } })
     },

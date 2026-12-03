@@ -21,7 +21,7 @@ import type {
 import { AnchorRecordSchema } from './model.ts'
 import type { AnnotationRecord, ChangeRecord, DomainRecord, EdgeRecord, Lease, MotherDomain, NegotiationRecord, NodeRecord, SheetRecord, TaskRecord } from './model.ts'
 import type { StorePort } from './store.ts'
-import type { AgentPort } from './ports.ts'
+import type { AgentPort, NodeRef } from './ports.ts'
 import { isUndoableKind } from './changes.ts'
 import { describeCounts } from './captain-load.ts'
 import { MOTHER_ID } from './mother.ts'
@@ -66,10 +66,16 @@ const captainNameOf = (ctx: ViewContext, sheetId: string): string => ctx.nodesOf
 export interface DerivedNode {
   state: NodeState
   note: string
+  /** 这位队员此刻够不着（note 说的是怎么回事）。底栏按它数“几位找不到”，不让同一张图纸同时写“一切正常”。 */
+  unreachable?: true
 }
 
 export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecord): DerivedNode {
   if (node.departedAt !== undefined) return { state: 'idle', note: '不在了' }
+  const status = ctx.agents.status(refOf(node))
+  // 够不着的队员排在最前面（仅次于“不在了”）：它什么都收不到，画成“在商量 / 在改 / 在干活 / 等着接活”都是骗人。
+  // 暂停的图纸上也照画，和“商量了太多轮”一个待遇——暂停解决不了它，底栏和名牌得让你看见。
+  if (status.unreachable !== undefined) return { state: 'needs-you', note: status.unreachable, unreachable: true }
   if (sheet.paused) return { state: 'paused', note: '你让它先停着，随时可以继续' }
   const negotiations = ctx.negotiationsOf(sheet.id).filter((n) => n.parties.includes(node.id))
   if (negotiations.some((n) => n.status === 'escalated')) return { state: 'needs-you', note: '商量了太多轮没谈拢，请你定' }
@@ -86,7 +92,6 @@ export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecor
   if (waiting?.waitingFor !== undefined) {
     return { state: 'waiting-lock', note: `在等${named(waiting.waitingFor.holderName)}${LEASE_KIND_LABEL[waiting.waitingFor.kind]}，排第 ${waiting.waitingFor.position}` }
   }
-  const status = ctx.agents.status(refOf(node))
   if (status.running) return { state: 'working', note: ctx.activityNote(node.id) ?? '正在干活' }
   // 队长身上有一轮刚下、宿主还没报它在干：也不能画成“空闲”。你刚点了“试一次”，话已经送到，
   // 宿主要过一小会儿才报 running——这一小会儿里画成“等着接活”，看着就像点了没反应。
@@ -100,13 +105,18 @@ export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecor
   return { state: 'idle', note: '等着接活' }
 }
 
-export const refOf = (node: NodeRecord): { sheetId: string; nodeId: string; sessionId?: string; kind: NodeRecord['kind']; name: string; cwd?: string } => ({
+/**
+ * 内核眼里的这位队员（AgentPort 的入参）。只带口子用得上的几位；没有的不带键——
+ * 测试拿 deepEqual 比整个对象，多一个值是 undefined 的键就不一样了。botId 也照这个规矩：档案上有才带。
+ */
+export const refOf = (node: NodeRecord): NodeRef => ({
   sheetId: node.sheetId,
   nodeId: node.id,
   ...(node.sessionId === undefined ? {} : { sessionId: node.sessionId }),
   kind: node.kind,
   name: node.name,
   ...(node.cwd === undefined ? {} : { cwd: node.cwd }),
+  ...(node.botId === undefined ? {} : { botId: node.botId }),
 })
 
 export function projectNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecord): NodeView {
@@ -237,18 +247,22 @@ export function statusLineOf(ctx: ViewContext, sheet: SheetRecord): string {
   if (sheet.birthRefused !== undefined) return sheet.birthRefused.message
   if (motherOverloaded(ctx, sheet)) return `「${captainNameOf(ctx, sheet.id)}」自己压不住了：${describeCounts(ctx.captainLoadOf(sheet.id))}，需要你搭把手`
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === undefined)
-  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state)
+  const derived = nodes.map((n) => deriveNode(ctx, sheet, n))
+  const states = derived.map((d) => d.state)
   const count = (state: NodeState): number => states.filter((s) => s === state).length
+  // 够不着的队员单独数，排在最前面；有它在就不写“一切正常”（名牌已经画成“需要你”，底栏不能说没事）。
+  const lost = derived.filter((d) => d.unreachable === true).length
   const negotiating = ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'open' || n.status === 'escalated').length
   const needs = ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length
   const working = count('working') + count('fixing')
   const idle = count('idle')
   const inherited = ctx.domainsOf(sheet.id).filter((d) => d.origin.kind === 'inherited').length
   const parts: string[] = []
+  if (lost > 0) parts.push(`${lost} 位队员找不到，需要你看一眼`)
   if (needs > 0) parts.push(`需要你定 ${needs} 件事`)
   if (negotiating > 0) parts.push(`正在商量 ${negotiating} 件事，不用你管`)
   if (working > 0) parts.push(`${working} 位队员正在工作`)
-  if (needs === 0 && negotiating === 0 && working === 0) parts.push('一切正常')
+  if (lost === 0 && needs === 0 && negotiating === 0 && working === 0) parts.push('一切正常')
   if (idle > 0) parts.push(`${idle} 位队员等着接活`)
   parts.push(`继承 ${inherited} 个圈`)
   return parts.join(' · ')
@@ -470,7 +484,8 @@ export function latestUndoable(changes: StorePort['changes'], sheetId: string): 
 
 export function projectSummary(ctx: ViewContext, sheet: SheetRecord): SheetSummary {
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === undefined)
-  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state)
+  const derived = nodes.map((n) => deriveNode(ctx, sheet, n))
+  const states = derived.map((d) => d.state)
   const count = (state: NodeState): number => states.filter((s) => s === state).length
   const annotations = ctx.annotationsOf(sheet.id)
   const domains = ctx.domainsOf(sheet.id)
@@ -485,7 +500,8 @@ export function projectSummary(ctx: ViewContext, sheet: SheetRecord): SheetSumma
       working: count('working') + count('fixing'),
       negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'open' || n.status === 'escalated').length,
       // 出生被拒也算一件“需要我”的事：它等的是用户去配模型，没有别人能替他做。
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (sheet.birthRefused !== undefined ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0),
+      // 够不着的队员（接上的 Bot 找不到它现在的对话）同理，一位一件：等的是用户去看它为什么找不到。
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (sheet.birthRefused !== undefined ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0) + derived.filter((d) => d.unreachable === true).length,
       freshLessons: 0,
       pendingPits: annotations.filter((a) => a.kind === 'pit' && a.status === 'open').length,
     },

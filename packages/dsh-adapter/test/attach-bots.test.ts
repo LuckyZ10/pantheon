@@ -10,12 +10,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Kernel, createMemoryStore, type AgentPort } from '../../core/src/index.ts'
+import type { CommandReceipt, Conversation, SheetView } from '../../contract/src/index.ts'
 import { MEMBER_TOOLS } from '../src/tools.ts'
 import { inject } from '../src/index.ts'
 import { ROSTER_SERVICE } from '../src/roster.ts'
+import { ATTACHED_UNREACHABLE } from '../src/phrases.ts'
 import { fakeHost, fakeRoster, nodesOf, specWithBots, teamFile, type FakeHost } from './support/fake-host.ts'
 
 const JIA = 'session-jia-1111'
+/** 队长和甲各自的 Bot 编号（和 specWithBots 里写的一样；只是测试里的字串，不是真编号）。 */
+const CAPTAIN = 'session-captain-0000'
 /** 万神殿自己那些工具，按名字排好序比（宿主 ToolsService 给的次序不作数）。 */
 const OURS = [...MEMBER_TOOLS].sort()
 
@@ -93,6 +97,49 @@ async function seeded(config: { roster?: object } = {}): Promise<FakeHost> {
   return host
 }
 
+/**
+ * 账上先放一支「已经接上来」的队伍，再装插件（A2 用）。和 seeded() 只差几步：档案上队长和甲记着它们出生时的旧段
+ * （attachSession 做的事）、乙记着它出生的会话、队长已合上（sealCaptain）——图纸不再是“正在组队”，说话、开对话面板都走得通。
+ * 队长和甲是接上来的 Bot，乙是出生出来的：一支混合队。旧段是「上次见到它住在哪」；此刻住在哪只有名单知道。
+ * 回的 store 是账本身（事后从账上重读档案，看编号有没有被谁改过）。
+ */
+async function attached(config: { roster?: object } = {}): Promise<{ host: FakeHost; store: ReturnType<typeof createMemoryStore> }> {
+  const store = createMemoryStore()
+  const seeder = new Kernel({ store, agents: silentAgents() })
+  await seeder.start()
+  await seeder.importTeam(specWithBots())
+  const team = seeder.teamOf('demo')!
+  await seeder.attachSession(team.captain!.id, CAPTAIN_OLD)
+  await seeder.attachSession(team.members[0].id, JIA_OLD)
+  await seeder.attachSession(team.members[1].id, YI_SESSION)
+  await seeder.sealCaptain('demo')
+  seeder.dispose()
+  const host = await fakeHost(store)
+  if (config.roster !== undefined) host.provideRoster(config.roster)
+  await host.load()
+  return { host, store }
+}
+
+/** 档案上记着的旧段（attachSession 时写上去的）。 */
+const CAPTAIN_OLD = 'sess-captain-old'
+const JIA_OLD = 'sess-jia-old'
+/** 乙出生时的会话（它不带 botId，这个编号一直就是它）。 */
+const YI_SESSION = 'sess-yi'
+/** 账上某位队员的编号（事后从账上读）。 */
+const idOf = (store: ReturnType<typeof createMemoryStore>, name: string): string => {
+  const node = nodesOf(store, 'demo').find((candidate) => candidate['name'] === name)
+  assert.ok(node !== undefined, `账上该有${name}`)
+  return String(node['id'])
+}
+const jiaId = (store: ReturnType<typeof createMemoryStore>): string => idOf(store, '甲')
+const viewOf = (host: FakeHost): Promise<SheetView> => host.read<SheetView>('getSheet', { id: 'demo' })
+const badgeOf = async (host: FakeHost, name: string) => (await viewOf(host)).nodes.find((node) => node.name === name)?.badge
+const talk = (host: FakeHost, nodeId: string, text: string): Promise<CommandReceipt> => host.command('demo', 'node.talk', { nodeId, text })
+/** 账上“你跟谁说了句话”那类记录（flow.user-said）：话先送到才算说过，送不到一条都不多（kernel.ts node.talk 的 beforeCommit）。 */
+const saidChanges = (store: ReturnType<typeof createMemoryStore>): unknown[] => [...store.changes.entries()].filter(([, change]) => change.kind === 'flow.user-said').map(([, change]) => change)
+/** 回执上那两句（被拒时内核原样回口子给的那两句）。 */
+const saidIn = (receipt: CommandReceipt): { message: string; whatYouCanDo: string } | undefined => (receipt.ok ? undefined : { message: receipt.error.message, whatYouCanDo: String(receipt.error.whatYouCanDo) })
+
 // ---------- A1 适配层读名单、填 sessionBot ----------
 
 test('A1① 经 apply()：名单在，带 botId 的队员换了一段再来出生，认得出——队员那 6 个工具挂上，那一节写的是甲', async () => {
@@ -158,4 +205,173 @@ test('A1⑥ 名单又没了（DS Bot 被卸掉）：之后出生的认不出；�
   assert.deepEqual(host.names(next), [], '名单不在了：认不出')
   assert.deepEqual([...host.names(first)].sort(), OURS, '已经挂在甲身上的工具还在')
   await host.unload()
+})
+
+// ---------- A2 接上来的队员：先问名单“此刻住在哪”，问不到就拒、就画成够不着 ----------
+
+test('A2① 名单说它此刻住在另一段：话落在当前段，旧段一条没有；档案上的编号没被改；对话面板读的也是当前段', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
+  const { host, store } = await attached({ roster })
+  try {
+    // 四段会话宿主里都还在（旧的两段、新的两段），都没活着的 agent
+    for (const id of [CAPTAIN_OLD, JIA_OLD, 'sess-captain-now', 'sess-jia-now']) host.cold(id)
+    const before = nodesOf(store, 'demo').map((node) => [node['name'], node['sessionId']] as const)
+    const receipt = await talk(host, jiaId(store), '把上次的图找出来')
+    assert.equal(receipt.ok, true, JSON.stringify(receipt))
+    // 内核在话前加 [对话] 标记（markerText），和给出生的队员送话一样——接上来的不另起一套
+    assert.deepEqual(host.saidOf('sess-jia-now'), [{ by: 'user', text: '[对话] 把上次的图找出来' }], '话落在当前段')
+    assert.deepEqual(host.saidOf(JIA_OLD), [], '旧段一条都没有')
+    assert.deepEqual(host.resolved, ['sess-jia-now'], '只请控制器找当前段，没去碰旧段')
+    assert.deepEqual(host.woke, ['sess-jia-now'], '冷着的当前段叫活了')
+    // 档案上的编号一个都没改：旧段还记在那儿（它是“上次见到住在哪”，只由正式的换段登记改）
+    assert.deepEqual(nodesOf(store, 'demo').map((node) => [node['name'], node['sessionId']] as const), before)
+    // 对话面板：读的是当前段
+    host.say('sess-jia-now', 'node', '找到了')
+    const conversation = await host.read<Conversation>('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'node', id: jiaId(store) }) })
+    assert.deepEqual(conversation.messages.map((message) => message.text), ['把上次的图找出来', '找到了'], '面板上不显示标记')
+    // 它现在的样子：活着、没在干活
+    assert.deepEqual(await badgeOf(host, '甲'), { state: 'idle', label: '空闲', note: '等着接活' })
+    assert.match(host.lines.join('\n'), /pantheon: woke attached root agent sess-jia-now \(for a message for it\)/)
+    assert.equal(saidChanges(store).length, 1, '话送到了：账上记下“你说了这句”')
+  } finally {
+    await host.unload()
+  }
+})
+
+test('A2② 名单查不到它此刻住在哪（不在 / 回空 / 回 Bot 编号本身 / 名单根本不在）：话拒收——回执是那两句，旧段和新段一条都没有，没请控制器，日志写真话', async () => {
+  /** 四种「查不到」，各造一个名单。 */
+  const rosters: Array<[string, () => object | undefined]> = [
+    ['名单在、这位不在表上', () => fakeRoster({ [CAPTAIN]: 'sess-captain-now' })],
+    ['名单回空串', () => ({ sessionBot: () => undefined, botSession: () => '' })],
+    ['名单把 Bot 编号本身当答案', () => { const r = fakeRoster({ [CAPTAIN]: 'sess-captain-now' }); r.fallbackToSelf = true; return r }],
+    ['名单根本不在（没装 DS Bot 的宿主）', () => undefined],
+  ]
+  for (const [why, make] of rosters) {
+    const { host, store } = await attached({ ...(make() === undefined ? {} : { roster: make()! }) })
+    try {
+      for (const id of [CAPTAIN_OLD, JIA_OLD]) host.cold(id)
+      const receipt = await talk(host, jiaId(store), '在吗')
+      assert.deepEqual(saidIn(receipt), { message: ATTACHED_UNREACHABLE.message, whatYouCanDo: ATTACHED_UNREACHABLE.whatYouCanDo }, why)
+      assert.equal(receipt.ok === false ? receipt.error.code : undefined, 'needs-you', why)
+      // 没有一句话落到任何一段：旧段、Bot 编号本身、别的什么段
+      assert.deepEqual(host.followups, [], why)
+      assert.deepEqual(host.resolved, [], `${why}：没请控制器`)
+      assert.deepEqual(host.woke, [], `${why}：没有谁被叫活`)
+      // 话没送到就不记账：账上“你说了句话”那类记录（flow.user-said）一条都没多
+      assert.equal(saidChanges(store).length, 0, `${why}：不记账`)
+      // 真话进日志
+      assert.match(host.lines.join('\n'), /could not tell where attached bot session-jia-1111 \(甲 on demo\) lives now; a message for it was not delivered/, why)
+    } finally {
+      await host.unload()
+    }
+  }
+})
+
+test('A2③ 它冷着：先请宿主叫活、再把话交给它；已经活着的再说一句不叫第二回；它开始干活名牌跟着变', async () => {
+  const roster = fakeRoster({ [JIA]: 'sess-jia-now' })
+  const { host, store } = await attached({ roster })
+  try {
+    host.cold('sess-jia-now')
+    // 冷着的队员在图上看不出“冷”：名牌只分干活 / 空闲（和出生的队员一样，冷不冷只有宿主知道）
+    assert.deepEqual(await badgeOf(host, '甲'), { state: 'idle', label: '空闲', note: '等着接活' }, '还没人碰它：空闲的样子，和出生的队员一样')
+    const first = await talk(host, jiaId(store), '第一句')
+    assert.equal(first.ok, true, JSON.stringify(first))
+    assert.deepEqual(host.resolved, ['sess-jia-now'])
+    assert.deepEqual(host.woke, ['sess-jia-now'], '控制器把冷着的当前段叫活了')
+    const agent = host.live.get('sess-jia-now')!
+    assert.ok(agent !== undefined, '它这会儿活在宿主里')
+    assert.match(host.lines.join('\n'), /pantheon: woke attached root agent sess-jia-now/, '叫活了记一行')
+    // 已经活着：再说不请控制器第二回
+    const second = await talk(host, jiaId(store), '第二句')
+    assert.equal(second.ok, true, JSON.stringify(second))
+    assert.deepEqual(host.resolved, ['sess-jia-now'], '活着的那次没再叫')
+    assert.deepEqual(host.saidOf('sess-jia-now').filter((line) => line.by === 'user').map((line) => line.text), ['[对话] 第一句', '[对话] 第二句'])
+    assert.deepEqual(await badgeOf(host, '甲'), { state: 'idle', label: '空闲', note: '等着接活' })
+    host.running(agent)
+    // 宿主报它在干活：名牌跟着变；说明是内核刚送完话记下的那一句（和出生的队员同一套，activity 优先于默认的“正在干活”）
+    assert.deepEqual(await badgeOf(host, '甲'), { state: 'working', label: '正在工作', note: '正在想你刚才说的话' }, '它正在干活，名牌跟着变')
+    assert.equal(saidChanges(store).length, 2, '两句都送到了，账上记两条')
+  } finally {
+    await host.unload()
+  }
+})
+
+test('A2③b 名单说它住在这段，宿主却叫不醒（这段的写入权在别处）：回“叫不醒”那两句、话没交出去、日志里有宿主的真话', async () => {
+  const roster = fakeRoster({ [JIA]: 'sess-jia-now' })
+  const { host, store } = await attached({ roster })
+  try {
+    host.cold('sess-jia-now')
+    host.refuseWake.on = true
+    const receipt = await talk(host, jiaId(store), '在吗')
+    assert.equal(receipt.ok, false, JSON.stringify(receipt))
+    if (!receipt.ok) {
+      assert.equal(receipt.error.code, 'unknown')
+      assert.equal(receipt.error.message, '这位队员现在叫不醒，这句话没送到')
+      assert.equal(receipt.error.whatYouCanDo, '过一会儿再说一次；还不行就先跟队长说')
+    }
+    assert.deepEqual(host.followups, [], '话没交出去')
+    assert.equal(saidChanges(store).length, 0, '不记账')
+    const log = host.lines.join('\n')
+    assert.match(log, /pantheon: attached bot session sess-jia-now \(甲 on demo\) could not take a message \[pantheon\/attached-unreachable\]/)
+    assert.match(log, /gateway\/internal.*the session writer is held elsewhere/, '宿主的 code 和原话在里面')
+  } finally {
+    await host.unload()
+  }
+})
+
+test('A2④ 够不着的样子：名牌“需要你”带那一句、底栏数上它、图纸“需要你”；对话面板打得开但是空的——不退回去读旧段；找回来就复原', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now' })
+  const { host, store } = await attached({ roster })
+  try {
+    host.cold(JIA_OLD)
+    host.cold('sess-captain-now')
+    host.say(JIA_OLD, 'node', '旧段里的一句老话')
+    host.say('sess-captain-now', 'node', '队长在')
+    const jia = jiaId(store)
+    const view = await viewOf(host)
+    assert.deepEqual(view.nodes.find((node) => node.id === jia)?.badge, { state: 'needs-you', label: '需要你', note: ATTACHED_UNREACHABLE.message })
+    assert.equal(view.sheet.status, 'needs-you')
+    assert.match(view.statusLine, /^1 位队员找不到，需要你看一眼/)
+    const conversation = await host.read<Conversation>('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'node', id: jia }) })
+    assert.deepEqual(conversation.messages, [], '读不到：空的，不退回去读旧段那句老话')
+    assert.equal(conversation.status?.state, 'needs-you')
+    assert.equal(conversation.status?.note, ATTACHED_UNREACHABLE.message)
+    assert.equal(conversation.canSend, true, '面板照旧能发（发出去被拒时回那两句）')
+    // 找回来了（名单这下知道它在哪了）：名牌、底栏、对话都回到原样
+    roster.bots.set(JIA, 'sess-jia-now')
+    host.cold('sess-jia-now')
+    const back = await viewOf(host)
+    assert.equal(back.sheet.status, 'idle', `回来了；实际：${back.statusLine}`)
+    assert.deepEqual(back.nodes.find((node) => node.id === jia)?.badge, { state: 'idle', label: '空闲', note: '等着接活' }, '冷着的也和出生的队员一样：空闲')
+    assert.equal(saidChanges(store).length, 0)
+  } finally {
+    await host.unload()
+  }
+})
+
+test('A2⑤ 混合队（队长接上来、乙出生出来）：跟冷着的乙说话，先把队长叫活——找的是队长此刻住的那段，不是档案上的旧段；直接跟冷着的队长说话，话也落在当前段', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now' })
+  const { host, store } = await attached({ roster })
+  try {
+    // 三段都冷着：队长的旧段、队长的当前段、乙的会话
+    for (const id of [CAPTAIN_OLD, 'sess-captain-now', YI_SESSION]) host.cold(id)
+    // 跟冷着的乙说话。宿主的规矩：树根不活着就不收给孩子的话——所以先叫活队长。
+    const relay = await talk(host, idOf(store, '乙'), '出个图')
+    assert.equal(relay.ok, true, JSON.stringify(relay))
+    assert.deepEqual(host.prompts, [{ childSessionId: YI_SESSION, text: '[对话] 出个图' }], '话交给了乙')
+    // 叫活队长走的是名单 + 会话控制器：找的是当前段。这段假宿主的 registry.resume 一调就抛——走了旧路这条就到不了这里。
+    assert.ok(host.resolved.includes('sess-captain-now'), `该请控制器找队长的当前段；实际 ${JSON.stringify(host.resolved)}`)
+    assert.ok(host.woke.includes('sess-captain-now'), '冷着的当前段叫活了')
+    assert.equal(host.resolved.includes(CAPTAIN_OLD), false, '没去碰档案上的旧段')
+    assert.match(host.lines.join('\n'), /pantheon: woke attached root agent sess-captain-now \(for a message for member sess-yi\)/)
+    assert.doesNotMatch(host.lines.join('\n'), /only through sessionController|could not wake root agent/, '没走 registry.resume 那条旧路')
+    // 直接跟冷着的队长说话（它既是队长、又是接上来的 Bot）：同样落在当前段，旧段一条没有
+    const direct = await talk(host, idOf(store, '队长'), '开始吧')
+    assert.equal(direct.ok, true, JSON.stringify(direct))
+    assert.deepEqual(host.saidOf('sess-captain-now'), [{ by: 'user', text: '[对话] 开始吧' }])
+    assert.deepEqual(host.saidOf(CAPTAIN_OLD), [])
+    assert.equal(saidChanges(store).length, 2)
+  } finally {
+    await host.unload()
+  }
 })
