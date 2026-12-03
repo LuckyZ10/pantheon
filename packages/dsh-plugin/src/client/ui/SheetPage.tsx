@@ -52,8 +52,7 @@ export function SheetPage(props: PageProps) {
 
 function SheetView({ store }: { store: SheetStore }) {
   const view = store.current!
-  // 仅后台从图纸档案的出生拒绝原因投影这句，不用泛用的「需要你」状态猜原因。
-  const birthHint = 'birthRefusedHint' in view && typeof view.birthRefusedHint === 'string' ? view.birthRefusedHint : ''
+  const { standingNotice } = view
   const [selected, setSelected] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null)
   const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; edgeId: string } | null>(null)
@@ -112,10 +111,13 @@ function SheetView({ store }: { store: SheetStore }) {
         <button type="button" className="pt-btn ghost pt-tip" data-tip={view.undo.label} disabled={!view.undo.available} onClick={() => void store.undo()}>撤销</button>
         <button type="button" className="pt-btn line pt-tip" data-tip="看看通不通（这一步还没做好）" disabled>试一次</button>
       </header>
-      {birthHint && (
+      {standingNotice && (
         <div className="pt-notice" role="status">
           <span className="dot" aria-hidden="true" />
-          <div><p>{view.statusLine}</p><p>{birthHint}</p></div>
+          <div>
+            <p>{standingNotice.message}</p>
+            {standingNotice.whatYouCanDo && <p>{standingNotice.whatYouCanDo}</p>}
+          </div>
         </div>
       )}
       {/* 不要在这里挂 onClick 清选中：点卡片的事件会冒泡上来，把刚设的选中清掉。清选中只在 onPaneClick */}

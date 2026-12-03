@@ -187,7 +187,7 @@ async function runTheme(theme, chrome, down = '') {
         },
       })
       window.setPreviewSheet = (view) => {
-        holding = Boolean(view.birthRefusedHint)
+        holding = view.standingNotice !== undefined
         for (const handler of listeners) handler({ kind: 'sheet.changed', sheetId: view.sheet.id, view, changes: [] })
       }
     ` }, sid)
@@ -620,7 +620,7 @@ async function runTheme(theme, chrome, down = '') {
       const line = ${JSON.stringify(refusedLine)};
       window.originalPreviewSheet = view;
       window.setPreviewSheet({ ...view, sheet: { ...view.sheet, status: 'needs-you', assembling: true },
-        statusLine: line, birthRefusedHint: ${JSON.stringify(refusedHint)}, canRun: false,
+        statusLine: line, standingNotice: { reason: 'birth-refused', message: line, whatYouCanDo: ${JSON.stringify(refusedHint)} }, canRun: false,
         nodes: view.nodes.map(n => ({ ...n, can: { ...n.can, talk: false }, badge: n.kind === 'captain'
           ? { state: 'needs-you', label: '需要你', note: line }
           : { state: 'idle', label: '空闲', note: '等队伍用上 AI，它再接活' } })) });
@@ -654,8 +654,25 @@ async function runTheme(theme, chrome, down = '') {
         !document.querySelector('.pt-ctools, .pt-menu, .pt-pop, .pt-panel');
     `))
     await shot('10c-no-ai-selected')
+    const problem = '「Prometheus」遇到一个问题：连不上 AI'
+    await ev(`
+      const view = window.originalPreviewSheet;
+      const message = ${JSON.stringify(problem)};
+      window.setPreviewSheet({ ...view, sheet: { ...view.sheet, status: 'needs-you' },
+        statusLine: message, standingNotice: { reason: 'node-problem', message } });
+      return true;
+    `)
+    check('常驻说明只有正文时只画一行', await wait(`
+      const lines = document.querySelectorAll('.pt-notice p');
+      return lines.length === 1 && lines[0].textContent === ${JSON.stringify(problem)};
+    `))
     await ev(`window.setPreviewSheet({ ...window.originalPreviewSheet, sheet: { ...window.originalPreviewSheet.sheet, status: 'needs-you' } }); return true;`)
-    check('原因消失：说明收起，普通「需要你」不挡队员动作', await wait(`return !document.querySelector('.pt-notice') && [...document.querySelectorAll('.pt-ctools button')].some(b=>b.textContent==='写批注')`))
+    check('旧投影无说明字段：说明收起、不留空行，普通「需要你」可照常写批注', await wait(`
+      const head = document.querySelector('.pt-head')?.getBoundingClientRect();
+      const canvas = document.querySelector('.pt-canvas')?.getBoundingClientRect();
+      return head && canvas && head.bottom === canvas.top && !document.querySelector('.pt-notice') &&
+        [...document.querySelectorAll('.pt-ctools button')].some(b => b.textContent === '写批注');
+    `))
   } catch (e) {
     if (!(e instanceof Done)) check('脚本执行', false, e instanceof Error ? e.message : String(e))
   }

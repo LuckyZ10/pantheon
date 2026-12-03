@@ -549,6 +549,13 @@ var DeliveryViewSchema = import_zod.z.object({
   note: import_zod.z.string(),
   howToOpen: import_zod.z.string()
 });
+var StandingNoticeSchema = import_zod.z.object({
+  reason: import_zod.z.enum(["birth-refused", "node-problem"]),
+  /** 第一行：现在怎么了。和底栏那一句（statusLine）是同一句。 */
+  message: import_zod.z.string(),
+  /** 第二行：能照着做的一句。 */
+  whatYouCanDo: import_zod.z.string().optional()
+});
 var SheetViewSchema = import_zod.z.object({
   apiVersion: import_zod.z.literal(API_VERSION),
   sheet: import_zod.z.object({
@@ -562,6 +569,8 @@ var SheetViewSchema = import_zod.z.object({
   }),
   /** 底部状态栏那一句。后台生成的人话，界面不拼。 */
   statusLine: import_zod.z.string(),
+  /** 页头下那条常驻说明；没有就整个没有（不是空串）。 */
+  standingNotice: StandingNoticeSchema.optional(),
   header: import_zod.z.object({ name: import_zod.z.string(), index: import_zod.z.number().int(), total: import_zod.z.number().int() }),
   /** 继承自母体的圈：最底层，实线带锁。 */
   inherited: import_zod.z.array(import_zod.z.lazy(() => DomainViewSchema)),
@@ -10699,7 +10708,7 @@ function SheetPage(props) {
 }
 function SheetView({ store: store2 }) {
   const view = store2.current;
-  const birthHint = "birthRefusedHint" in view && typeof view.birthRefusedHint === "string" ? view.birthRefusedHint : "";
+  const { standingNotice } = view;
   const [selected, setSelected] = (0, import_react10.useState)(null);
   const [menu, setMenu] = (0, import_react10.useState)(null);
   const [edgeMenu, setEdgeMenu] = (0, import_react10.useState)(null);
@@ -10765,11 +10774,11 @@ function SheetView({ store: store2 }) {
       /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "pt-btn ghost pt-tip", "data-tip": view.undo.label, disabled: !view.undo.available, onClick: () => void store2.undo(), children: "\u64A4\u9500" }),
       /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "pt-btn line pt-tip", "data-tip": "\u770B\u770B\u901A\u4E0D\u901A\uFF08\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u505A\u597D\uFF09", disabled: true, children: "\u8BD5\u4E00\u6B21" })
     ] }),
-    birthHint && /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-notice", role: "status", children: [
+    standingNotice && /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-notice", role: "status", children: [
       /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: "dot", "aria-hidden": "true" }),
       /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("p", { children: view.statusLine }),
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("p", { children: birthHint })
+        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("p", { children: standingNotice.message }),
+        standingNotice.whatYouCanDo && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("p", { children: standingNotice.whatYouCanDo })
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "pt-canvas", "data-nodes": nodes.length, "data-edges": edges.length, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
