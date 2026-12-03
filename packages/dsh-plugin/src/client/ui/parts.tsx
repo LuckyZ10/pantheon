@@ -13,12 +13,12 @@ import { accentVar, type CardNode } from './project.ts'
 const glyph = (name: string): string => name.trim().charAt(0) || '新'
 
 /** 队员卡片：212×94，头像 + 名字 + 一句话，左下角小彩点，右上角状态角标 */
-export const Card = memo(function Card({ data, selected }: NodeProps<CardNode>) {
+export const Card = memo(function Card({ data }: NodeProps<CardNode>) {
   const v = data.view as NodeView
   const st = badgeClass(v.badge.state)
   return (
     <div
-      className={`pt-card${selected ? ' sel' : ''}${v.badge.state === 'fixing' ? ' fixing' : ''}${v.kind === 'captain' ? ' captain' : ''}`}
+      className={`pt-card${data.selected ? ' sel' : ''}${v.badge.state === 'fixing' ? ' fixing' : ''}${v.kind === 'captain' ? ' captain' : ''}`}
       style={{ ['--h' as string]: `var(${accentVar(v.accent)})` }}
       title={`${v.name}：${v.duty}`}
     >
@@ -119,7 +119,7 @@ export function Note({ a, onReply, onCancel, onUndo, onOpenTalk }: {
   onReply: (text: string) => void
   onCancel: () => void
   onUndo: (changeId: string) => void
-  onOpenTalk: () => void
+  onOpenTalk?: () => void
 }) {
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
@@ -139,7 +139,7 @@ export function Note({ a, onReply, onCancel, onUndo, onOpenTalk }: {
         {live && <button type="button" onClick={() => setOpen((o) => !o)}>再说一句</button>}
         {live && <button type="button" className="mut" onClick={onCancel}>算了</button>}
         {a.status === 'done' && a.changes.length > 0 && <button type="button" onClick={() => onUndo(a.changes[a.changes.length - 1].id)}>撤销这次改动</button>}
-        <button type="button" className="mut" onClick={onOpenTalk}>跟它说话</button>
+        {onOpenTalk && <button type="button" className="mut" onClick={onOpenTalk}>跟它说话</button>}
       </div>
       {open && (
         <div>

@@ -57,10 +57,14 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 @keyframes pt-born{from{transform:scale(.5);opacity:0}to{transform:none;opacity:1}}
 
 /* ===== 图纸页：中间图纸 + 右边自带对话面板（300～380） ===== */
-.pt-page{position:absolute;inset:0;display:grid;grid-template-columns:1fr 340px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:14px;min-height:0}
-.pt-page.nopanel{grid-template-columns:1fr}
-@media (max-width:1100px){.pt-page{grid-template-columns:1fr 300px}}
-.pt-center{position:relative;display:grid;grid-template-rows:44px 1fr;min-width:0;min-height:0}
+.pt-page{position:relative;flex:1;display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:minmax(0,1fr);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:14px;min-width:0;min-height:0}
+.pt-page.nopanel{grid-template-columns:minmax(0,1fr)}
+@media (max-width:1100px){.pt-page{grid-template-columns:minmax(0,1fr) 300px}}
+.pt-center{position:relative;display:grid;grid-template-rows:44px auto 1fr;min-width:0;min-height:0}
+.pt-notice{grid-row:2;display:flex;align-items:flex-start;gap:10px;padding:10px 16px;background:var(--dsw-alias-bg-layer-1);border-bottom:.5px solid var(--dsw-alias-border-l3);font-size:13px;line-height:1.6}
+.pt-notice .dot{flex:none;width:9px;height:9px;margin-top:6px;border-radius:50%;background:var(--dsw-alias-state-error-primary)}
+.pt-notice p{margin:0;font-weight:600}
+.pt-notice p+p{margin-top:1px;font-weight:400;color:var(--dsw-alias-label-secondary)}
 
 /* 顶栏：照宿主 chead。选择器带 .pt-page，压过 React Flow 自带样式里的 button 重置 */
 .pt-page .pt-head{display:flex;align-items:center;gap:6px;padding:0 12px;background:var(--dsw-alias-bg-base);border-bottom:.5px solid var(--dsw-alias-border-l3);font-size:13px;z-index:12;height:44px}
@@ -88,11 +92,11 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-tip:hover::after,.pt-tip:hover::before{opacity:1;transition-delay:.35s}
 
 /* 画布：点阵底 */
-.pt-canvas{position:relative;background-color:var(--dsw-alias-bg-module-platform);background-image:radial-gradient(var(--dsw-alias-border-l3) 1.2px,transparent 1.3px);background-size:22px 22px;min-height:0}
+.pt-canvas{grid-row:3;position:relative;background-color:var(--dsw-alias-bg-module-platform);background-image:radial-gradient(var(--dsw-alias-border-l3) 1.2px,transparent 1.3px);background-size:22px 22px;min-height:0}
 
 /* ===== 队员卡片：212×94，头像 + 名字 + 一句话，左下角小彩点，右上角状态角标 ===== */
-.pt-card{position:relative;width:212px;min-height:94px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:var(--dsw-shadow-1);padding:12px;display:flex;gap:10px;align-items:center;transition:box-shadow .2s;cursor:pointer;font-family:inherit;text-align:left;color:var(--dsw-alias-label-primary)}
-.pt-card.sel{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent),var(--dsw-shadow-1)}
+.pt-card{position:relative;width:212px;min-height:94px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:var(--dsw-shadow-lv1);padding:12px;display:flex;gap:10px;align-items:center;transition:box-shadow .2s;cursor:pointer;font-family:inherit;text-align:left;color:var(--dsw-alias-label-primary)}
+.pt-card.sel{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent),var(--dsw-shadow-lv1,0 0 0 transparent)}
 .pt-card.fixing{border-color:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 16%,transparent),var(--dsw-shadow-1)}
 .pt-card.born{animation:pt-born .45s cubic-bezier(.2,.8,.2,1)}
 .pt-card .lcol{display:flex;flex-direction:column;align-items:center;gap:4px;flex:none}
@@ -281,7 +285,7 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-note-hint{font-size:12px;color:var(--dsw-alias-label-tertiary);line-height:1.5}
 
 /* ===== 总目录 ===== */
-.pt-toc{position:absolute;inset:0;overflow:auto;background:var(--dsw-alias-bg-module-platform);padding:18px 24px 28px;color:var(--dsw-alias-label-primary)}
+.pt-toc{position:relative;flex:1;min-height:0;overflow:auto;background:var(--dsw-alias-bg-module-platform);padding:18px 24px 28px;color:var(--dsw-alias-label-primary)}
 .pt-toc .wrap{max-width:960px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
 .pt-toc h2{margin:4px 0 0;font-size:17px}
 .pt-toc .sub{font-size:13px;color:var(--dsw-alias-label-secondary)}

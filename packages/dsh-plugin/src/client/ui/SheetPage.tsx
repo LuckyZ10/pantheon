@@ -52,6 +52,8 @@ export function SheetPage(props: PageProps) {
 
 function SheetView({ store }: { store: SheetStore }) {
   const view = store.current!
+  // 仅后台从图纸档案的出生拒绝原因投影这句，不用泛用的「需要你」状态猜原因。
+  const birthHint = 'birthRefusedHint' in view && typeof view.birthRefusedHint === 'string' ? view.birthRefusedHint : ''
   const [selected, setSelected] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; nodeId: string } | null>(null)
   const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; edgeId: string } | null>(null)
@@ -76,7 +78,7 @@ function SheetView({ store }: { store: SheetStore }) {
 
   async function annotate(nodeId: string, text: string) {
     const n = view.nodes.find((x) => x.id === nodeId)
-    if (!n) return
+    if (!n?.can.talk || !n.can.annotate) return
     await store.send({
       type: 'annotation.create',
       payload: { anchor: { kind: n.kind === 'captain' ? 'captain' : 'node', id: n.id, label: n.name }, text },
@@ -110,6 +112,12 @@ function SheetView({ store }: { store: SheetStore }) {
         <button type="button" className="pt-btn ghost pt-tip" data-tip={view.undo.label} disabled={!view.undo.available} onClick={() => void store.undo()}>撤销</button>
         <button type="button" className="pt-btn line pt-tip" data-tip="看看通不通（这一步还没做好）" disabled>试一次</button>
       </header>
+      {birthHint && (
+        <div className="pt-notice" role="status">
+          <span className="dot" aria-hidden="true" />
+          <div><p>{view.statusLine}</p><p>{birthHint}</p></div>
+        </div>
+      )}
       {/* 不要在这里挂 onClick 清选中：点卡片的事件会冒泡上来，把刚设的选中清掉。清选中只在 onPaneClick */}
       <div className="pt-canvas" data-nodes={nodes.length} data-edges={edges.length}>
         <ReactFlow
@@ -165,14 +173,14 @@ function SheetView({ store }: { store: SheetStore }) {
                     onReply={(t) => void store.send({ type: 'annotation.reply', payload: { annotationId: a.id, text: t } })}
                     onCancel={() => void store.send({ type: 'annotation.cancel', payload: { annotationId: a.id } })}
                     onUndo={(cid) => void store.undo(cid)}
-                    onOpenTalk={() => store.talkTo({ kind: 'node', id: n.id })}
+                    onOpenTalk={n.can.talk ? () => store.talkTo({ kind: 'node', id: n.id }) : undefined}
                   />
                 </div>
               )
             })}
           </ViewportPortal>
           {/* 选中卡片上方的小工具条 */}
-          {selectedNode && (
+          {selectedNode?.can.talk && (
             <ViewportPortal>
               <div style={{ position: 'absolute', left: selectedNode.layout.x + 106, top: selectedNode.layout.y - 6, transform: 'translate(-50%, -100%)', zIndex: 6 }}>
                 <CardTools
@@ -187,7 +195,7 @@ function SheetView({ store }: { store: SheetStore }) {
           {/* 写批注的小窗 */}
           {annotating && (() => {
             const n = view.nodes.find((x) => x.id === annotating)
-            if (!n) return null
+            if (!n?.can.talk || !n.can.annotate) return null
             return (
               <ViewportPortal>
                 <AnnotatePop store={store} node={n} onSubmit={(t) => void annotate(n.id, t)} onClose={() => setAnnotating(null)} />
@@ -197,10 +205,10 @@ function SheetView({ store }: { store: SheetStore }) {
         </ReactFlow>
       </div>
 
-      {menu && (() => { const n = view.nodes.find((x) => x.id === menu.nodeId); if (!n) return null; return (
+      {menu && (() => { const n = view.nodes.find((x) => x.id === menu.nodeId); if (!n?.can.talk) return null; return (
         <div className="pt-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
           <button type="button" onClick={() => { store.talkTo({ kind: 'node', id: n.id }); setMenu(null) }}>跟它说话</button>
-          <button type="button" onClick={() => { setAnnotating(n.id); setMenu(null) }}>写批注</button>
+          {n.can.annotate && <button type="button" onClick={() => { setAnnotating(n.id); setMenu(null) }}>写批注</button>}
           {n.can.depart && <button type="button" className="last" onClick={() => { setMenu(null) }}>请它离开</button>}
         </div>
       ) })()}

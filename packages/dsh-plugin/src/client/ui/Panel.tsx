@@ -124,9 +124,11 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
     }
   }
 
+  const canTalk = conv?.canSend === true && node?.can.talk !== false
+
   async function send() {
     const t = text.trim()
-    if (!t || !conv?.canSend || sending) return
+    if (!t || !canTalk || sending) return
     if (!speakerId) { setError('找不到这位队员了，回到总目录再点一次'); return }
     setSending(true); setError('')
     followRef.current = true                // 人刚说了话，视图回到最底下，让自己那句和它的回答都在眼前
@@ -178,7 +180,7 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
                 {loadingMore ? '正在读…' : '看更早的话'}
               </button>
             )}
-            {messages.length === 0 && !error && <div className="pt-empty">点一下就能跟它说话。<br />不知道说什么？下面有三句现成的。</div>}
+            {canTalk && messages.length === 0 && !error && <div className="pt-empty">点一下就能跟它说话。<br />不知道说什么？下面有三句现成的。</div>}
             {messages.map((m) => (
               m.by === 'system'
                 ? <div className="pt-msg sys" key={m.id}>{displayText(m.text)}</div>
@@ -188,24 +190,28 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
               <div className="pt-rec" key={`r${m.id}`}><span>{m.change!.note}</span><b onClick={() => store.undo(m.change!.id)}>撤销</b></div>
             ))}
           </div>
-          <div className="pt-pin">
+          {(error || canTalk) && <div className="pt-pin">
             {error && <div className="pt-perr" role="alert">{error}<button type="button" onClick={() => setError('')}>知道了</button></div>}
-            <div className="pt-chips">
-              {(conv?.quickReplies ?? []).map((q) => (
-                <button type="button" className="pt-chip" key={q} onClick={() => setText(q)}>{q}</button>
-              ))}
-            </div>
-            <div className={`box${text ? ' focus' : ''}`}>
-              <textarea
-                value={text}
-                placeholder="跟它说点什么…"
-                rows={1}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }}
-              />
-              <button type="button" className="pt-btn" disabled={!conv?.canSend || !text.trim() || sending} onClick={() => void send()}>{sending ? '发送中' : '发送'}</button>
-            </div>
-          </div>
+            {canTalk && (
+              <>
+                <div className="pt-chips">
+                  {(conv?.quickReplies ?? []).map((q) => (
+                    <button type="button" className="pt-chip" key={q} onClick={() => setText(q)}>{q}</button>
+                  ))}
+                </div>
+                <div className={`box${text ? ' focus' : ''}`}>
+                  <textarea
+                    value={text}
+                    placeholder="跟它说点什么…"
+                    rows={1}
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }}
+                  />
+                  <button type="button" className="pt-btn" disabled={!text.trim() || sending} onClick={() => void send()}>{sending ? '发送中' : '发送'}</button>
+                </div>
+              </>
+            )}
+          </div>}
         </>
       ) : (
         <div className="pt-pbody">

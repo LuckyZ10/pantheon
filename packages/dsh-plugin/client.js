@@ -9977,13 +9977,13 @@ function projectDomains(view) {
 // src/client/ui/parts.tsx
 var import_jsx_runtime2 = require("react/jsx-runtime");
 var glyph = (name) => name.trim().charAt(0) || "\u65B0";
-var Card = (0, import_react4.memo)(function Card2({ data, selected }) {
+var Card = (0, import_react4.memo)(function Card2({ data }) {
   const v = data.view;
   const st2 = badgeClass(v.badge.state);
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
     "div",
     {
-      className: `pt-card${selected ? " sel" : ""}${v.badge.state === "fixing" ? " fixing" : ""}${v.kind === "captain" ? " captain" : ""}`,
+      className: `pt-card${data.selected ? " sel" : ""}${v.badge.state === "fixing" ? " fixing" : ""}${v.kind === "captain" ? " captain" : ""}`,
       style: { ["--h"]: `var(${accentVar(v.accent)})` },
       title: `${v.name}\uFF1A${v.duty}`,
       children: [
@@ -10097,7 +10097,7 @@ function Note({ a, onReply, onCancel, onUndo, onOpenTalk }) {
       live && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", onClick: () => setOpen((o) => !o), children: "\u518D\u8BF4\u4E00\u53E5" }),
       live && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "mut", onClick: onCancel, children: "\u7B97\u4E86" }),
       a.status === "done" && a.changes.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", onClick: () => onUndo(a.changes[a.changes.length - 1].id), children: "\u64A4\u9500\u8FD9\u6B21\u6539\u52A8" }),
-      /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "mut", onClick: onOpenTalk, children: "\u8DDF\u5B83\u8BF4\u8BDD" })
+      onOpenTalk && /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("button", { type: "button", className: "mut", onClick: onOpenTalk, children: "\u8DDF\u5B83\u8BF4\u8BDD" })
     ] }),
     open && /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)("div", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime2.jsx)("textarea", { autoFocus: true, value: text, placeholder: "\u518D\u8BF4\u4E00\u53E5\u2026", onChange: (e2) => setText(e2.target.value), style: { width: "100%", minHeight: 48, marginTop: 6, fontSize: 12.5, fontFamily: "inherit", borderRadius: 8, border: "1px solid var(--dsw-alias-border-l4)", padding: "6px 8px", background: "var(--dsw-alias-bg-layer-1)", color: "inherit" } }),
@@ -10368,9 +10368,10 @@ function Panel({ store: store2, target }) {
       if (alive()) setLoadingMore(false);
     }
   }
+  const canTalk = conv?.canSend === true && node?.can.talk !== false;
   async function send() {
     const t = text.trim();
-    if (!t || !conv?.canSend || sending) return;
+    if (!t || !canTalk || sending) return;
     if (!speakerId) {
       setError("\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86\uFF0C\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
       return;
@@ -10427,7 +10428,7 @@ function Panel({ store: store2, target }) {
     tab === "talk" ? /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(import_jsx_runtime4.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-pbody", ref: bodyRef, onScroll: onBodyScroll, children: [
         conv?.more && /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "pt-older", onClick: () => void loadMore(), disabled: loadingMore, children: loadingMore ? "\u6B63\u5728\u8BFB\u2026" : "\u770B\u66F4\u65E9\u7684\u8BDD" }),
-        messages.length === 0 && !error && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-empty", children: [
+        canTalk && messages.length === 0 && !error && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-empty", children: [
           "\u70B9\u4E00\u4E0B\u5C31\u80FD\u8DDF\u5B83\u8BF4\u8BDD\u3002",
           /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("br", {}),
           "\u4E0D\u77E5\u9053\u8BF4\u4EC0\u4E48\uFF1F\u4E0B\u9762\u6709\u4E09\u53E5\u73B0\u6210\u7684\u3002"
@@ -10438,29 +10439,31 @@ function Panel({ store: store2, target }) {
           /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("b", { onClick: () => store2.undo(m.change.id), children: "\u64A4\u9500" })
         ] }, `r${m.id}`))
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-pin", children: [
+      (error || canTalk) && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-pin", children: [
         error && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-perr", role: "alert", children: [
           error,
           /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", onClick: () => setError(""), children: "\u77E5\u9053\u4E86" })
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "pt-chips", children: (conv?.quickReplies ?? []).map((q) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "pt-chip", onClick: () => setText(q), children: q }, q)) }),
-        /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: `box${text ? " focus" : ""}`, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
-            "textarea",
-            {
-              value: text,
-              placeholder: "\u8DDF\u5B83\u8BF4\u70B9\u4EC0\u4E48\u2026",
-              rows: 1,
-              onChange: (e2) => setText(e2.target.value),
-              onKeyDown: (e2) => {
-                if (e2.key === "Enter" && !e2.shiftKey) {
-                  e2.preventDefault();
-                  void send();
+        canTalk && /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)(import_jsx_runtime4.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("div", { className: "pt-chips", children: (conv?.quickReplies ?? []).map((q) => /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "pt-chip", onClick: () => setText(q), children: q }, q)) }),
+          /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: `box${text ? " focus" : ""}`, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)(
+              "textarea",
+              {
+                value: text,
+                placeholder: "\u8DDF\u5B83\u8BF4\u70B9\u4EC0\u4E48\u2026",
+                rows: 1,
+                onChange: (e2) => setText(e2.target.value),
+                onKeyDown: (e2) => {
+                  if (e2.key === "Enter" && !e2.shiftKey) {
+                    e2.preventDefault();
+                    void send();
+                  }
                 }
               }
-            }
-          ),
-          /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "pt-btn", disabled: !conv?.canSend || !text.trim() || sending, onClick: () => void send(), children: sending ? "\u53D1\u9001\u4E2D" : "\u53D1\u9001" })
+            ),
+            /* @__PURE__ */ (0, import_jsx_runtime4.jsx)("button", { type: "button", className: "pt-btn", disabled: !text.trim() || sending, onClick: () => void send(), children: sending ? "\u53D1\u9001\u4E2D" : "\u53D1\u9001" })
+          ] })
         ] })
       ] })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime4.jsxs)("div", { className: "pt-pbody", children: [
@@ -10696,6 +10699,7 @@ function SheetPage(props) {
 }
 function SheetView({ store: store2 }) {
   const view = store2.current;
+  const birthHint = "birthRefusedHint" in view && typeof view.birthRefusedHint === "string" ? view.birthRefusedHint : "";
   const [selected, setSelected] = (0, import_react10.useState)(null);
   const [menu, setMenu] = (0, import_react10.useState)(null);
   const [edgeMenu, setEdgeMenu] = (0, import_react10.useState)(null);
@@ -10722,7 +10726,7 @@ function SheetView({ store: store2 }) {
   }, []);
   async function annotate(nodeId, text) {
     const n = view.nodes.find((x2) => x2.id === nodeId);
-    if (!n) return;
+    if (!n?.can.talk || !n.can.annotate) return;
     await store2.send({
       type: "annotation.create",
       payload: { anchor: { kind: n.kind === "captain" ? "captain" : "node", id: n.id, label: n.name }, text }
@@ -10760,6 +10764,13 @@ function SheetView({ store: store2 }) {
       /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: "pt-sp" }),
       /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "pt-btn ghost pt-tip", "data-tip": view.undo.label, disabled: !view.undo.available, onClick: () => void store2.undo(), children: "\u64A4\u9500" }),
       /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", className: "pt-btn line pt-tip", "data-tip": "\u770B\u770B\u901A\u4E0D\u901A\uFF08\u8FD9\u4E00\u6B65\u8FD8\u6CA1\u505A\u597D\uFF09", disabled: true, children: "\u8BD5\u4E00\u6B21" })
+    ] }),
+    birthHint && /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-notice", role: "status", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("span", { className: "dot", "aria-hidden": "true" }),
+      /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("p", { children: view.statusLine }),
+        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("p", { children: birthHint })
+      ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "pt-canvas", "data-nodes": nodes.length, "data-edges": edges.length, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
       _a,
@@ -10812,11 +10823,11 @@ function SheetView({ store: store2 }) {
                 onReply: (t) => void store2.send({ type: "annotation.reply", payload: { annotationId: a.id, text: t } }),
                 onCancel: () => void store2.send({ type: "annotation.cancel", payload: { annotationId: a.id } }),
                 onUndo: (cid) => void store2.undo(cid),
-                onOpenTalk: () => store2.talkTo({ kind: "node", id: n.id })
+                onOpenTalk: n.can.talk ? () => store2.talkTo({ kind: "node", id: n.id }) : void 0
               }
             ) }, a.id);
           }) }),
-          selectedNode && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", left: selectedNode.layout.x + 106, top: selectedNode.layout.y - 6, transform: "translate(-50%, -100%)", zIndex: 6 }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
+          selectedNode?.can.talk && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { style: { position: "absolute", left: selectedNode.layout.x + 106, top: selectedNode.layout.y - 6, transform: "translate(-50%, -100%)", zIndex: 6 }, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(
             CardTools,
             {
               v: selectedNode,
@@ -10831,7 +10842,7 @@ function SheetView({ store: store2 }) {
           ) }) }),
           annotating && (() => {
             const n = view.nodes.find((x2) => x2.id === annotating);
-            if (!n) return null;
+            if (!n?.can.talk || !n.can.annotate) return null;
             return /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(ba, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(AnnotatePop, { store: store2, node: n, onSubmit: (t) => void annotate(n.id, t), onClose: () => setAnnotating(null) }) });
           })()
         ]
@@ -10839,13 +10850,13 @@ function SheetView({ store: store2 }) {
     ) }),
     menu && (() => {
       const n = view.nodes.find((x2) => x2.id === menu.nodeId);
-      if (!n) return null;
+      if (!n?.can.talk) return null;
       return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-menu", style: { left: menu.x, top: menu.y }, onClick: (e2) => e2.stopPropagation(), children: [
         /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", onClick: () => {
           store2.talkTo({ kind: "node", id: n.id });
           setMenu(null);
         }, children: "\u8DDF\u5B83\u8BF4\u8BDD" }),
-        /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", onClick: () => {
+        n.can.annotate && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("button", { type: "button", onClick: () => {
           setAnnotating(n.id);
           setMenu(null);
         }, children: "\u5199\u6279\u6CE8" }),
@@ -11028,10 +11039,14 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 @keyframes pt-born{from{transform:scale(.5);opacity:0}to{transform:none;opacity:1}}
 
 /* ===== \u56FE\u7EB8\u9875\uFF1A\u4E2D\u95F4\u56FE\u7EB8 + \u53F3\u8FB9\u81EA\u5E26\u5BF9\u8BDD\u9762\u677F\uFF08300\uFF5E380\uFF09 ===== */
-.pt-page{position:absolute;inset:0;display:grid;grid-template-columns:1fr 340px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:14px;min-height:0}
-.pt-page.nopanel{grid-template-columns:1fr}
-@media (max-width:1100px){.pt-page{grid-template-columns:1fr 300px}}
-.pt-center{position:relative;display:grid;grid-template-rows:44px 1fr;min-width:0;min-height:0}
+.pt-page{position:relative;flex:1;display:grid;grid-template-columns:minmax(0,1fr) 340px;grid-template-rows:minmax(0,1fr);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:14px;min-width:0;min-height:0}
+.pt-page.nopanel{grid-template-columns:minmax(0,1fr)}
+@media (max-width:1100px){.pt-page{grid-template-columns:minmax(0,1fr) 300px}}
+.pt-center{position:relative;display:grid;grid-template-rows:44px auto 1fr;min-width:0;min-height:0}
+.pt-notice{grid-row:2;display:flex;align-items:flex-start;gap:10px;padding:10px 16px;background:var(--dsw-alias-bg-layer-1);border-bottom:.5px solid var(--dsw-alias-border-l3);font-size:13px;line-height:1.6}
+.pt-notice .dot{flex:none;width:9px;height:9px;margin-top:6px;border-radius:50%;background:var(--dsw-alias-state-error-primary)}
+.pt-notice p{margin:0;font-weight:600}
+.pt-notice p+p{margin-top:1px;font-weight:400;color:var(--dsw-alias-label-secondary)}
 
 /* \u9876\u680F\uFF1A\u7167\u5BBF\u4E3B chead\u3002\u9009\u62E9\u5668\u5E26 .pt-page\uFF0C\u538B\u8FC7 React Flow \u81EA\u5E26\u6837\u5F0F\u91CC\u7684 button \u91CD\u7F6E */
 .pt-page .pt-head{display:flex;align-items:center;gap:6px;padding:0 12px;background:var(--dsw-alias-bg-base);border-bottom:.5px solid var(--dsw-alias-border-l3);font-size:13px;z-index:12;height:44px}
@@ -11059,11 +11074,11 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-tip:hover::after,.pt-tip:hover::before{opacity:1;transition-delay:.35s}
 
 /* \u753B\u5E03\uFF1A\u70B9\u9635\u5E95 */
-.pt-canvas{position:relative;background-color:var(--dsw-alias-bg-module-platform);background-image:radial-gradient(var(--dsw-alias-border-l3) 1.2px,transparent 1.3px);background-size:22px 22px;min-height:0}
+.pt-canvas{grid-row:3;position:relative;background-color:var(--dsw-alias-bg-module-platform);background-image:radial-gradient(var(--dsw-alias-border-l3) 1.2px,transparent 1.3px);background-size:22px 22px;min-height:0}
 
 /* ===== \u961F\u5458\u5361\u7247\uFF1A212\xD794\uFF0C\u5934\u50CF + \u540D\u5B57 + \u4E00\u53E5\u8BDD\uFF0C\u5DE6\u4E0B\u89D2\u5C0F\u5F69\u70B9\uFF0C\u53F3\u4E0A\u89D2\u72B6\u6001\u89D2\u6807 ===== */
-.pt-card{position:relative;width:212px;min-height:94px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:var(--dsw-shadow-1);padding:12px;display:flex;gap:10px;align-items:center;transition:box-shadow .2s;cursor:pointer;font-family:inherit;text-align:left;color:var(--dsw-alias-label-primary)}
-.pt-card.sel{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent),var(--dsw-shadow-1)}
+.pt-card{position:relative;width:212px;min-height:94px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:var(--dsw-shadow-lv1);padding:12px;display:flex;gap:10px;align-items:center;transition:box-shadow .2s;cursor:pointer;font-family:inherit;text-align:left;color:var(--dsw-alias-label-primary)}
+.pt-card.sel{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent),var(--dsw-shadow-lv1,0 0 0 transparent)}
 .pt-card.fixing{border-color:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 16%,transparent),var(--dsw-shadow-1)}
 .pt-card.born{animation:pt-born .45s cubic-bezier(.2,.8,.2,1)}
 .pt-card .lcol{display:flex;flex-direction:column;align-items:center;gap:4px;flex:none}
@@ -11252,7 +11267,7 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-note-hint{font-size:12px;color:var(--dsw-alias-label-tertiary);line-height:1.5}
 
 /* ===== \u603B\u76EE\u5F55 ===== */
-.pt-toc{position:absolute;inset:0;overflow:auto;background:var(--dsw-alias-bg-module-platform);padding:18px 24px 28px;color:var(--dsw-alias-label-primary)}
+.pt-toc{position:relative;flex:1;min-height:0;overflow:auto;background:var(--dsw-alias-bg-module-platform);padding:18px 24px 28px;color:var(--dsw-alias-label-primary)}
 .pt-toc .wrap{max-width:960px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
 .pt-toc h2{margin:4px 0 0;font-size:17px}
 .pt-toc .sub{font-size:13px;color:var(--dsw-alias-label-secondary)}

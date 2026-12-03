@@ -37,7 +37,7 @@ const THEMES = flag('--theme') === 'dark' ? ['dark'] : flag('--theme') === 'ligh
 // 截图默认写到系统临时目录，不落在仓库里（要留着看就自己 --out 指一个）
 const OUT = path.resolve(flag('--out') || path.join(process.env.TEMP || process.env.TMPDIR || '/tmp', 'pantheon-verify'))
 const KEEP = argv.includes('--keep')
-const PORT = Number(process.env.PORT || 5181)
+let port = 0
 
 function findChrome() {
   for (const c of [flag('--chrome'), process.env.CHROME]) {
@@ -66,16 +66,19 @@ if (!CHROME) { console.error('找不到 Chromium / Edge。用 --chrome <路径> 
 fs.mkdirSync(OUT, { recursive: true })
 
 // ---------- 起预览台 ----------
-const preview = spawn(process.execPath, [path.join(here, 'preview.mjs')], { env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'pipe'] })
-let previewUp = false
+const preview = spawn(process.execPath, [path.join(here, 'preview.mjs')], { env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] })
 // 预览台的话留一份：它退出时说的原因（比如找不到 docs/design/设计语言-样式册.html）要原样带给跑验证的人，不能吞掉
 let previewSaid = ''
-preview.stdout.on('data', (d) => { const s = String(d); previewSaid += s; if (s.includes('preview:')) previewUp = true })
+preview.stdout.on('data', (d) => {
+  previewSaid += String(d)
+  const ready = /preview: http:\/\/127\.0\.0\.1:(\d+)\//.exec(previewSaid)
+  if (ready) port = Number(ready[1])
+})
 preview.stderr.on('data', (d) => { previewSaid += String(d) })
 /** @param {number} ms */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-for (let i = 0; i < 50 && !previewUp; i++) await sleep(100)
-if (!previewUp) { console.error('预览台没起来' + (previewSaid ? '。预览台说：\n' + previewSaid.trim() : '')); preview.kill(); process.exit(2) }
+for (let i = 0; i < 50 && !port; i++) await sleep(100)
+if (!port) { console.error('预览台没起来' + (previewSaid ? '。预览台说：\n' + previewSaid.trim() : '')); preview.kill(); process.exit(2) }
 const stopPreview = () => { if (!KEEP) { try { preview.kill() } catch (_) { /* 已退出 */ } } }
 
 // ---------- 一个主题跑一遍 ----------
@@ -162,9 +165,34 @@ async function runTheme(theme, chrome, down = '') {
     // down 模式里网络报错是故意的，不算页面报错；脚本异常照记
     else if (!down && m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push('log: ' + m.params.entry.text.slice(0, 200))
   })
-  const { targetId } = await send('Target.createTarget', { url: `http://127.0.0.1:${PORT}/?theme=${theme}${down ? `&backend=${down}` : ''}` })
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
   sid = (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId
   await send('Runtime.enable', {}, sid); await send('Log.enable', {}, sid); await send('Page.enable', {}, sid)
+  if (!down) {
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      // 把合成图纸交给模拟后台原有的订阅者，验证和正常刷新同一条路径。
+      const listeners = new Set()
+      let client, holding = false
+      Object.defineProperty(window, '__previewClient', {
+        get: () => client,
+        set(value) {
+          if (client === value) return
+          client = value
+          const subscribe = client.subscribe.bind(client)
+          client.subscribe = (handler) => {
+            listeners.add(handler)
+            const off = subscribe((event) => { if (!holding) handler(event) })
+            return () => { listeners.delete(handler); off() }
+          }
+        },
+      })
+      window.setPreviewSheet = (view) => {
+        holding = Boolean(view.birthRefusedHint)
+        for (const handler of listeners) handler({ kind: 'sheet.changed', sheetId: view.sheet.id, view, changes: [] })
+      }
+    ` }, sid)
+  }
+  await send('Page.navigate', { url: `http://127.0.0.1:${port}/?theme=${theme}${down ? `&backend=${down}` : ''}` }, sid)
 
   try {
     check('预览页起来', await wait(`return !!document.querySelector('#entries button')`, 10000))
@@ -561,6 +589,73 @@ async function runTheme(theme, chrome, down = '') {
     const text = (await ev(`return document.body.innerText`)).toLowerCase()
     const hits = banned.filter((w) => text.includes(w))
     check('页面上没有禁用词', hits.length === 0, hits.join(','))
+
+    // 团队失去说话能力时，已打开的面板也要给底栏留位；纸条则保留原来的内容。
+    const refusedLine = '这支队伍还没配 AI，现在干不了活'
+    const refusedHint = '去「设置 → 模型」里配好 AI；再点左边一栏的「插件」，把万神殿关掉，再打开'
+    const bottomVisible = `const line = document.querySelector('.pt-status span:nth-child(2)');
+      if (!line || line.textContent !== ${JSON.stringify(refusedLine)}) return false;
+      const r = line.getBoundingClientRect();
+      const page = document.querySelector('.pt-page').getBoundingClientRect();
+      return r.y >= page.bottom && r.right <= innerWidth && r.bottom <= innerHeight &&
+        [.05, .5, .95].every(f => line.contains(document.elementFromPoint(r.x + r.width * f, r.y + r.height / 2)));`
+    const sheetRow = await center('.pt-cardrow')
+    await click(sheetRow.x, sheetRow.y)
+    const daedalusCard = '.pt-card[title^="Daedalus"]'
+    const cardInView = await wait(`const card = document.querySelector('${daedalusCard}');
+      if (!card) return false;
+      const r = card.getBoundingClientRect();
+      return r.width > 10 && card.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));`)
+    if (!cardInView) throw new Error('未配 AI 对照：没找到能点的 Daedalus 卡')
+    const teammate = await center(daedalusCard)
+    await click(teammate.x, teammate.y)
+    if (!await wait(`return !!document.querySelector('.pt-ctools button')`)) throw new Error('未配 AI 对照：打开图纸后选卡没有工具条')
+    const talkAction = await center('.pt-ctools button')
+    await click(talkAction.x, talkAction.y)
+    check('未配 AI 对照：推送前面板可写，纸条可打开对话', await wait(`return !!document.querySelector('.pt-pin textarea') && [...document.querySelectorAll('.pt-note button')].some(b=>b.textContent==='跟它说话')`))
+    await ev(`
+      const client = window.__previewClient;
+      const id = (await client.listSheets())[0].id;
+      const view = await client.getSheet(id);
+      const line = ${JSON.stringify(refusedLine)};
+      window.originalPreviewSheet = view;
+      window.setPreviewSheet({ ...view, sheet: { ...view.sheet, status: 'needs-you', assembling: true },
+        statusLine: line, birthRefusedHint: ${JSON.stringify(refusedHint)}, canRun: false,
+        nodes: view.nodes.map(n => ({ ...n, can: { ...n.can, talk: false }, badge: n.kind === 'captain'
+          ? { state: 'needs-you', label: '需要你', note: line }
+          : { state: 'idle', label: '空闲', note: '等队伍用上 AI，它再接活' } })) });
+      return true;
+    `)
+    check('未配 AI：面板打开时底栏整句露出', await wait(bottomVisible))
+    check('未配 AI：已打开的面板隐藏输入和开场提示，已有纸条保留且不提供说话', await ev(`
+      return !!document.querySelector('.pt-panel') && !document.querySelector('.pt-pin textarea, .pt-panel .pt-empty') &&
+        !!document.querySelector('.pt-note') && ![...document.querySelectorAll('.pt-note button')].some(b=>b.textContent==='跟它说话');
+    `))
+    await shot('10b-no-ai-status-with-panel')
+    const closePanel = await center('.pt-ph .x')
+    await click(closePanel.x, closePanel.y)
+    check('未配 AI：页头下有两句整话，无关闭按钮，画布和底栏各占一行', await wait(`
+      const n = document.querySelector('.pt-notice');
+      if (!n) return false;
+      const rect = n.getBoundingClientRect();
+      const head = document.querySelector('.pt-head').getBoundingClientRect();
+      const canvas = document.querySelector('.pt-canvas').getBoundingClientRect();
+      return rect.top === head.bottom && rect.bottom === canvas.top && n.querySelector('p')?.textContent === ${JSON.stringify(refusedLine)} &&
+        n.querySelector('p+p')?.textContent === ${JSON.stringify(refusedHint)} && !n.querySelector('button');
+    `) && await ev(bottomVisible))
+    const blank = await ev(`const r = document.querySelector('.pt-canvas').getBoundingClientRect(); return { x: r.left + 12, y: r.bottom - 12 };`)
+    await click(blank.x, blank.y)
+    await shot('10a-no-ai-notice')
+    const unavailable = await center('.pt-card[title^="Prometheus"]')
+    await click(unavailable.x, unavailable.y)
+    check('未配 AI：真鼠标选中队员，有蓝边与外圈，没有工具条、更多、批注框或对话面板', await wait(`
+      const card = document.querySelector('.pt-card.sel[title^="Prometheus"]');
+      return card && getComputedStyle(card).boxShadow !== 'none' &&
+        !document.querySelector('.pt-ctools, .pt-menu, .pt-pop, .pt-panel');
+    `))
+    await shot('10c-no-ai-selected')
+    await ev(`window.setPreviewSheet({ ...window.originalPreviewSheet, sheet: { ...window.originalPreviewSheet.sheet, status: 'needs-you' } }); return true;`)
+    check('原因消失：说明收起，普通「需要你」不挡队员动作', await wait(`return !document.querySelector('.pt-notice') && [...document.querySelectorAll('.pt-ctools button')].some(b=>b.textContent==='写批注')`))
   } catch (e) {
     if (!(e instanceof Done)) check('脚本执行', false, e instanceof Error ? e.message : String(e))
   }
