@@ -210,6 +210,9 @@ export function projectLocks(ctx: ViewContext, sheetId: string): LockView[] {
 
 // ---------- 图纸的状态（negotiation-runtime §1） ----------
 export function deriveSheetStatus(ctx: ViewContext, sheet: SheetRecord): SheetStatus {
+  // 出生被拒排在“正在组队”前面：被拒的队伍 assembling 还是真，可它等的已经不是“组好了”，是你去配模型。
+  // 排在后面的话目录卡片一直画“正在组队”、底栏也不数它，像是什么都没发生。
+  if (sheet.birthRefused !== undefined) return 'needs-you'
   if (sheet.assembling) return 'assembling'
   // 母体队长自己过线：链子走到头了，它上面只有用户（§3.9 第 284 行）。按此刻的数字算，不另存。
   if (motherOverloaded(ctx, sheet)) return 'needs-you'
@@ -230,6 +233,8 @@ function motherOverloaded(ctx: ViewContext, sheet: SheetRecord): boolean {
 
 /** 底部状态栏那一句。 */
 export function statusLineOf(ctx: ViewContext, sheet: SheetRecord): string {
+  // 队伍出生被拒：只说那一句。别的数（几位等着接活、继承几个圈）此刻都不是用户要知道的事。
+  if (sheet.birthRefused !== undefined) return sheet.birthRefused.message
   if (motherOverloaded(ctx, sheet)) return `「${captainNameOf(ctx, sheet.id)}」自己压不住了：${describeCounts(ctx.captainLoadOf(sheet.id))}，需要你搭把手`
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === undefined)
   const states = nodes.map((n) => deriveNode(ctx, sheet, n).state)
@@ -423,6 +428,9 @@ export function projectSheet(ctx: ViewContext, sheetId: string): SheetView | und
   const captain: DomainView = captainDomain === undefined
     ? { id: `${sheet.id}/captain`, name: '', gives: '', accent: 0, origin: 'own', locked: false, shape: 'frame', members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] }
     : projectDomain(ctx, captainDomain)
+  // 队伍出生被拒：名牌不写圈名，写那句“现在怎么了”。名牌的字是内核给的（界面照抄），所以不用动界面。
+  // 契约线上一个字段不加：还是那个 name，只是此刻它该说的是这句。
+  if (sheet.birthRefused !== undefined && captain.ownerId !== undefined) captain.name = sheet.birthRefused.message
   const status = deriveSheetStatus(ctx, sheet)
   const nodes = ctx.nodesOf(sheet.id)
   return {
@@ -476,7 +484,8 @@ export function projectSummary(ctx: ViewContext, sheet: SheetRecord): SheetSumma
     counts: {
       working: count('working') + count('fixing'),
       negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'open' || n.status === 'escalated').length,
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (motherOverloaded(ctx, sheet) ? 1 : 0),
+      // 出生被拒也算一件“需要我”的事：它等的是用户去配模型，没有别人能替他做。
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (sheet.birthRefused !== undefined ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0),
       freshLessons: 0,
       pendingPits: annotations.filter((a) => a.kind === 'pit' && a.status === 'open').length,
     },

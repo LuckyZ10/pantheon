@@ -9,12 +9,14 @@
  *     捎话（以用户的身份，原文和回执编号由宿主落进子会话）。
  * 队员做完一轮就冷下来，是 DSH 的规矩；要用时再叫。
  *
- * 路线（provider + model）两处都带：出生时在 setup 里记进会话，恢复时当兜底再带一次。只活在 agent 对象里不够——
+ * 路线（provider + model）只从 routeOf() 出：配置里的 modelRoute ＞ 宿主默认（活的取值器）；两样都没有，出生前就拒。
+ * 显式配的那条两处都带：出生时在 setup 里记进会话，恢复时当兜底再带一次。只活在 agent 对象里不够——
  * 队长一步模型都没跑过就关了宿主，落盘的状态里就没有路线，下次恢复永远跑不起来，还会把送到的话吃掉。
  */
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { KernelError, type AgentPort, type AgentStatus, type ConversationMessage, type LoggerPort, type NodeRef } from '../../core/src/index.ts'
 import type { DshAgent, DshContentBlock, DshContext, DshMessage, DshSessionEvent } from './dsh.ts'
+import { BIRTH_REFUSED } from './phrases.ts'
 
 /** 本事的逻辑名 → 宿主里实际注册的工具名（hypergraph-model §5：逻辑名和实际名要对一遍，缺的标“缺”）。 */
 const LOGICAL_TOOLS: Record<string, readonly string[]> = {
@@ -34,8 +36,11 @@ const isoOf = (time: number): string => new Date(time < 1e12 ? time * 1000 : tim
 /** 宿主的真话（英文、错误码）不给用户看；这里只挑认得的几种说成人话，真话进过程记录。 */
 export function humanProblem(error: unknown): string {
   const raw = error instanceof Error ? `${error.message} ${String((error as { code?: unknown }).code ?? '')}` : String(error)
+  // 宿主在真要发请求时才说“没有模型”（provider 或 model 是空的）。这条排在最前面：它下面那条“授权”是给真 401/403、没填 API key 的，
+  // “没配模型”和“授权没配好”不是一回事，用户照着“授权”那句去找是找不到的。
+  if (/has no provider\/model/i.test(raw)) return BIRTH_REFUSED.message
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|network/i.test(raw)) return '连不上 AI'
-  if (/\b(401|403)\b|unauthorized|api.?key|credential|no provider/i.test(raw)) return 'AI 的授权还没配好'
+  if (/\b(401|403)\b|unauthorized|api.?key|credential/i.test(raw)) return 'AI 的授权还没配好'
   if (/quota|rate limit|429/i.test(raw)) return 'AI 那边忙，等一会儿'
   if (/context|too long|maximum/i.test(raw)) return '要它读的东西太多了'
   return '干到一半卡住了'
@@ -66,9 +71,10 @@ export interface DshAgentsOptions {
   /** 刚保留、还没写进档案的会话编号 → 队员编号。agent/created 比档案先到，先在这里认。 */
   pending?: Map<string, string>
   /**
-   * 给这支队生的每一位队员指定 AI 路线，也是队长会话里记下的那条。
-   * 宿主不会替我们造的 agent 配默认模型（它的默认模型只给自己网页入口和 headless 建的会话读）——
-   * 不配的话谁都没模型，暖路径也一样；没配时怎么办（(C)）另行决定。
+   * 配置里给这支队显式指定的 AI 路线（modelRoute）：每一位队员都用它，也是队长出生时记进会话的那条。
+   * 不配就用宿主默认（DeepSeek Harness「设置 → 模型」里选的那个）。宿主不会替我们造的 agent 配它的默认模型
+   * （它的默认模型只给自己网页入口和 headless 建的会话读），所以 routeOf() 自己读、给宿主一份活的取值器。
+   * 两样都没有，出生前就拒。
    */
   agentOptions?: { readonly provider: string; readonly model: string }
   /** 调试时把宿主里的原始错误写到控制台（人话仍然只给界面）。 */
@@ -92,10 +98,67 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
   }
 
   /**
+   * 宿主默认模型服务的最小形状（dsh-agent-default-model/src/index.ts：AgentDefaultModelConfig.currentSelection()）。
+   * 字段按“可缺”看：它的配置引用对「没给」回的是 undefined，不是空串、也不抛
+   * （cosmokit volatile.ts:10「including undefined for an absent value」）。照 string 写就会被类型骗过去。
+   */
+  type HostModelSelection = { readonly provider?: string; readonly model?: string; readonly reasoningEffort?: string }
+  /** 给宿主的路线：provider、model 一定有（出生前就判过）。 */
+  type ModelSelection = { readonly provider: string; readonly model: string; readonly reasoningEffort?: string }
+  /** 宿主的默认模型服务（dsh-agent-default-model）。可选读：不进 inject，没有它插件照样装得上。 */
+  const hostDefaultModel = (): { currentSelection(): HostModelSelection } | undefined =>
+    ctx.get('agentDefaultModel') as { currentSelection(): HostModelSelection } | undefined
+
+  /** 一个字段算“有”：是字符串、去掉空格后不空。undefined、null、空串、空格、别的类型都算没有。 */
+  const filled = (value: unknown): value is string => typeof value === 'string' && value.trim() !== ''
+
+  /**
+   * 宿主此刻的默认模型是不是空的（它自己发请求前就是这么判的：provider 或 model 为空 = 没有模型）。
+   * 服务回不了、回了个缺字段的，都算空——不能在这上面炸：一炸就成了“别的错”，插件起不来。
+   */
+  const blankHostSelection = (defaults: { currentSelection(): HostModelSelection }): boolean => {
+    let selection: HostModelSelection | undefined
+    try {
+      selection = defaults.currentSelection()
+    } catch {
+      return true
+    }
+    return selection === undefined || typeof selection !== 'object' || !filled(selection.provider) || !filled(selection.model)
+  }
+
+  /**
+   * 这支队用哪条 AI 路线，只从这里出（W242 定：显式 modelRoute 为主，宿主默认只兜底）：
+   *   1. 配了 modelRoute，就用它——固定的一条，以后不跟着宿主变；
+   *   2. 没配，宿主有默认模型，就用宿主默认——给的是**活的取值器**（照宿主给自己配的 agent 的做法，
+   *      session-controller agent.ts:453–461）：每次发请求都现问宿主，所以你在「设置 → 模型」里换了，队员跟着换；
+   *   3. 两样都没有，回 undefined——调用方在出生前就拒，不在宿主里建会话。
+   * 第 3 条不缓存：每次出生都现问。上一回被拒的队伍，配好模型、把插件关掉再打开，这一回就过得去。
+   */
+  const routeOf = (): ModelSelection | undefined => {
+    if (options.agentOptions !== undefined) return options.agentOptions
+    const defaults = hostDefaultModel()
+    if (defaults === undefined || blankHostSelection(defaults)) return undefined
+    // 出生这一刻两样都有才走到这里。取值器是活的：用户后来在宿主里换了一个，读出来的就是新的。
+    // 用户后来把它清掉了（理论上界面上不让，可挡不住配置文件被改）：读到空就当没有，不让 undefined 混进宿主的路线里。
+    const live = (): ModelSelection | undefined => {
+      const now = defaults.currentSelection()
+      return filled(now.provider) && filled(now.model) ? { provider: now.provider, model: now.model, reasoningEffort: now.reasoningEffort } : undefined
+    }
+    return {
+      get provider() { return live()?.provider ?? '' },
+      get model() { return live()?.model ?? '' },
+      get reasoningEffort() { return live()?.reasoningEffort },
+    }
+  }
+
+  /**
    * 把配好的路线记进这位队长的会话。照宿主给自己配的 agent 的做法（agent-loop index.ts applyConfiguredRoute），
    * 但只补空、不顶替：会话里记着别的路线（比如后来换过）就原样留着。没配路线、或这位 agent 没有 model（测试的占位）就什么都不做。
    * 出生时（会话是新的）和恢复时会话里没记过路线，这两种 current() 给的就是 options 兜底的那条，于是记进去；
    * 记过别的，current() 给的是记下的那条，对不上就不动。
+   *
+   * 只记显式配的那条（options.agentOptions）。用的是宿主默认时不记：那是一条活的取值器，照宿主给网页入口会话的规矩——
+   * 会话里没记下选择、也没发过请求的，跟着默认变；发过请求的，宿主自己把用过的那条记在会话里（lastUsed）。
    */
   const recordRoute = (_agentCtx: DshContext, agent: DshAgent): void => {
     const route = options.agentOptions
@@ -119,9 +182,11 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
     const started = (async () => {
       try {
         if (ctx.get('sessionPersistence') === undefined) throw new Error('session persistence is not ready')
+        // 路线兜底和出生时同一条规矩出（routeOf：显式 modelRoute ＞ 宿主默认）；此刻两样都没有，就照旧不带。
+        const route = routeOf()
         const handle = await agents.resume({
           resumeSessionId: sessionId,
-          ...(options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions, setup: recordRoute }),
+          ...(route === undefined ? {} : { agentOptions: route, setup: recordRoute }),
         })
         log.info(`pantheon: woke root agent ${sessionId} (for ${why})`)
         return handle.agent
@@ -262,14 +327,18 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
     },
 
     async spawn(node, parent, charter) {
+      // 路线只出一个函数：显式 modelRoute ＞ 宿主默认。两样都没有，出生前就拒——在宿主里建会话之前（先例 team.ts 的 bootstrapTeam）。
+      // 以前没配 modelRoute 时谁都没模型：会话照建，等真要发请求才在宿主里报「has no provider/model」，图纸一直“正在组队”。
+      const route = routeOf()
+      if (route === undefined) throw new KernelError('needs-you', BIRTH_REFUSED.message, BIRTH_REFUSED.whatYouCanDo)
       const sessionId = globalThis.crypto.randomUUID()
       options.pending?.set(sessionId, node.nodeId)
       if (parent === undefined) {
-        // 树根：一位队长，一个持久的会话。路线出生时就记进会话（setup 里，宿主给配置 agent 的做法）。
+        // 树根：一位队长，一个持久的会话。路线出生时就记进会话（setup 里，宿主给配置 agent 的做法；只记显式配的那条，见 recordRoute）。
         const handle = await registry().create({
           sessionId,
           ...(node.cwd === undefined ? {} : { meta: { cwd: node.cwd } }),
-          ...(options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions, setup: recordRoute }),
+          agentOptions: route, setup: recordRoute,
         })
         return { sessionId: handle.agent.id }
       }
@@ -284,7 +353,7 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
         delivery: 'caller',
         childId: sessionId,
         ...(node.cwd === undefined ? {} : { cwd: node.cwd }),
-        ...(options.agentOptions === undefined ? {} : { agentOptions: options.agentOptions }),
+        agentOptions: route,
       })
       return { sessionId: activation.childId }
     },

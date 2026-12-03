@@ -20126,6 +20126,19 @@ var SheetRecordSchema = external_exports.object({
     input: external_exports.string(),
     /** 那句“开始一轮”在队长会话里的消息编号。 */
     promptMessageId: at().optional()
+  }).optional(),
+  /**
+   * 队伍出生被拒的原因（W242 定的：宿主里既没配路线、也没有默认模型，就不在宿主里建会话）。
+   * 记在图纸上，不只写日志——否则它一直“正在组队”，底栏却写“一切正常”。两句话都是人话，界面原样照抄。
+   * 队伍出生成功（合上队长）时拿掉；每次启动都会再试一遍出生，所以配好模型、把插件关掉再打开，它就活过来。
+   */
+  birthRefused: external_exports.object({
+    /** 现在怎么了，一句话（底栏、名牌、说话被拒时都说它）。 */
+    message: external_exports.string().min(1),
+    /** 你能做什么，一句话。抛出来的那个错没带就没有——不替它编一句。 */
+    whatYouCanDo: external_exports.string().min(1).optional(),
+    /** 记下的时刻。 */
+    at: at()
   }).optional()
 });
 var ModelRequestSchema = external_exports.object({ tier: external_exports.enum(["smart", "smarter", "fast"]), reason: external_exports.string() });
@@ -20614,6 +20627,7 @@ function projectLocks(ctx, sheetId) {
   }));
 }
 function deriveSheetStatus(ctx, sheet) {
+  if (sheet.birthRefused !== void 0) return "needs-you";
   if (sheet.assembling) return "assembling";
   if (motherOverloaded(ctx, sheet)) return "needs-you";
   const nodes = ctx.nodesOf(sheet.id);
@@ -20629,6 +20643,7 @@ function motherOverloaded(ctx, sheet) {
   return ctx.captainLoadOf(sheet.id).level === "over";
 }
 function statusLineOf(ctx, sheet) {
+  if (sheet.birthRefused !== void 0) return sheet.birthRefused.message;
   if (motherOverloaded(ctx, sheet)) return `\u300C${captainNameOf(ctx, sheet.id)}\u300D\u81EA\u5DF1\u538B\u4E0D\u4F4F\u4E86\uFF1A${describeCounts(ctx.captainLoadOf(sheet.id))}\uFF0C\u9700\u8981\u4F60\u642D\u628A\u624B`;
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === void 0);
   const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
@@ -20809,6 +20824,7 @@ function projectSheet(ctx, sheetId) {
   const undo = latestUndoable(ctx.store.changes, sheet.id);
   const captainDomain = domains.find((d) => d.ownerId !== void 0 && ctx.store.nodes.get(d.ownerId)?.kind === "captain");
   const captain = captainDomain === void 0 ? { id: `${sheet.id}/captain`, name: "", gives: "", accent: 0, origin: "own", locked: false, shape: "frame", members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] } : projectDomain(ctx, captainDomain);
+  if (sheet.birthRefused !== void 0 && captain.ownerId !== void 0) captain.name = sheet.birthRefused.message;
   const status = deriveSheetStatus(ctx, sheet);
   const nodes = ctx.nodesOf(sheet.id);
   return {
@@ -20857,7 +20873,8 @@ function projectSummary(ctx, sheet) {
     counts: {
       working: count("working") + count("fixing"),
       negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "open" || n.status === "escalated").length,
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length + (motherOverloaded(ctx, sheet) ? 1 : 0),
+      // 出生被拒也算一件“需要我”的事：它等的是用户去配模型，没有别人能替他做。
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length + (sheet.birthRefused !== void 0 ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0),
       freshLessons: 0,
       pendingPits: annotations.filter((a) => a.kind === "pit" && a.status === "open").length
     },
@@ -21613,6 +21630,8 @@ var Kernel = class {
         if ((envelope.payload.attachments?.length ?? 0) > 0) throw notDone();
         const node3 = this.requireNode(sheetId, envelope.payload.nodeId);
         if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
+        const refused = this.birthRefusalOf(sheet);
+        if (refused !== void 0) throw new KernelError("needs-you", refused.message, refused.whatYouCanDo);
         if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
         const text = envelope.payload.text;
         let messageId;
@@ -21800,6 +21819,8 @@ var Kernel = class {
         const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
         const node3 = this.resolveTarget(sheetId, { kind: "domain", id: domain3.id });
         if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
+        const refused = this.birthRefusalOf(sheet);
+        if (refused !== void 0) throw new KernelError("needs-you", refused.message, refused.whatYouCanDo);
         if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
         const text = envelope.payload.text;
         let messageId;
@@ -21923,6 +21944,8 @@ var Kernel = class {
       // ---------- 试一次：你按了“开始”（negotiation-runtime §2.1）----------
       // 内核不替队长派活：只把你的要求送到队长那里，它读了队伍的约定，自己决定谁先谁后。
       case "run.start": {
+        const refused = this.birthRefusalOf(sheet);
+        if (refused !== void 0) throw new KernelError("needs-you", refused.message, refused.whatYouCanDo);
         if (sheet.assembling) throw new KernelError("assembling", "\u961F\u4F0D\u8FD8\u5728\u7EC4\uFF0C\u7EC4\u597D\u4E86\u624D\u80FD\u5F00\u59CB", "\u7A0D\u7B49");
         if (sheet.paused) throw new KernelError("conflict", "\u8FD9\u5F20\u56FE\u7EB8\u5148\u505C\u7740\uFF0C\u8981\u5148\u8BA9\u5B83\u7EE7\u7EED", "\u70B9\u201C\u7EE7\u7EED\u201D");
         const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain" && n.departedAt === void 0);
@@ -22331,7 +22354,9 @@ var Kernel = class {
       const { kind, by, said, writes } = plan(id2);
       const suppliedSheet = writes.find((w) => w.table === "sheets")?.value;
       const otherWrites = writes.filter((w) => w.table !== "sheets");
-      const all = [...otherWrites, { table: "sheets", key: sheet.id, value: { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at2 } }];
+      const merged = { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at2 };
+      for (const key of Object.keys(merged)) if (merged[key] === void 0) delete merged[key];
+      const all = [...otherWrites, { table: "sheets", key: sheet.id, value: merged }];
       const change = { id: id2, sheetId: sheet.id, seq, at: at2, by, kind, before: await this.beforeOf(all), after: all, note: said.text, applied: false };
       await this.store.changes.put(id2, change);
       await this.applyWrites(all);
@@ -22352,6 +22377,30 @@ var Kernel = class {
       this.rebuildIndexes();
       this.pushChange(current.sheetId);
     });
+  }
+  /**
+   * 这支队伍出生被拒了：把原因记在图纸上（适配层调）。宿主里既没有配好的路线、也没有默认模型时，适配层不在宿主里
+   * 建会话、直接拒（W242 定的）。只写日志不够——图纸会一直“正在组队”，底栏却写“一切正常”；记在图纸上，
+   * 状态、底栏、名牌、总目录的“需要我”、说话和开始被拒时的回执都从它推。两句话都是人话，原样给界面。
+   * 和 attachSession 一样是内部对照，不进改动流（它不是队伍的改动，也无处可撤）。每次启动都会再试一遍出生：
+   * 配好模型、把插件关掉再打开，队伍生出来、队长合上（sealCaptain）时这一位就没了。
+   */
+  noteBirthRefused(sheetId, problem) {
+    const sheet = this.store.sheets.get(sheetId);
+    if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    const birthRefused = { message: problem.message, ...problem.whatYouCanDo === void 0 ? {} : { whatYouCanDo: problem.whatYouCanDo }, at: this.clock.now() };
+    return this.enqueue(sheetId, async () => {
+      const current = this.store.sheets.get(sheetId);
+      const kept = current.birthRefused;
+      if (kept !== void 0 && kept.message === birthRefused.message && kept.whatYouCanDo === birthRefused.whatYouCanDo) return;
+      await this.store.sheets.put(sheetId, { ...current, birthRefused });
+      this.rebuildIndexes();
+      this.pushChange(sheetId);
+    });
+  }
+  /** 这张图纸出生被拒时说的那两句（说话、开始被拒时回它）；没被拒是 undefined。 */
+  birthRefusalOf(sheet) {
+    return sheet.birthRefused === void 0 ? void 0 : { message: sheet.birthRefused.message, ...sheet.birthRefused.whatYouCanDo === void 0 ? {} : { whatYouCanDo: sheet.birthRefused.whatYouCanDo } };
   }
   /** 这个会话是哪位队员的（适配层挂工具、认消息时用）。 */
   nodeOfSession(sessionId) {
@@ -22433,17 +22482,18 @@ var Kernel = class {
       return this.store.sheets.get(spec.id);
     });
   }
-  /** 队员都到齐了，队长“合上”（ADR-010）。 */
+  /** 队员都到齐了，队长“合上”（ADR-010）。出生被拒时记在图纸上的原因到这里清掉：队伍真的生出来了，那两句不再成立。 */
   sealCaptain(sheetId) {
     const sheet = this.store.sheets.get(sheetId);
     const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
     if (sheet === void 0 || captain === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49"));
+    const { birthRefused: _refused, ...born } = sheet;
     return this.commitAs(
       sheet,
       { kind: "system" },
       "captain.sealed",
       say("\u4E07\u795E\u6BBF", "\u628A\u961F\u4F0D\u5408\u4E0A\u4E86", named(sheet.name), `${named(sheet.name)}\u7EC4\u597D\u4E86`),
-      [{ table: "sheets", key: sheet.id, value: { ...sheet, assembling: false } }, { table: "nodes", key: captain.id, value: { ...captain, assembling: false } }]
+      [{ table: "sheets", key: sheet.id, value: { ...born, assembling: false, birthRefused: void 0 } }, { table: "nodes", key: captain.id, value: { ...captain, assembling: false } }]
     ).then(() => void 0);
   }
   // ================================================================
@@ -43458,6 +43508,16 @@ function createPantheonRoutes(backend, options = {}) {
 
 // ../dsh-adapter/src/agents.ts
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
+
+// ../dsh-adapter/src/phrases.ts
+var BIRTH_REFUSED = {
+  /** 句 2：现在怎么了。 */
+  message: "\u73B0\u5728\u7528\u4E0D\u4E86 AI\uFF1A\u8FD9\u652F\u961F\u4F0D\u8FD8\u6CA1\u914D AI",
+  /** 句 3：你能做什么。 */
+  whatYouCanDo: "\u53BB DeepSeek Harness \u7684\u300C\u8BBE\u7F6E \u2192 \u6A21\u578B\u300D\u91CC\u9009\u4E00\u4E2A\uFF1B\u9009\u597D\u4E86\uFF0C\u5728\u300C\u63D2\u4EF6\u300D\u91CC\u628A\u4E07\u795E\u6BBF\u5173\u6389\u518D\u6253\u5F00"
+};
+
+// ../dsh-adapter/src/agents.ts
 var LOGICAL_TOOLS = {
   "fs.read": ["read", "read_file"],
   "fs.write": ["write", "edit", "create", "str_replace_editor", "write_file", "edit_file"],
@@ -43470,8 +43530,9 @@ var textOf = (content) => content.filter((block) => block.type === "text" && typ
 var isoOf = (time5) => new Date(time5 < 1e12 ? time5 * 1e3 : time5).toISOString();
 function humanProblem(error123) {
   const raw = error123 instanceof Error ? `${error123.message} ${String(error123.code ?? "")}` : String(error123);
+  if (/has no provider\/model/i.test(raw)) return BIRTH_REFUSED.message;
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|network/i.test(raw)) return "\u8FDE\u4E0D\u4E0A AI";
-  if (/\b(401|403)\b|unauthorized|api.?key|credential|no provider/i.test(raw)) return "AI \u7684\u6388\u6743\u8FD8\u6CA1\u914D\u597D";
+  if (/\b(401|403)\b|unauthorized|api.?key|credential/i.test(raw)) return "AI \u7684\u6388\u6743\u8FD8\u6CA1\u914D\u597D";
   if (/quota|rate limit|429/i.test(raw)) return "AI \u90A3\u8FB9\u5FD9\uFF0C\u7B49\u4E00\u4F1A\u513F";
   if (/context|too long|maximum/i.test(raw)) return "\u8981\u5B83\u8BFB\u7684\u4E1C\u897F\u592A\u591A\u4E86";
   return "\u5E72\u5230\u4E00\u534A\u5361\u4F4F\u4E86";
@@ -43504,6 +43565,37 @@ function createDshAgents(options) {
     if (value === void 0) throw new Error("this host has no subagent runtime (dsh-subagent)");
     return value;
   };
+  const hostDefaultModel = () => ctx.get("agentDefaultModel");
+  const filled = (value) => typeof value === "string" && value.trim() !== "";
+  const blankHostSelection = (defaults) => {
+    let selection;
+    try {
+      selection = defaults.currentSelection();
+    } catch {
+      return true;
+    }
+    return selection === void 0 || typeof selection !== "object" || !filled(selection.provider) || !filled(selection.model);
+  };
+  const routeOf = () => {
+    if (options.agentOptions !== void 0) return options.agentOptions;
+    const defaults = hostDefaultModel();
+    if (defaults === void 0 || blankHostSelection(defaults)) return void 0;
+    const live = () => {
+      const now = defaults.currentSelection();
+      return filled(now.provider) && filled(now.model) ? { provider: now.provider, model: now.model, reasoningEffort: now.reasoningEffort } : void 0;
+    };
+    return {
+      get provider() {
+        return live()?.provider ?? "";
+      },
+      get model() {
+        return live()?.model ?? "";
+      },
+      get reasoningEffort() {
+        return live()?.reasoningEffort;
+      }
+    };
+  };
   const recordRoute = (_agentCtx, agent) => {
     const route = options.agentOptions;
     if (route === void 0 || agent.model === void 0) return;
@@ -43522,9 +43614,10 @@ function createDshAgents(options) {
     const started = (async () => {
       try {
         if (ctx.get("sessionPersistence") === void 0) throw new Error("session persistence is not ready");
+        const route = routeOf();
         const handle = await agents.resume({
           resumeSessionId: sessionId,
-          ...options.agentOptions === void 0 ? {} : { agentOptions: options.agentOptions, setup: recordRoute }
+          ...route === void 0 ? {} : { agentOptions: route, setup: recordRoute }
         });
         log.info(`pantheon: woke root agent ${sessionId} (for ${why})`);
         return handle.agent;
@@ -43649,13 +43742,16 @@ function createDshAgents(options) {
       }
     },
     async spawn(node3, parent, charter) {
+      const route = routeOf();
+      if (route === void 0) throw new KernelError("needs-you", BIRTH_REFUSED.message, BIRTH_REFUSED.whatYouCanDo);
       const sessionId = globalThis.crypto.randomUUID();
       options.pending?.set(sessionId, node3.nodeId);
       if (parent === void 0) {
         const handle = await registry3().create({
           sessionId,
           ...node3.cwd === void 0 ? {} : { meta: { cwd: node3.cwd } },
-          ...options.agentOptions === void 0 ? {} : { agentOptions: options.agentOptions, setup: recordRoute }
+          agentOptions: route,
+          setup: recordRoute
         });
         return { sessionId: handle.agent.id };
       }
@@ -43670,7 +43766,7 @@ function createDshAgents(options) {
         delivery: "caller",
         childId: sessionId,
         ...node3.cwd === void 0 ? {} : { cwd: node3.cwd },
-        ...options.agentOptions === void 0 ? {} : { agentOptions: options.agentOptions }
+        agentOptions: route
       });
       return { sessionId: activation.childId };
     }
@@ -44158,7 +44254,15 @@ async function bootstrapTeam(deps, spec) {
   const captain = team?.captain;
   if (team === void 0 || captain === void 0) throw new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
   if (captain.sessionId === void 0) {
-    const born = await agents.spawn(refOf(captain), void 0, captain.charter);
+    let born;
+    try {
+      born = await agents.spawn(refOf(captain), void 0, captain.charter);
+    } catch (error123) {
+      if (!(error123 instanceof KernelError) || error123.code !== "needs-you") throw error123;
+      await kernel.noteBirthRefused(spec.id, { message: error123.message, ...error123.whatYouCanDo === void 0 ? {} : { whatYouCanDo: error123.whatYouCanDo } });
+      log.warn(`pantheon: team "${spec.id}" was not born: ${error123.message}${error123.whatYouCanDo === void 0 ? "" : ` \xB7 ${error123.whatYouCanDo}`}`);
+      return;
+    }
     await kernel.attachSession(captain.id, born.sessionId);
     log.info(`pantheon: captain of "${spec.id}" was born`);
   }
