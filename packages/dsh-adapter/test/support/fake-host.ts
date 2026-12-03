@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import { SystemPrompt, type AssembleContext } from '@deepseek-ai/dsh-system-prompt'
 import type { StorePort, TeamSpec } from '../../../core/src/index.ts'
 import type { CommandReceipt, ReadOp } from '../../../contract/src/index.ts'
 import { API_VERSION } from '../../../contract/src/schema.ts'
@@ -34,6 +34,8 @@ interface HostToolsService {
   register(definition: object): () => void
   /** 这位 agent（scope）看得见的工具；不带是全局那一层。 */
   definitions(scope?: object): readonly { readonly name: string }[]
+  /** 宿主拼系统提示时要有一位“执行器”在场（真宿主里由别的插件给）。 */
+  setExecutor(executor: { describe(): { schemas: never[]; knownNames: string[] }; execute(): Promise<never> }): () => void
 }
 
 /** 宿主默认模型服务的最小形状（dsh-agent-default-model：AgentDefaultModelConfig.currentSelection()）。 */
@@ -116,8 +118,13 @@ export interface FakeHost {
   cold(sessionId: string): void
   /** 往一段会话的日志里落一条话（谁说的、说了什么）。 */
   say(sessionId: string, by: 'user' | 'node', text: string): void
-  /** DS Bot 这时候才加载：名单这时候才在。 */
-  provideRoster(roster: FakeRoster): void
+  /**
+   * DS Bot 这时候才加载：名单这时候才在。回一个「把 DS Bot 卸掉」的函数（名单跟着没了）。
+   * 收的是 object：测试要能给一块形状不对的名单。
+   */
+  provideRoster(roster: object): () => Promise<void>
+  /** 系统提示里 pantheon-member 那一节给这位 agent 现写的一份（照宿主每一步的做法拼：dsh-agent dispatch.ts:174，agent 和 scope 一起给）。 */
+  promptOf(agent: DshAgent): Promise<string>
   /** 装插件（config 原样交给 apply），等到内核起来（读总目录，200 才算）。 */
   load(config?: PantheonConfig): Promise<void>
   /** 把插件关掉（用户关掉插件开关）。 */
@@ -134,6 +141,9 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
   root.systemPrompt = new SystemPrompt(root, { includeHarnessIdentity: false })
   // 宿主的工具服务只构造、不接返回值：它构造时自己登记成 ctx.tools，出生后的挂工具要用它。
   const tools = new ToolsService(root)
+  // 拼系统提示（assemble）时工具服务要点一位“执行器”的名（真宿主里是别的插件给的）；没有它，拼都拼不出来。
+  // 给一个对模型说“没有工具”的：这些测试不跑模型，执行永远不会发生。
+  tools.setExecutor({ describe: () => ({ schemas: [], knownNames: [] }), execute: async () => { throw new Error('this fake host never executes tools') } })
   const ctx = asDsh(root)
 
   const lines: string[] = []
@@ -279,7 +289,14 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
       const message: DshMessage = { id: `m-${sessionId}-${log.seq + 1}`, role: by === 'user' ? 'user' : 'assistant', content: [{ type: 'text', text }], source: { kind: by === 'user' ? 'user' : 'agent' } }
       log.events.push({ type: by === 'user' ? 'user/message' : 'assistant/message', seq: ++log.seq, time: Date.now(), data: by === 'user' ? message : { message } })
     },
-    provideRoster(roster) { root.provide('dsBotRoster', roster) },
+    provideRoster(roster) { return root.provide('dsBotRoster', roster) as () => Promise<void> },
+    async promptOf(agent) {
+      // 宿主拼系统提示时要 agent 和 scope 一起给（少了 scope，挂在这位 agent 作用域里的那一节会悄悄漏掉）。agent 是我们手写的形状，照未知的转一次。
+      const assembly = await root.systemPrompt.assemble({ agent, scope: agent } as unknown as AssembleContext)
+      const section = assembly.sections.find((candidate) => candidate.name === 'pantheon-member')
+      assert.ok(section !== undefined, '系统提示里该有 pantheon-member 那一节')
+      return section.text
+    },
     async load(config = {}) {
       fiber = await root.plugin(plugin, config)
       await body(await call(`${READ_PATHS.listSheets}`))

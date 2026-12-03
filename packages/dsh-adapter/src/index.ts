@@ -18,6 +18,7 @@ import { createPantheonRoutes } from '../../contract/src/host.ts'
 import { createDshAgents } from './agents.ts'
 import type { DshAgentRegistry, DshContext } from './dsh.ts'
 import { openPantheonStore } from './storage.ts'
+import { readRoster } from './roster.ts'
 import { buildMemberToolkits, installMemberSupport, MemberMounts, mountMember, unloadPantheon } from './tools.ts'
 import { bootstrapTeam } from './team.ts'
 
@@ -99,7 +100,10 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
         return captain === undefined ? undefined : refOf(captain)
       },
     })
-    const started = new Kernel({ store: opened.store, agents, log })
+    // DS Bot 的名单（哪位 Bot 此刻住在哪个会话）：每次用都现取、不进 inject（没装 DS Bot 的宿主上它就是空的）。
+    // 内核只问它一样——这个会话是哪位 Bot 的（nodeOf 认人时用）。名单不在，这条就永远回空，和以前一模一样。
+    const roster = readRoster(ctx, log)
+    const started = new Kernel({ store: opened.store, agents, log, sessionBot: (sessionId) => roster.sessionBot(sessionId) })
     kernel = started
     // 两套工具在这里构造一次。参数写得不合宿主的规矩，这一步就抛——进了下面 ready.catch，
     // 宿主日志里是完整的栈，插件如实起不来；而不是每位 agent 出生时各吞一行日志、队长拿不到派活的工具。
