@@ -3,7 +3,7 @@
 **English** | [简体中文](attach-live-bots.md)
 
 > Status: **design draft (awaiting the Leader's endorsement)**. The only thing the user decided is one sentence: the first blueprint "continues with the current seven" — teammates on the blueprint connect to these seven Bots themselves and their original conversations, not to archive copies opened as new conversations (2026-12-03, chosen on a selection card, relayed by Hermes in the W279 brief). Everything else is labelled by nature.
-> **This is a design draft; for what has been decided, and where it disagrees with this document, [ADR-019](adr/ADR-019-接上活着的Bot用编号当身份证.en.md) prevails** (added 2026-12-04; ADR-019 is endorsed by the Leader, awaiting review and merge). The item-by-item reconciliation is in part one of “Reconciliation” in ADR-019; the body has only two changes: a real Bot ID sample is removed, and one mixed-language phrase is reworded.
+> **This is a design draft; for what has been decided, and where it disagrees with this document, [ADR-019](adr/ADR-019-接上活着的Bot用编号当身份证.en.md) prevails** (added 2026-12-04; ADR-019 is endorsed by the Leader, awaiting independent verification). The item-by-item reconciliation is in part one of “Reconciliation” in ADR-019; the body has only two changes: a real Bot ID sample is removed, and one mixed-language phrase is reworded.
 > Commits cited: Pantheon main `52e9d4e`; host packages `0.2.2-rc.5`; DS Bot `0.4.3`. All line numbers follow these versions.
 > One sentence to remember: **the Bot's stable ID is the identity card; the session ID is only which room it is in right now.**
 
