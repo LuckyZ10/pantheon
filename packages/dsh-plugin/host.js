@@ -20126,6 +20126,19 @@ var SheetRecordSchema = external_exports.object({
     input: external_exports.string(),
     /** 那句“开始一轮”在队长会话里的消息编号。 */
     promptMessageId: at().optional()
+  }).optional(),
+  /**
+   * 队伍出生被拒的原因（W242 定的：宿主里既没配路线、也没有默认模型，就不在宿主里建会话）。
+   * 记在图纸上，不只写日志——否则它一直“正在组队”，底栏却写“一切正常”。两句话都是人话，界面原样照抄。
+   * 队伍出生成功（合上队长）时拿掉；每次启动都会再试一遍出生，所以配好模型、把插件关掉再打开，它就活过来。
+   */
+  birthRefused: external_exports.object({
+    /** 现在怎么了，一句话（底栏、名牌、说话被拒时都说它）。 */
+    message: external_exports.string().min(1),
+    /** 你能做什么，一句话。抛出来的那个错没带就没有——不替它编一句。 */
+    whatYouCanDo: external_exports.string().min(1).optional(),
+    /** 记下的时刻。 */
+    at: at()
   }).optional()
 });
 var ModelRequestSchema = external_exports.object({ tier: external_exports.enum(["smart", "smarter", "fast"]), reason: external_exports.string() });
@@ -20497,6 +20510,8 @@ var nodeNameOf = (ctx, id2) => ctx.store.nodes.get(id2)?.name ?? "\u4E00\u4F4D\u
 var captainNameOf = (ctx, sheetId) => ctx.nodesOf(sheetId).find((n) => n.kind === "captain")?.name ?? "\u961F\u957F";
 function deriveNode(ctx, sheet, node3) {
   if (node3.departedAt !== void 0) return { state: "idle", note: "\u4E0D\u5728\u4E86" };
+  const standing = ctx.standingProblemOf(node3.id);
+  if (standing !== void 0) return { state: "needs-you", note: standing.note };
   if (sheet.paused) return { state: "paused", note: "\u4F60\u8BA9\u5B83\u5148\u505C\u7740\uFF0C\u968F\u65F6\u53EF\u4EE5\u7EE7\u7EED" };
   const negotiations = ctx.negotiationsOf(sheet.id).filter((n) => n.parties.includes(node3.id));
   if (negotiations.some((n) => n.status === "escalated")) return { state: "needs-you", note: "\u5546\u91CF\u4E86\u592A\u591A\u8F6E\u6CA1\u8C08\u62E2\uFF0C\u8BF7\u4F60\u5B9A" };
@@ -20614,6 +20629,7 @@ function projectLocks(ctx, sheetId) {
   }));
 }
 function deriveSheetStatus(ctx, sheet) {
+  if (sheet.birthRefused !== void 0) return "needs-you";
   if (sheet.assembling) return "assembling";
   if (motherOverloaded(ctx, sheet)) return "needs-you";
   const nodes = ctx.nodesOf(sheet.id);
@@ -20628,7 +20644,19 @@ function motherOverloaded(ctx, sheet) {
   if (sheet.id !== ctx.motherCaptainSheetId()) return false;
   return ctx.captainLoadOf(sheet.id).level === "over";
 }
+function standingNoticeOf(ctx, sheet) {
+  const refused = sheet.birthRefused;
+  if (refused !== void 0) return { reason: "birth-refused", message: refused.message, ...refused.whatYouCanDo === void 0 ? {} : { whatYouCanDo: refused.whatYouCanDo } };
+  for (const node3 of ctx.nodesOf(sheet.id)) {
+    if (node3.departedAt !== void 0) continue;
+    const problem = ctx.standingProblemOf(node3.id);
+    if (problem !== void 0) return problem.notice;
+  }
+  return void 0;
+}
 function statusLineOf(ctx, sheet) {
+  const standing = standingNoticeOf(ctx, sheet);
+  if (standing !== void 0) return standing.message;
   if (motherOverloaded(ctx, sheet)) return `\u300C${captainNameOf(ctx, sheet.id)}\u300D\u81EA\u5DF1\u538B\u4E0D\u4F4F\u4E86\uFF1A${describeCounts(ctx.captainLoadOf(sheet.id))}\uFF0C\u9700\u8981\u4F60\u642D\u628A\u624B`;
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === void 0);
   const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
@@ -20811,10 +20839,12 @@ function projectSheet(ctx, sheetId) {
   const captain = captainDomain === void 0 ? { id: `${sheet.id}/captain`, name: "", gives: "", accent: 0, origin: "own", locked: false, shape: "frame", members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] } : projectDomain(ctx, captainDomain);
   const status = deriveSheetStatus(ctx, sheet);
   const nodes = ctx.nodesOf(sheet.id);
+  const standing = standingNoticeOf(ctx, sheet);
   return {
     apiVersion: 1,
     sheet: { id: sheet.id, name: sheet.name, purpose: sheet.purpose, version: sheet.version, status, isMother: sheet.id === MOTHER_ID, assembling: sheet.assembling },
     statusLine: statusLineOf(ctx, sheet),
+    ...standing === void 0 ? {} : { standingNotice: standing },
     header: { name: sheet.name, index, total: sheets.length },
     inherited: domains.filter((d) => d.origin.kind === "inherited").map((d) => projectDomain(ctx, d)),
     own: domains.filter((d) => d.origin.kind === "own").map((d) => projectDomain(ctx, d)),
@@ -20857,7 +20887,8 @@ function projectSummary(ctx, sheet) {
     counts: {
       working: count("working") + count("fixing"),
       negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "open" || n.status === "escalated").length,
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length + (motherOverloaded(ctx, sheet) ? 1 : 0),
+      // 出生被拒也算一件“需要我”的事：它等的是用户去配模型，没有别人能替他做。队员身上带着没解决的事也一样，一位算一件。
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length + (sheet.birthRefused !== void 0 ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0) + nodes.filter((n) => ctx.standingProblemOf(n.id) !== void 0).length,
       freshLessons: 0,
       pendingPits: annotations.filter((a) => a.kind === "pit" && a.status === "open").length
     },
@@ -20873,6 +20904,7 @@ function projectSummary(ctx, sheet) {
 
 // ../core/src/kernel.ts
 var SAFE_SHEET_ID = /^[a-z][a-z0-9]*$/;
+var PROBLEM_HINT = "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55";
 var randomPart = () => globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 10);
 var newId = (prefix) => `${prefix}-${randomPart()}`;
 var RUN_START_GRACE_MS = 10 * 60 * 1e3;
@@ -20908,6 +20940,12 @@ var Kernel = class {
   nodeBySession = /* @__PURE__ */ new Map();
   /** 队员刚才在干什么（一句话，角标后面跟着）。 */
   activity = /* @__PURE__ */ new Map();
+  /**
+   * 哪位队员身上带着一件没解决的事（W284 的 C）：出错时立，图纸的状态、底栏、页头下的说明都从它推——
+   * 以前错误只走一条几秒就没了的提示条，图纸从头到尾写“一切正常”。它再动起来、说了话，或者（队长）被叫活时清。
+   * 只在内存里：它说的是“这位队员身上**刚**出过错”，重启之后有没有好，由下一次真叫它来回答。
+   */
+  standing = /* @__PURE__ */ new Map();
   /** 这位队员上次干完一轮（running → idle）的时刻。督察队长的静默用（§3.9）。只在内存里：
    *  它只在“还有没读的回报”时才有意义，重启后没未读的就不算；有未读的从重启起算，偏保守、不冤枉人。 */
   lastTurnEndAt = /* @__PURE__ */ new Map();
@@ -20941,6 +20979,7 @@ var Kernel = class {
         return self.hostTools;
       },
       activityNote: (nodeId) => self.activity.get(nodeId),
+      standingProblemOf: (nodeId) => self.standing.get(nodeId),
       nodesOf: (sheetId) => self.listIndexed(sheetId, "nodes"),
       edgesOf: (sheetId) => self.listIndexed(sheetId, "edges"),
       domainsOf: (sheetId) => self.listIndexed(sheetId, "domains"),
@@ -20988,10 +21027,12 @@ var Kernel = class {
     this.started = true;
     await this.load();
     this.hostTools = await this.agents.availableTools();
+    const onReady = this.agents.events.onReady;
     this.offs.push(
       this.agents.events.onStatus((sessionId, status) => this.onAgentStatus(sessionId, status)),
       this.agents.events.onMessage((sessionId, message) => this.onAgentMessage(sessionId, message)),
-      this.agents.events.onError((sessionId, problem) => this.onAgentError(sessionId, problem))
+      this.agents.events.onError((sessionId, problem, refusal2) => this.onAgentError(sessionId, problem, refusal2)),
+      ...onReady === void 0 ? [] : [onReady((sessionId) => this.onAgentReady(sessionId))]
     );
     for (const edge of allOf(this.store.edges)) {
       if (edge.state === "connected" && edge.hoarded.length > 0) await this.deliverHoarded(edge);
@@ -21613,6 +21654,8 @@ var Kernel = class {
         if ((envelope.payload.attachments?.length ?? 0) > 0) throw notDone();
         const node3 = this.requireNode(sheetId, envelope.payload.nodeId);
         if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
+        const refused = this.birthRefusalOf(sheet);
+        if (refused !== void 0) throw new KernelError("needs-you", refused.message, refused.whatYouCanDo);
         if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
         const text = envelope.payload.text;
         let messageId;
@@ -21800,6 +21843,8 @@ var Kernel = class {
         const domain3 = this.requireDomain(sheetId, envelope.payload.domainId);
         const node3 = this.resolveTarget(sheetId, { kind: "domain", id: domain3.id });
         if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
+        const refused = this.birthRefusalOf(sheet);
+        if (refused !== void 0) throw new KernelError("needs-you", refused.message, refused.whatYouCanDo);
         if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
         const text = envelope.payload.text;
         let messageId;
@@ -21923,6 +21968,8 @@ var Kernel = class {
       // ---------- 试一次：你按了“开始”（negotiation-runtime §2.1）----------
       // 内核不替队长派活：只把你的要求送到队长那里，它读了队伍的约定，自己决定谁先谁后。
       case "run.start": {
+        const refused = this.birthRefusalOf(sheet);
+        if (refused !== void 0) throw new KernelError("needs-you", refused.message, refused.whatYouCanDo);
         if (sheet.assembling) throw new KernelError("assembling", "\u961F\u4F0D\u8FD8\u5728\u7EC4\uFF0C\u7EC4\u597D\u4E86\u624D\u80FD\u5F00\u59CB", "\u7A0D\u7B49");
         if (sheet.paused) throw new KernelError("conflict", "\u8FD9\u5F20\u56FE\u7EB8\u5148\u505C\u7740\uFF0C\u8981\u5148\u8BA9\u5B83\u7EE7\u7EED", "\u70B9\u201C\u7EE7\u7EED\u201D");
         const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain" && n.departedAt === void 0);
@@ -22233,8 +22280,10 @@ var Kernel = class {
     const node3 = this.nodeBySession.get(sessionId);
     if (node3 === void 0) return;
     if (!status.running) this.activity.delete(node3.id);
-    if (status.running) this.markRunning(node3.sheetId, node3.id);
-    else {
+    if (status.running) {
+      this.standing.delete(node3.id);
+      this.markRunning(node3.sheetId, node3.id);
+    } else {
       this.lastTurnEndAt.set(node3.id, Date.parse(this.clock.now()));
       this.turnEndedIn.set(node3.id, this.store.sheets.get(node3.sheetId)?.run?.id ?? "");
     }
@@ -22250,6 +22299,7 @@ var Kernel = class {
     if (node3 === void 0) return;
     if (message.seq !== void 0 && message.seq > (this.lastSeq.get(node3.id) ?? 0)) this.lastSeq.set(node3.id, message.seq);
     if (message.by !== "node") return;
+    this.standing.delete(node3.id);
     const sheet = this.store.sheets.get(node3.sheetId);
     if (sheet === void 0) return;
     void this.onNegotiationReply(node3, message).catch((error123) => {
@@ -22258,15 +22308,33 @@ var Kernel = class {
     void this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.node-said", say(named(node3.name), "\u8BF4\u4E86\u4E00\u53E5\u8BDD", "", `${named(node3.name)}\u56DE\u4E86\u4E00\u53E5\u8BDD`), []);
     void this.pushConversation(node3);
   }
-  onAgentError(sessionId, problem) {
+  /**
+   * 一位队员出错了。除了对话里的系统说明、过程记录、提示条（以前就有的），先在它身上立一个标记（W284 的 C）：
+   * 图纸说“需要你”、底栏换那一句、页头下留一条不自己消失的说明，都从这个标记推。
+   * `refusal` 有 = 宿主里没有可用的 AI：两句是定稿的整句，照原样给界面；这一路不另发提示条（“试一次”不因此暗掉，理由写在 canRunOf 那里）。
+   */
+  onAgentError(sessionId, problem, refusal2) {
     const node3 = this.nodeBySession.get(sessionId);
     if (node3 === void 0) return;
+    const text = refusal2 === void 0 ? `${named(node3.name)}\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF1A${problem}` : refusal2.message;
+    const isRefusal = refusal2 !== void 0;
+    const known = this.standing.get(node3.id);
+    const fresh = known === void 0 || known.notice.message !== text || known.refusal !== isRefusal;
+    if (fresh) {
+      this.standing.set(node3.id, {
+        notice: refusal2 === void 0 ? { reason: "node-problem", message: text, whatYouCanDo: PROBLEM_HINT } : { reason: "node-problem", message: refusal2.message, ...refusal2.whatYouCanDo === void 0 ? {} : { whatYouCanDo: refusal2.whatYouCanDo } },
+        note: refusal2 === void 0 ? `\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF1A${problem}` : problem,
+        refusal: isRefusal
+      });
+    }
+    this.pushChange(node3.sheetId);
+    if (!fresh) return;
     const said = say(named(node3.name), "\u9047\u5230\u4E00\u4E2A\u95EE\u9898", "", `${named(node3.name)}\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF1A${problem}`);
     void this.noteSeqFor(node3).then((seq) => {
       const notes = this.systemNotes.get(node3.id) ?? [];
       notes.push({ id: newId("s"), by: "system", text: said.text, at: this.clock.now(), seq });
       this.systemNotes.set(node3.id, notes);
-      this.emit({ kind: "error", sheetId: node3.sheetId, error: { code: "unknown", message: said.text, whatYouCanDo: "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } });
+      if (!isRefusal) this.emit({ kind: "error", sheetId: node3.sheetId, error: { code: "unknown", message: said.text, whatYouCanDo: PROBLEM_HINT } });
       const sheet = this.store.sheets.get(node3.sheetId);
       if (sheet !== void 0) {
         void this.commitFlow(sheet, { kind: "system" }, "flow.problem", said, []);
@@ -22278,6 +22346,12 @@ var Kernel = class {
     }).catch((error123) => {
       this.log.error(`kernel: could not note a problem for ${node3.id}: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
     });
+  }
+  /** 这位队员从冷着被叫活了（适配层叫的）：叫得活，身上那件没解决的事就不是真的了。清掉，告诉界面。 */
+  onAgentReady(sessionId) {
+    const node3 = this.nodeBySession.get(sessionId);
+    if (node3 === void 0) return;
+    if (this.standing.delete(node3.id)) this.pushChange(node3.sheetId);
   }
   /**
    * 有新话了，把这位队员的对话推给界面。目标一律是它实际的 node 编号（对账 §1.2）；
@@ -22331,7 +22405,9 @@ var Kernel = class {
       const { kind, by, said, writes } = plan(id2);
       const suppliedSheet = writes.find((w) => w.table === "sheets")?.value;
       const otherWrites = writes.filter((w) => w.table !== "sheets");
-      const all = [...otherWrites, { table: "sheets", key: sheet.id, value: { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at2 } }];
+      const merged = { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at2 };
+      for (const key of Object.keys(merged)) if (merged[key] === void 0) delete merged[key];
+      const all = [...otherWrites, { table: "sheets", key: sheet.id, value: merged }];
       const change = { id: id2, sheetId: sheet.id, seq, at: at2, by, kind, before: await this.beforeOf(all), after: all, note: said.text, applied: false };
       await this.store.changes.put(id2, change);
       await this.applyWrites(all);
@@ -22353,10 +22429,47 @@ var Kernel = class {
       this.pushChange(current.sheetId);
     });
   }
+  /**
+   * 这支队伍出生被拒了：把原因记在图纸上（适配层调）。宿主里既没有配好的路线、也没有默认模型时，适配层不在宿主里
+   * 建会话、直接拒（W242 定的）。只写日志不够——图纸会一直“正在组队”，底栏却写“一切正常”；记在图纸上，
+   * 状态、底栏、名牌、总目录的“需要我”、说话和开始被拒时的回执都从它推。两句话都是人话，原样给界面。
+   * 和 attachSession 一样是内部对照，不进改动流（它不是队伍的改动，也无处可撤）。每次启动都会再试一遍出生：
+   * 配好模型、把插件关掉再打开，队伍生出来、队长合上（sealCaptain）时这一位就没了。
+   */
+  noteBirthRefused(sheetId, problem) {
+    const sheet = this.store.sheets.get(sheetId);
+    if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
+    const birthRefused = { message: problem.message, ...problem.whatYouCanDo === void 0 ? {} : { whatYouCanDo: problem.whatYouCanDo }, at: this.clock.now() };
+    return this.enqueue(sheetId, async () => {
+      const current = this.store.sheets.get(sheetId);
+      const kept = current.birthRefused;
+      if (kept !== void 0 && kept.message === birthRefused.message && kept.whatYouCanDo === birthRefused.whatYouCanDo) return;
+      await this.store.sheets.put(sheetId, { ...current, birthRefused });
+      this.rebuildIndexes();
+      this.pushChange(sheetId);
+    });
+  }
+  /** 这张图纸出生被拒时说的那两句（说话、开始被拒时回它）；没被拒是 undefined。 */
+  birthRefusalOf(sheet) {
+    return sheet.birthRefused === void 0 ? void 0 : { message: sheet.birthRefused.message, ...sheet.birthRefused.whatYouCanDo === void 0 ? {} : { whatYouCanDo: sheet.birthRefused.whatYouCanDo } };
+  }
   /** 这个会话是哪位队员的（适配层挂工具、认消息时用）。 */
   nodeOfSession(sessionId) {
     const node3 = this.nodeBySession.get(sessionId);
     return node3 === void 0 ? void 0 : { ...refOf(node3), duty: node3.duty };
+  }
+  /**
+   * 每张图纸里此刻冷着的队长（有会话编号、还在、图纸没停着），给适配层在启动时核一遍还叫不叫得醒（W284 的 B）。
+   * 要不要真叫由适配层定——宿主里有路线可用就不用核。母体那张空壳图纸没有队长，不会有。
+   */
+  coldCaptains() {
+    const captains = [];
+    for (const sheet of this.ctx.allSheets()) {
+      if (sheet.id === MOTHER_ID || sheet.paused) continue;
+      const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === "captain" && n.departedAt === void 0 && n.sessionId !== void 0);
+      if (captain !== void 0 && !this.agents.status(refOf(captain)).live) captains.push(refOf(captain));
+    }
+    return captains;
   }
   /** 这位队员是什么种类（适配层在它刚出生、会话还没记进档案时，按编号问它该挂哪套工具）。 */
   nodeKind(nodeId) {
@@ -22433,17 +22546,18 @@ var Kernel = class {
       return this.store.sheets.get(spec.id);
     });
   }
-  /** 队员都到齐了，队长“合上”（ADR-010）。 */
+  /** 队员都到齐了，队长“合上”（ADR-010）。出生被拒时记在图纸上的原因到这里清掉：队伍真的生出来了，那两句不再成立。 */
   sealCaptain(sheetId) {
     const sheet = this.store.sheets.get(sheetId);
     const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
     if (sheet === void 0 || captain === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49"));
+    const { birthRefused: _refused, ...born } = sheet;
     return this.commitAs(
       sheet,
       { kind: "system" },
       "captain.sealed",
       say("\u4E07\u795E\u6BBF", "\u628A\u961F\u4F0D\u5408\u4E0A\u4E86", named(sheet.name), `${named(sheet.name)}\u7EC4\u597D\u4E86`),
-      [{ table: "sheets", key: sheet.id, value: { ...sheet, assembling: false } }, { table: "nodes", key: captain.id, value: { ...captain, assembling: false } }]
+      [{ table: "sheets", key: sheet.id, value: { ...born, assembling: false, birthRefused: void 0 } }, { table: "nodes", key: captain.id, value: { ...captain, assembling: false } }]
     ).then(() => void 0);
   }
   // ================================================================
@@ -42815,6 +42929,13 @@ var DeliveryViewSchema = external_exports2.object({
   note: external_exports2.string(),
   howToOpen: external_exports2.string()
 });
+var StandingNoticeSchema = external_exports2.object({
+  reason: external_exports2.enum(["birth-refused", "node-problem"]),
+  /** 第一行：现在怎么了。和底栏那一句（statusLine）是同一句。 */
+  message: external_exports2.string(),
+  /** 第二行：能照着做的一句。 */
+  whatYouCanDo: external_exports2.string().optional()
+});
 var SheetViewSchema = external_exports2.object({
   apiVersion: external_exports2.literal(API_VERSION),
   sheet: external_exports2.object({
@@ -42828,6 +42949,8 @@ var SheetViewSchema = external_exports2.object({
   }),
   /** 底部状态栏那一句。后台生成的人话，界面不拼。 */
   statusLine: external_exports2.string(),
+  /** 页头下那条常驻说明；没有就整个没有（不是空串）。 */
+  standingNotice: StandingNoticeSchema.optional(),
   header: external_exports2.object({ name: external_exports2.string(), index: external_exports2.number().int(), total: external_exports2.number().int() }),
   /** 继承自母体的圈：最底层，实线带锁。 */
   inherited: external_exports2.array(external_exports2.lazy(() => DomainViewSchema)),
@@ -43458,6 +43581,16 @@ function createPantheonRoutes(backend, options = {}) {
 
 // ../dsh-adapter/src/agents.ts
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
+
+// ../dsh-adapter/src/phrases.ts
+var BIRTH_REFUSED = {
+  /** 句 2：现在怎么了。 */
+  message: "\u8FD9\u652F\u961F\u4F0D\u8FD8\u6CA1\u914D AI\uFF0C\u73B0\u5728\u5E72\u4E0D\u4E86\u6D3B",
+  /** 句 3：你能做什么。 */
+  whatYouCanDo: "\u53BB\u300C\u8BBE\u7F6E \u2192 \u6A21\u578B\u300D\u91CC\u914D\u597D AI\uFF1B\u518D\u70B9\u5DE6\u8FB9\u4E00\u680F\u7684\u300C\u63D2\u4EF6\u300D\uFF0C\u628A\u4E07\u795E\u6BBF\u5173\u6389\uFF0C\u518D\u6253\u5F00"
+};
+
+// ../dsh-adapter/src/agents.ts
 var LOGICAL_TOOLS = {
   "fs.read": ["read", "read_file"],
   "fs.write": ["write", "edit", "create", "str_replace_editor", "write_file", "edit_file"],
@@ -43468,10 +43601,13 @@ var LOGICAL_TOOLS = {
 };
 var textOf = (content) => content.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text ?? "").join("\n").trim();
 var isoOf = (time5) => new Date(time5 < 1e12 ? time5 * 1e3 : time5).toISOString();
+var rawOf = (error123) => error123 instanceof Error ? `${error123.message} ${String(error123.code ?? "")}` : String(error123);
+var hasNoModel = (raw) => /has no provider\/model/i.test(raw);
 function humanProblem(error123) {
-  const raw = error123 instanceof Error ? `${error123.message} ${String(error123.code ?? "")}` : String(error123);
+  const raw = rawOf(error123);
+  if (hasNoModel(raw)) return BIRTH_REFUSED.message;
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|network/i.test(raw)) return "\u8FDE\u4E0D\u4E0A AI";
-  if (/\b(401|403)\b|unauthorized|api.?key|credential|no provider/i.test(raw)) return "AI \u7684\u6388\u6743\u8FD8\u6CA1\u914D\u597D";
+  if (/\b(401|403)\b|unauthorized|api.?key|credential/i.test(raw)) return "AI \u7684\u6388\u6743\u8FD8\u6CA1\u914D\u597D";
   if (/quota|rate limit|429/i.test(raw)) return "AI \u90A3\u8FB9\u5FD9\uFF0C\u7B49\u4E00\u4F1A\u513F";
   if (/context|too long|maximum/i.test(raw)) return "\u8981\u5B83\u8BFB\u7684\u4E1C\u897F\u592A\u591A\u4E86";
   return "\u5E72\u5230\u4E00\u534A\u5361\u4F4F\u4E86";
@@ -43504,14 +43640,91 @@ function createDshAgents(options) {
     if (value === void 0) throw new Error("this host has no subagent runtime (dsh-subagent)");
     return value;
   };
-  const ensureRootLive = async (sessionId) => {
-    if (sessionId === void 0) throw new Error("root agent has no session yet");
+  const hostDefaultModel = () => ctx.get("agentDefaultModel");
+  const filled = (value) => typeof value === "string" && value.trim() !== "";
+  const blankHostSelection = (defaults) => {
+    let selection;
+    try {
+      selection = defaults.currentSelection();
+    } catch {
+      return true;
+    }
+    return selection === void 0 || typeof selection !== "object" || !filled(selection.provider) || !filled(selection.model);
+  };
+  const routeOf = () => {
+    if (options.agentOptions !== void 0) return options.agentOptions;
+    const defaults = hostDefaultModel();
+    if (defaults === void 0 || blankHostSelection(defaults)) return void 0;
+    const live = () => {
+      const now = defaults.currentSelection();
+      return filled(now.provider) && filled(now.model) ? { provider: now.provider, model: now.model, reasoningEffort: now.reasoningEffort } : void 0;
+    };
+    return {
+      get provider() {
+        return live()?.provider ?? "";
+      },
+      get model() {
+        return live()?.model ?? "";
+      },
+      get reasoningEffort() {
+        return live()?.reasoningEffort;
+      }
+    };
+  };
+  const recordRoute = (_agentCtx, agent) => {
+    const route = options.agentOptions;
+    if (route === void 0 || agent.model === void 0) return;
+    const previous = agent.model.current();
+    if (previous !== void 0 && (previous.provider !== route.provider || previous.model !== route.model)) return;
+    agent.model.select({ provider: route.provider, model: route.model, ...previous?.reasoningEffort === void 0 ? {} : { reasoningEffort: previous.reasoningEffort } });
+  };
+  const waking = /* @__PURE__ */ new Map();
+  let errorListener;
+  let readyListener;
+  const refusedRoots = /* @__PURE__ */ new Set();
+  const refuseRoot = (sessionId, why) => {
+    refusedRoots.add(sessionId);
+    errorListener?.(sessionId, BIRTH_REFUSED.message, { message: BIRTH_REFUSED.message, whatYouCanDo: BIRTH_REFUSED.whatYouCanDo });
+    log.warn(`pantheon: root agent ${sessionId} has no usable AI; not woken (for ${why})`);
+    return new KernelError("needs-you", BIRTH_REFUSED.message, BIRTH_REFUSED.whatYouCanDo);
+  };
+  const ensureRootLive = (sessionId, why) => {
+    if (sessionId === void 0) return Promise.reject(new Error("root agent has no session yet"));
     const agents = registry3();
     const live = agents.get(sessionId);
-    if (live !== void 0) return live;
-    if (ctx.get("sessionPersistence") === void 0) throw new Error("session persistence is not ready");
-    const handle = await agents.resume({ resumeSessionId: sessionId });
-    return handle.agent;
+    if (live !== void 0) return Promise.resolve(live);
+    const inflight = waking.get(sessionId);
+    if (inflight !== void 0) return inflight;
+    if (refusedRoots.has(sessionId) && routeOf() === void 0) return Promise.reject(refuseRoot(sessionId, why));
+    let refused = false;
+    const started = (async () => {
+      try {
+        if (ctx.get("sessionPersistence") === void 0) throw new Error("session persistence is not ready");
+        const route = routeOf();
+        const handle = await agents.resume({
+          resumeSessionId: sessionId,
+          ...route === void 0 ? {} : { agentOptions: route },
+          setup: (agentCtx, agent) => {
+            recordRoute(agentCtx, agent);
+            if (agent.model === void 0 || agent.model.current() !== void 0) return;
+            refused = true;
+            throw new KernelError("needs-you", BIRTH_REFUSED.message, BIRTH_REFUSED.whatYouCanDo);
+          }
+        });
+        refusedRoots.delete(sessionId);
+        readyListener?.(sessionId);
+        log.info(`pantheon: woke root agent ${sessionId} (for ${why})`);
+        return handle.agent;
+      } catch (error123) {
+        if (refused) throw refuseRoot(sessionId, why);
+        log.error(`pantheon: could not wake root agent ${sessionId} (for ${why}): ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+        throw error123;
+      }
+    })().finally(() => {
+      waking.delete(sessionId);
+    });
+    waking.set(sessionId, started);
+    return started;
   };
   const eventsOf = async (sessionId) => {
     if (sessionId === void 0) return [];
@@ -43546,19 +43759,28 @@ function createDshAgents(options) {
       const agents = registry3();
       const live = node3.sessionId === void 0 ? void 0 : agents.get(node3.sessionId);
       if (node3.kind === "captain" || live !== void 0) {
-        const agent = live ?? await ensureRootLive(node3.sessionId);
+        const agent = live ?? await ensureRootLive(node3.sessionId, "a message for it");
         const message = createUserMessage({ content: blocks, source: { kind: "user" } });
         agent.followup(message);
         return { messageId: message.id };
       }
       if (node3.sessionId === void 0) throw new Error("this member has no session yet");
-      const receipt = await subagents().prompt({
-        requestId: globalThis.crypto.randomUUID(),
-        childSessionId: node3.sessionId,
-        delivery: "queue",
-        content: [{ type: "text", text }]
-      }, never3.signal);
-      return { messageId: receipt.messageId };
+      const root = options.rootOfChild?.(node3);
+      if (root?.sessionId !== void 0) await ensureRootLive(root.sessionId, `a message for member ${node3.sessionId}`);
+      try {
+        const receipt = await subagents().prompt({
+          requestId: globalThis.crypto.randomUUID(),
+          childSessionId: node3.sessionId,
+          delivery: "queue",
+          content: [{ type: "text", text }]
+        }, never3.signal);
+        return { messageId: receipt.messageId };
+      } catch (error123) {
+        const code = error123?.code;
+        if (code !== "subagent/delivery-unavailable") throw error123;
+        log.warn(`pantheon: member ${node3.sessionId} could not take a message [${String(code)}]: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+        throw new KernelError("unknown", "\u8FD9\u4F4D\u961F\u5458\u73B0\u5728\u53EB\u4E0D\u9192\uFF0C\u8FD9\u53E5\u8BDD\u6CA1\u9001\u5230", "\u8FC7\u4E00\u4F1A\u513F\u518D\u8BF4\u4E00\u6B21\uFF1B\u8FD8\u4E0D\u884C\u5C31\u5148\u8DDF\u961F\u957F\u8BF4");
+      }
     },
     status(node3) {
       if (node3.sessionId === void 0) return { live: false, running: false };
@@ -43588,10 +43810,32 @@ function createDshAgents(options) {
         });
       },
       onError(listener) {
+        errorListener = listener;
         return ctx.on("agent/error", (payload) => {
           if (options.debug) console.error("pantheon agent error", payload.error);
           log.warn(`pantheon: agent ${payload.agent.id} errored: ${payload.error instanceof Error ? payload.error.stack ?? payload.error.message : String(payload.error)}`);
-          listener(payload.agent.id, humanProblem(payload.error));
+          const problem = humanProblem(payload.error);
+          listener(payload.agent.id, problem, hasNoModel(rawOf(payload.error)) ? { message: problem, whatYouCanDo: BIRTH_REFUSED.whatYouCanDo } : void 0);
+        });
+      },
+      onReady(listener) {
+        readyListener = listener;
+        return () => {
+          if (readyListener === listener) readyListener = void 0;
+        };
+      }
+    },
+    /**
+     * 启动时核一遍冷着的队长还叫不叫得醒（W284 的 B）。宿主里有路线可用（显式 modelRoute，或者宿主默认没空）就不核：那时要用才叫。
+     * 两样都没有才一位一位试叫：会话里记着路线的叫得活（它跑过一步），没记过的拒——拒了的事经错误监听器交给内核，
+     * 记在那位队长身上。没人碰图纸，页头下也已经说了。
+     * `closing` 说插件在收了：不再叫下一位（叫醒了却没人在它身上挂工具，就是“起来了但没工具、没人知道”）。
+     */
+    async checkColdCaptains(captains, closing = () => false) {
+      if (routeOf() !== void 0) return;
+      for (const captain of captains) {
+        if (captain.sessionId === void 0 || closing()) continue;
+        await ensureRootLive(captain.sessionId, "the startup check").catch(() => {
         });
       }
     },
@@ -43615,17 +43859,20 @@ function createDshAgents(options) {
       }
     },
     async spawn(node3, parent, charter) {
+      const route = routeOf();
+      if (route === void 0) throw new KernelError("needs-you", BIRTH_REFUSED.message, BIRTH_REFUSED.whatYouCanDo);
       const sessionId = globalThis.crypto.randomUUID();
       options.pending?.set(sessionId, node3.nodeId);
       if (parent === void 0) {
         const handle = await registry3().create({
           sessionId,
           ...node3.cwd === void 0 ? {} : { meta: { cwd: node3.cwd } },
-          ...options.agentOptions === void 0 ? {} : { agentOptions: options.agentOptions }
+          agentOptions: route,
+          setup: recordRoute
         });
         return { sessionId: handle.agent.id };
       }
-      const captain = await ensureRootLive(parent.sessionId);
+      const captain = await ensureRootLive(parent.sessionId, "spawning a member");
       const activation = await subagents().startActivation({
         provider: "spawn",
         label: node3.name,
@@ -43636,7 +43883,7 @@ function createDshAgents(options) {
         delivery: "caller",
         childId: sessionId,
         ...node3.cwd === void 0 ? {} : { cwd: node3.cwd },
-        ...options.agentOptions === void 0 ? {} : { agentOptions: options.agentOptions }
+        agentOptions: route
       });
       return { sessionId: activation.childId };
     }
@@ -44124,7 +44371,15 @@ async function bootstrapTeam(deps, spec) {
   const captain = team?.captain;
   if (team === void 0 || captain === void 0) throw new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
   if (captain.sessionId === void 0) {
-    const born = await agents.spawn(refOf(captain), void 0, captain.charter);
+    let born;
+    try {
+      born = await agents.spawn(refOf(captain), void 0, captain.charter);
+    } catch (error123) {
+      if (!(error123 instanceof KernelError) || error123.code !== "needs-you") throw error123;
+      await kernel.noteBirthRefused(spec.id, { message: error123.message, ...error123.whatYouCanDo === void 0 ? {} : { whatYouCanDo: error123.whatYouCanDo } });
+      log.warn(`pantheon: team "${spec.id}" was not born: ${error123.message}${error123.whatYouCanDo === void 0 ? "" : ` \xB7 ${error123.whatYouCanDo}`}`);
+      return;
+    }
     await kernel.attachSession(captain.id, born.sessionId);
     log.info(`pantheon: captain of "${spec.id}" was born`);
   }
@@ -44179,12 +44434,14 @@ function apply(ctx, rawConfig) {
   const pending = /* @__PURE__ */ new Map();
   const listeners = /* @__PURE__ */ new Set();
   let kernel;
+  let agents;
   let ledger;
   let closeStore;
+  let closing = false;
   const ready = (async () => {
     const opened = await openPantheonStore(ctx);
     closeStore = () => opened.close();
-    const agents = createDshAgents({
+    const created = createDshAgents({
       ctx,
       log,
       pending,
@@ -44195,7 +44452,8 @@ function apply(ctx, rawConfig) {
         return captain === void 0 ? void 0 : refOf(captain);
       }
     });
-    const started = new Kernel({ store: opened.store, agents, log });
+    agents = created;
+    const started = new Kernel({ store: opened.store, agents: created, log });
     kernel = started;
     const toolkits = buildMemberToolkits(started, log);
     const mounts = new MemberMounts(log);
@@ -44211,7 +44469,7 @@ function apply(ctx, rawConfig) {
     await started.start();
     for (const listener of listeners) started.subscribe(listener);
     if (config3.team !== void 0) {
-      await bootstrapTeam({ kernel: started, agents, log }, readTeamSpec(config3.team));
+      await bootstrapTeam({ kernel: started, agents: created, log }, readTeamSpec(config3.team));
     }
     log.info("pantheon: kernel ready");
     return started;
@@ -44219,7 +44477,18 @@ function apply(ctx, rawConfig) {
   ready.catch((error123) => {
     log.error(`pantheon: could not start: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
   });
+  ctx.inject(["sessionPersistence"], function checkColdCaptains() {
+    void ready.then(async (started) => {
+      const port = agents;
+      if (port === void 0) return;
+      await port.checkColdCaptains(started.coldCaptains(), () => closing);
+    }, () => {
+    }).catch((error123) => {
+      log.warn(`pantheon: could not check the cold captains: ${error123 instanceof Error ? error123.message : String(error123)}`);
+    });
+  });
   ctx.effect(() => () => {
+    closing = true;
     unloadPantheon({ ledger, kernel, closeStore, log });
   }, "pantheon: lifetime");
   const backend = {

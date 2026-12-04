@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Kernel, createMemoryStore, say, type AgentPort, type ConversationMessage, type NodeRef, type TeamSpec } from '../src/index.ts'
+import { Kernel, createMemoryStore, refOf, say, type AgentPort, type AgentRefusal, type ConversationMessage, type NodeRef, type TeamSpec } from '../src/index.ts'
 import type { Push, SheetSummary, SheetView } from '../../contract/src/index.ts'
 import type { ClockPort, Marker } from '../src/ports.ts'
 import { SHEET_STATUS_LABEL } from '../src/plain.ts'
@@ -14,7 +14,8 @@ function fakeAgents() {
   const sent: Array<{ node: NodeRef; text: string; marker: Marker }> = []
   const messageListeners = new Set<(sessionId: string, message: ConversationMessage) => void>()
   const statusListeners = new Set<(sessionId: string, status: { live: boolean; running: boolean }) => void>()
-  const errorListeners = new Set<(sessionId: string, problem: string) => void>()
+  const errorListeners = new Set<(sessionId: string, problem: string, refusal?: AgentRefusal) => void>()
+  const readyListeners = new Set<(sessionId: string) => void>()
   const spoken = new Map<string, ConversationMessage[]>()
   let seq = 0
   const running = new Set<string>()
@@ -32,8 +33,13 @@ function fakeAgents() {
       spoken.set(sessionId, [...(spoken.get(sessionId) ?? []), message])
       for (const l of messageListeners) l(sessionId, message)
     },
-    fail(sessionId: string, problem: string) {
-      for (const l of errorListeners) l(sessionId, problem)
+    /** 宿主报这位队员出错了。`refusal` 有 = 没有 AI 可用那一路（适配层给的是定稿的整句）。 */
+    fail(sessionId: string, problem: string, refusal?: AgentRefusal) {
+      for (const l of errorListeners) l(sessionId, problem, refusal)
+    },
+    /** 适配层把这位冷着的队员叫活了（onReady）。 */
+    ready(sessionId: string) {
+      for (const l of readyListeners) l(sessionId)
     },
     setStatus(sessionId: string, value: boolean) {
       if (value) running.add(sessionId); else running.delete(sessionId)
@@ -58,7 +64,8 @@ function fakeAgents() {
     events: {
       onMessage(listener: (sessionId: string, message: ConversationMessage) => void) { messageListeners.add(listener); return () => messageListeners.delete(listener) },
       onStatus(listener: (sessionId: string, status: { live: boolean; running: boolean }) => void) { statusListeners.add(listener); return () => statusListeners.delete(listener) },
-      onError(listener: (sessionId: string, problem: string) => void) { errorListeners.add(listener); return () => errorListeners.delete(listener) },
+      onError(listener: (sessionId: string, problem: string, refusal?: AgentRefusal) => void) { errorListeners.add(listener); return () => errorListeners.delete(listener) },
+      onReady(listener: (sessionId: string) => void) { readyListeners.add(listener); return () => readyListeners.delete(listener) },
     },
     async availableTools() { return ['fs.read', 'fs.write', 'web.search'] },
     async listSkills() { return [{ id: 'dsh-doc', name: 'dsh-doc', description: ' Harness docs' }] },
@@ -1793,4 +1800,235 @@ test('试一次：保底到点主动推一次界面——不靠别的事件来�
   late.pushes.length = 0
   advance(20 * 60 * 1000)
   assert.equal(views(late).length, 0, '关掉之后不再推')
+})
+
+// ---------- 出错留痕（W284 的 C）：队员身上带着标记，图纸据此说“需要你”，不只走一闪而过的提示条 ----------
+
+/** 一般出错时“你能做什么”那一句（内核现有的；字待 Athena 定）。 */
+const PROBLEM_HINT = '过一会儿再看；还在的话，看看过程记录'
+const sheetViewOf = async (kernel: Kernel): Promise<SheetView> => kernel.read('getSheet', { id: 'demo' }) as Promise<SheetView>
+const needsYouOf = async (kernel: Kernel): Promise<number | undefined> =>
+  ((await kernel.read('listSheets', {})) as SheetSummary[]).find((s) => s.id === 'demo')?.counts.needsYou
+const systemNotesOf = async (kernel: Kernel, nodeId: string): Promise<string[]> =>
+  (await kernel.read('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'node', id: nodeId }) }) as { messages: Array<{ by: string; text: string }> })
+    .messages.filter((m) => m.by === 'system').map((m) => m.text)
+/** 过程记录里“出问题”记了几笔（flow.problem）。 */
+const problemsIn = (store: ReturnType<typeof createMemoryStore>): number => [...store.changes.entries()].filter(([, change]) => change.kind === 'flow.problem').length
+/** 内核记那条系统说明要先拿位置，晚几毫秒；等它落定。 */
+const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 20))
+const badgeOf = (view: SheetView, id: string): { state: string; note: string } => {
+  const badge = view.nodes.find((n) => n.id === id)!.badge
+  return { state: badge.state, note: badge.note }
+}
+
+test('队员出错：图纸说“需要你”、底栏不再写“一切正常”、页头下留一条常驻说明、总目录数上它；图纸那一下排在提示条前面', async () => {
+  const { kernel, store, agents, got, members } = await startedTeam()
+  const jia = members[0]!
+  const yi = members[1]!
+  try {
+    const before = await sheetViewOf(kernel)
+    assert.equal(before.sheet.status, 'idle')
+    assert.equal(before.standingNotice, undefined, '没出错就没有说明，这一位整个不在')
+    assert.equal(await needsYouOf(kernel), 0)
+    got.pushes.length = 0
+
+    // 宿主报甲出错了（和修之前一模一样的事件）。
+    const PROBLEM = '「甲」遇到一个问题：连不上 AI'
+    agents.fail(`s-${jia.id}`, '连不上 AI')
+    await settle()
+    const view = await sheetViewOf(kernel)
+    assert.deepEqual(badgeOf(view, jia.id), { state: 'needs-you', note: '遇到一个问题：连不上 AI' }, '甲的角标')
+    assert.equal(view.sheet.status, 'needs-you', '图纸知道这位队员身上刚出过错')
+    assert.equal(view.statusLine, PROBLEM, '底栏说这一句，不再写“一切正常”')
+    assert.deepEqual(view.standingNotice, { reason: 'node-problem', message: PROBLEM, whatYouCanDo: PROBLEM_HINT }, '页头下的常驻说明：整句，界面照抄')
+    assert.equal(await needsYouOf(kernel), 1, '总目录“需要我”数上它')
+    assert.equal(view.canRun, true, '队员出一回错不该暗掉“试一次”：可能只是网络抖了一下')
+    // 以前就有的三样一样不少：对话里的系统说明、过程记录那一笔、提示条。标记先立先推：图纸那一下在提示条前面。
+    assert.deepEqual(await systemNotesOf(kernel, jia.id), [PROBLEM])
+    assert.equal(problemsIn(store), 1)
+    const sheetPush = got.pushes.findIndex((p) => p.kind === 'sheet.changed' && p.sheetId === 'demo' && p.view.standingNotice !== undefined)
+    const toastPush = got.pushes.findIndex((p) => p.kind === 'error')
+    assert.ok(sheetPush >= 0, '推过一张带说明的图纸')
+    assert.ok(toastPush > sheetPush, `图纸该先于提示条说话；实际次序：${got.pushes.map((p) => p.kind).join(', ')}`)
+
+    // 乙也出错了：说明条还是排在前面的那一位的（多位同时带着时怎么说，待 Athena 定；现在如实给第一位）。两位各算一件。
+    agents.fail(`s-${yi.id}`, '超时了')
+    await settle()
+    const both = await sheetViewOf(kernel)
+    assert.deepEqual(both.standingNotice, { reason: 'node-problem', message: PROBLEM, whatYouCanDo: PROBLEM_HINT })
+    assert.deepEqual(badgeOf(both, yi.id), { state: 'needs-you', note: '遇到一个问题：超时了' })
+    assert.equal(await needsYouOf(kernel), 2)
+    assert.equal(problemsIn(store), 2)
+  } finally {
+    kernel.dispose()
+  }
+})
+
+test('出过错之后：宿主只报“闲着”不清标记（不然说明当场就没了）；报“在干活”才清，推给界面', async () => {
+  const { kernel, agents, got, members } = await startedTeam()
+  const jia = members[0]!
+  const sessionId = `s-${jia.id}`
+  try {
+    agents.fail(sessionId, '连不上 AI')
+    await settle()
+    assert.equal((await sheetViewOf(kernel)).sheet.status, 'needs-you')
+    // 出错之后宿主紧接着报的就是“闲着”：那不是好了。
+    agents.setStatus(sessionId, false)
+    await settle()
+    assert.equal((await sheetViewOf(kernel)).standingNotice?.message, '「甲」遇到一个问题：连不上 AI', '报“闲着”说明还在')
+    assert.equal(await needsYouOf(kernel), 1)
+    // 在干活了：标记当场清、推给界面。
+    got.pushes.length = 0
+    agents.setStatus(sessionId, true)
+    const working = await sheetViewOf(kernel)
+    assert.equal(working.sheet.status, 'working')
+    assert.equal(working.standingNotice, undefined, '它又动起来了，说明自己没了')
+    assert.deepEqual(badgeOf(working, jia.id).state, 'working')
+    assert.equal(await needsYouOf(kernel), 0)
+    assert.ok(got.pushes.some((p) => p.kind === 'sheet.changed' && p.sheetId === 'demo' && p.view.standingNotice === undefined), '清掉这件事推给了界面')
+    // 干完了回“闲着”：说明不回来。
+    agents.setStatus(sessionId, false)
+    const idle = await sheetViewOf(kernel)
+    assert.equal(idle.sheet.status, 'idle')
+    assert.equal(idle.standingNotice, undefined)
+    assert.deepEqual(badgeOf(idle, jia.id), { state: 'idle', note: '等着接活' })
+  } finally {
+    kernel.dispose()
+  }
+})
+
+test('出过错之后：它自己说话了，标记清', async () => {
+  const { kernel, agents, members } = await startedTeam()
+  const jia = members[0]!
+  const sessionId = `s-${jia.id}`
+  try {
+    agents.fail(sessionId, '连不上 AI')
+    await settle()
+    assert.equal(await needsYouOf(kernel), 1)
+    agents.reply(sessionId, '好了，刚才只是断了一下')
+    await settle()
+    const view = await sheetViewOf(kernel)
+    assert.equal(view.standingNotice, undefined, '它说话了，身上那件事到此为止')
+    assert.equal(view.sheet.status, 'idle')
+    assert.equal(await needsYouOf(kernel), 0)
+  } finally {
+    kernel.dispose()
+  }
+})
+
+test('出过错之后：适配层把它叫活了（onReady），标记清、推给界面', async () => {
+  const { kernel, agents, got, members } = await startedTeam()
+  const jia = members[0]!
+  const sessionId = `s-${jia.id}`
+  try {
+    agents.fail(sessionId, '连不上 AI')
+    await settle()
+    assert.equal(await needsYouOf(kernel), 1)
+    got.pushes.length = 0
+    agents.ready(sessionId)
+    const view = await sheetViewOf(kernel)
+    assert.equal(view.standingNotice, undefined)
+    assert.equal(await needsYouOf(kernel), 0)
+    assert.ok(got.pushes.some((p) => p.kind === 'sheet.changed' && p.sheetId === 'demo' && p.view.standingNotice === undefined), '叫活了这件事推给了界面')
+    // 没带标记的队员报 ready：没什么可清，也不白推一张图纸。
+    got.pushes.length = 0
+    agents.ready(sessionId)
+    assert.equal(got.pushes.length, 0)
+  } finally {
+    kernel.dispose()
+  }
+})
+
+test('同一件错反复报：标记不重写、过程记录只记一笔、提示条只弹一次；换了一句才再记', async () => {
+  const { kernel, store, agents, got, members } = await startedTeam()
+  const jia = members[0]!
+  const sessionId = `s-${jia.id}`
+  try {
+    agents.fail(sessionId, '连不上 AI')
+    await settle()
+    agents.fail(sessionId, '连不上 AI')
+    agents.fail(sessionId, '连不上 AI')
+    await settle()
+    assert.equal(problemsIn(store), 1, `同一句、中间没好过，过程记录只该有一笔；实际 ${problemsIn(store)}`)
+    assert.equal(got.of('error').length, 1, `提示条只该弹一次；实际 ${got.of('error').length}`)
+    assert.deepEqual(await systemNotesOf(kernel, jia.id), ['「甲」遇到一个问题：连不上 AI'])
+    // 换了一句：是另一件事，再记。
+    agents.fail(sessionId, '连不上网络')
+    await settle()
+    assert.equal(problemsIn(store), 2)
+    assert.equal((await sheetViewOf(kernel)).statusLine, '「甲」遇到一个问题：连不上网络')
+    // 中间好过了（在干活），同一句再来也算新的。
+    agents.setStatus(sessionId, true)
+    assert.equal((await sheetViewOf(kernel)).standingNotice, undefined)
+    agents.fail(sessionId, '连不上网络')
+    await settle()
+    assert.equal(problemsIn(store), 3)
+    assert.equal((await sheetViewOf(kernel)).statusLine, '「甲」遇到一个问题：连不上网络')
+  } finally {
+    kernel.dispose()
+  }
+})
+
+test('没有 AI 可用那一路（适配层给的定稿整句）：说明照原样给、角标后不带“遇到一个问题”、不另弹提示条；“试一次”不暗', async () => {
+  const { kernel, store, agents, got, captain } = await startedTeam()
+  // 这两句是测试自己的（产品那两句在适配层 phrases.ts）。
+  const SAID = { message: '现在用不了 AI：这支队伍还没配 AI', whatYouCanDo: '去设置里选一个模型' }
+  try {
+    assert.equal((await sheetViewOf(kernel)).canRun, true)
+    agents.fail('s-captain', SAID.message, SAID)
+    await settle()
+    const view = await sheetViewOf(kernel)
+    assert.deepEqual(badgeOf(view, captain.id), { state: 'needs-you', note: SAID.message }, '队长角标后面就是那句整话')
+    assert.equal(view.sheet.status, 'needs-you')
+    assert.equal(view.statusLine, SAID.message, '底栏写那句整话')
+    assert.deepEqual(view.standingNotice, { reason: 'node-problem', message: SAID.message, whatYouCanDo: SAID.whatYouCanDo }, '说明两行都是定稿的整句，不拼')
+    assert.equal(await needsYouOf(kernel), 1)
+    // 回执、底栏、页头下的说明已经说了：不另发提示条。
+    assert.equal(got.of('error').length, 0, `这一路不该发提示条；实际 ${got.of('error').length}`)
+    // 对话里的系统说明和过程记录那一笔照旧有（带名字，内核的老规矩）。
+    assert.deepEqual(await systemNotesOf(kernel, captain.id), [`「队长」遇到一个问题：${SAID.message}`])
+    assert.equal(problemsIn(store), 1)
+    // “试一次”不暗：暗了，用户配好模型之后就没法再试，标记也就没人来清（它只在队长被叫活时清）。
+    assert.equal(view.canRun, true)
+    // 同一句再报：不重记。
+    agents.fail('s-captain', SAID.message, SAID)
+    await settle()
+    assert.equal(problemsIn(store), 1)
+    // 队长被叫活了：说明没了。
+    agents.ready('s-captain')
+    const back = await sheetViewOf(kernel)
+    assert.equal(back.standingNotice, undefined)
+    assert.equal(back.sheet.status, 'idle')
+    assert.equal(await needsYouOf(kernel), 0)
+  } finally {
+    kernel.dispose()
+  }
+})
+
+test('coldCaptains()：回的是此刻冷着的队长——活着的、图纸停着的、母体那张空壳都不算', async () => {
+  const agents = fakeAgents()
+  const { kernel, store } = await startedTeam({ agents })
+  try {
+    assert.deepEqual(kernel.coldCaptains(), [], '假口子里大家都活着')
+    // 宿主重启了：一个活着的都没有。
+    agents.status = () => ({ live: false, running: false })
+    const captain = kernel.teamOf('demo')!.captain!
+    assert.deepEqual(kernel.coldCaptains(), [refOf(captain)], '只有队长：队员不归这件事管')
+    // 图纸停着：用户让它先停，不去叫。
+    await store.sheets.update('demo', (sheet) => ({ ...sheet, paused: true }))
+    assert.deepEqual(kernel.coldCaptains(), [], '停着的图纸不算')
+    await store.sheets.update('demo', (sheet) => ({ ...sheet, paused: false }))
+    assert.deepEqual(kernel.coldCaptains(), [refOf(captain)])
+    // 队伍还没出生（队长没有会话编号）：没什么可叫的。
+    const unborn = new Kernel({ store: createMemoryStore(), agents: fakeAgents(), log: { info: () => {}, warn: () => {}, error: (m) => console.error(m) } })
+    try {
+      await unborn.start()
+      await unborn.importTeam(SPEC)
+      assert.deepEqual(unborn.coldCaptains(), [], '没出生的队长不算；母体那张空壳图纸没有队长，也不出东西')
+    } finally {
+      unborn.dispose()
+    }
+  } finally {
+    kernel.dispose()
+  }
 })

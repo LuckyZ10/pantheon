@@ -60,6 +60,7 @@ import {
   notDone,
   markerText,
   type AgentPort,
+  type AgentRefusal,
   type AgentStatus,
   type ClockPort,
   type ConversationMessage,
@@ -73,11 +74,15 @@ import {
   projectSheet,
   projectSummary,
   refOf,
+  type StandingProblem,
   type ViewContext,
 } from './project.ts'
 import type { StorePort, KvTablePort } from './store.ts'
 
 const SAFE_SHEET_ID = /^[a-z][a-z0-9]*$/
+
+/** 队员出了错、一时说不准怎么办时，让用户照着做的那一句（页头下的说明第二行、出错推送）。字待 Athena 定，先借内核回不出话时现有的那一句。 */
+const PROBLEM_HINT = '过一会儿再看；还在的话，看看过程记录'
 
 /** 编号：只用储物柜能当文件名的字符。 */
 const randomPart = (): string => globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 10)
@@ -211,6 +216,12 @@ export class Kernel implements PantheonBackend {
   private readonly nodeBySession = new Map<string, NodeRecord>()
   /** 队员刚才在干什么（一句话，角标后面跟着）。 */
   private readonly activity = new Map<string, string>()
+  /**
+   * 哪位队员身上带着一件没解决的事（W284 的 C）：出错时立，图纸的状态、底栏、页头下的说明都从它推——
+   * 以前错误只走一条几秒就没了的提示条，图纸从头到尾写“一切正常”。它再动起来、说了话，或者（队长）被叫活时清。
+   * 只在内存里：它说的是“这位队员身上**刚**出过错”，重启之后有没有好，由下一次真叫它来回答。
+   */
+  private readonly standing = new Map<string, StandingProblem>()
   /** 这位队员上次干完一轮（running → idle）的时刻。督察队长的静默用（§3.9）。只在内存里：
    *  它只在“还有没读的回报”时才有意义，重启后没未读的就不算；有未读的从重启起算，偏保守、不冤枉人。 */
   private readonly lastTurnEndAt = new Map<string, number>()
@@ -243,6 +254,7 @@ export class Kernel implements PantheonBackend {
       agents: this.agents,
       get availableTools() { return self.hostTools },
       activityNote: (nodeId) => self.activity.get(nodeId),
+      standingProblemOf: (nodeId) => self.standing.get(nodeId),
       nodesOf: (sheetId) => self.listIndexed(sheetId, 'nodes') as NodeRecord[],
       edgesOf: (sheetId) => self.listIndexed(sheetId, 'edges') as EdgeRecord[],
       domainsOf: (sheetId) => self.listIndexed(sheetId, 'domains') as DomainRecord[],
@@ -292,10 +304,12 @@ export class Kernel implements PantheonBackend {
     this.started = true
     await this.load()
     this.hostTools = await this.agents.availableTools()
+    const onReady = this.agents.events.onReady
     this.offs.push(
       this.agents.events.onStatus((sessionId, status) => this.onAgentStatus(sessionId, status)),
       this.agents.events.onMessage((sessionId, message) => this.onAgentMessage(sessionId, message)),
-      this.agents.events.onError((sessionId, problem) => this.onAgentError(sessionId, problem)),
+      this.agents.events.onError((sessionId, problem, refusal) => this.onAgentError(sessionId, problem, refusal)),
+      ...(onReady === undefined ? [] : [onReady((sessionId) => this.onAgentReady(sessionId))]),
     )
     // 上次先断开、后来接上了、活还没交完的：接着交，别让活悄悄丢在半路。
     for (const edge of allOf(this.store.edges)) {
@@ -969,6 +983,9 @@ export class Kernel implements PantheonBackend {
         if ((envelope.payload.attachments?.length ?? 0) > 0) throw notDone()
         const node = this.requireNode(sheetId, envelope.payload.nodeId)
         if (node.departedAt !== undefined) throw new KernelError('node-busy', `${named(node.name)}已经不在了`, '换一位说')
+        // 队伍出生被拒的，说“稍等”是在骗人：等多久都不会出生。回记在图纸上的那两句。
+        const refused = this.birthRefusalOf(sheet)
+        if (refused !== undefined) throw new KernelError('needs-you', refused.message, refused.whatYouCanDo)
         if (node.sessionId === undefined) throw new KernelError('assembling', `${named(node.name)}还没出生`, '稍等')
         const text = envelope.payload.text
         let messageId: string | undefined
@@ -1148,6 +1165,9 @@ export class Kernel implements PantheonBackend {
         const domain = this.requireDomain(sheetId, envelope.payload.domainId)
         const node = this.resolveTarget(sheetId, { kind: 'domain', id: domain.id })
         if (node.departedAt !== undefined) throw new KernelError('node-busy', `${named(node.name)}已经不在了`, '换一位说')
+        // 出生被拒的队伍，名牌上写的就是那两句；点名牌却回“稍等”是自相矛盾。和 node.talk 同一个判断。
+        const refused = this.birthRefusalOf(sheet)
+        if (refused !== undefined) throw new KernelError('needs-you', refused.message, refused.whatYouCanDo)
         if (node.sessionId === undefined) throw new KernelError('assembling', `${named(node.name)}还没出生`, '稍等')
         const text = envelope.payload.text
         let messageId: string | undefined
@@ -1272,6 +1292,9 @@ export class Kernel implements PantheonBackend {
       // ---------- 试一次：你按了“开始”（negotiation-runtime §2.1）----------
       // 内核不替队长派活：只把你的要求送到队长那里，它读了队伍的约定，自己决定谁先谁后。
       case 'run.start': {
+        // 出生被拒排在“正在组队”前面：被拒的队伍 assembling 还是真，可“组好了才能开始”不是实话。
+        const refused = this.birthRefusalOf(sheet)
+        if (refused !== undefined) throw new KernelError('needs-you', refused.message, refused.whatYouCanDo)
         if (sheet.assembling) throw new KernelError('assembling', '队伍还在组，组好了才能开始', '稍等')
         if (sheet.paused) throw new KernelError('conflict', '这张图纸先停着，要先让它继续', '点“继续”')
         const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain' && n.departedAt === undefined)
@@ -1579,8 +1602,12 @@ export class Kernel implements PantheonBackend {
     const node = this.nodeBySession.get(sessionId)
     if (node === undefined) return
     if (!status.running) this.activity.delete(node.id)
-    // 宿主报这位队员在干活：它身上已投递的活转 running（W87）。
-    if (status.running) this.markRunning(node.sheetId, node.id)
+    // 宿主报这位队员在干活：它身上那件没解决的事到此为止（W284 的 C），已投递的活转 running（W87）。
+    // 只在“动起来了”的时候清：出错之后宿主紧接着报的就是“闲着”，那时清，页头下的说明当场就没了。
+    if (status.running) {
+      this.standing.delete(node.id)
+      this.markRunning(node.sheetId, node.id)
+    }
     // 队长干完一轮（running → idle）：记下时刻，督察的“静默”从这儿算（§3.9）。
     else {
       this.lastTurnEndAt.set(node.id, Date.parse(this.clock.now()))
@@ -1603,6 +1630,8 @@ export class Kernel implements PantheonBackend {
     if (message.seq !== undefined && message.seq > (this.lastSeq.get(node.id) ?? 0)) this.lastSeq.set(node.id, message.seq)
     // 用户说的由命令那一侧记；这里只记队员回话了，过程记录里看得到是谁在动。
     if (message.by !== 'node') return
+    // 它说话了：身上那件没解决的事到此为止。
+    this.standing.delete(node.id)
     const sheet = this.store.sheets.get(node.sheetId)
     if (sheet === undefined) return
     void this.onNegotiationReply(node, message).catch((error) => {
@@ -1612,16 +1641,41 @@ export class Kernel implements PantheonBackend {
     void this.pushConversation(node)
   }
 
-  private onAgentError(sessionId: string, problem: string): void {
+  /**
+   * 一位队员出错了。除了对话里的系统说明、过程记录、提示条（以前就有的），先在它身上立一个标记（W284 的 C）：
+   * 图纸说“需要你”、底栏换那一句、页头下留一条不自己消失的说明，都从这个标记推。
+   * `refusal` 有 = 宿主里没有可用的 AI：两句是定稿的整句，照原样给界面；这一路不另发提示条（“试一次”不因此暗掉，理由写在 canRunOf 那里）。
+   */
+  private onAgentError(sessionId: string, problem: string, refusal?: AgentRefusal): void {
     const node = this.nodeBySession.get(sessionId)
     if (node === undefined) return
+    // 角标后面那一句不带名字（卡片上有）；对话里的系统说明、页头下的说明带名字，或者（没有可用的 AI）是定稿的整句。
+    const text = refusal === undefined ? `${named(node.name)}遇到一个问题：${problem}` : refusal.message
+    // 没有 AI 可用那一路：提示条不再另弹（回执、底栏、页头下的说明已经说了）。
+    const isRefusal = refusal !== undefined
+    // 同一件、中间没好过：标记已经有了，不重写、过程记录不再记一笔、提示条不再弹（没人来读也会一次次走到的，只有“叫不醒”那一种）。
+    const known = this.standing.get(node.id)
+    const fresh = known === undefined || known.notice.message !== text || known.refusal !== isRefusal
+    if (fresh) {
+      this.standing.set(node.id, {
+        notice: refusal === undefined
+          ? { reason: 'node-problem', message: text, whatYouCanDo: PROBLEM_HINT }
+          : { reason: 'node-problem', message: refusal.message, ...(refusal.whatYouCanDo === undefined ? {} : { whatYouCanDo: refusal.whatYouCanDo }) },
+        note: refusal === undefined ? `遇到一个问题：${problem}` : problem,
+        refusal: isRefusal,
+      })
+    }
+    // 标记先立、先推给图纸，下面的事一样都还没做：图纸说“需要你”、底栏换那一句、页头下留说明，不等任何人来问。
+    this.pushChange(node.sheetId)
+    if (!fresh) return
     const said = say(named(node.name), '遇到一个问题', '', `${named(node.name)}遇到一个问题：${problem}`)
     // 说明要排进对话的正确位置（说它那句话之后），先拿到位置再记。
     void this.noteSeqFor(node).then((seq) => {
       const notes = this.systemNotes.get(node.id) ?? []
       notes.push({ id: newId('s'), by: 'system', text: said.text, at: this.clock.now(), seq })
       this.systemNotes.set(node.id, notes)
-      this.emit({ kind: 'error', sheetId: node.sheetId, error: { code: 'unknown', message: said.text, whatYouCanDo: '过一会儿再看；还在的话，看看过程记录' } })
+      // 没有 AI 可用那一路不另发提示条：回执、底栏、页头下的说明已经说了；提示条几秒就没了，是几条里最不可靠的。
+      if (!isRefusal) this.emit({ kind: 'error', sheetId: node.sheetId, error: { code: 'unknown', message: said.text, whatYouCanDo: PROBLEM_HINT } })
       const sheet = this.store.sheets.get(node.sheetId)
       if (sheet !== undefined) {
         void this.commitFlow(sheet, { kind: 'system' }, 'flow.problem', said, [])
@@ -1635,6 +1689,13 @@ export class Kernel implements PantheonBackend {
     }).catch((error: unknown) => {
       this.log.error(`kernel: could not note a problem for ${node.id}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
     })
+  }
+
+  /** 这位队员从冷着被叫活了（适配层叫的）：叫得活，身上那件没解决的事就不是真的了。清掉，告诉界面。 */
+  private onAgentReady(sessionId: string): void {
+    const node = this.nodeBySession.get(sessionId)
+    if (node === undefined) return
+    if (this.standing.delete(node.id)) this.pushChange(node.sheetId)
   }
 
   /**
@@ -1694,7 +1755,11 @@ export class Kernel implements PantheonBackend {
       const { kind, by, said, writes } = plan(id)
       const suppliedSheet = writes.find((w) => w.table === 'sheets')?.value as Partial<SheetRecord> | undefined
       const otherWrites = writes.filter((w) => w.table !== 'sheets')
-      const all = [...otherWrites, { table: 'sheets' as const, key: sheet.id, value: { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at } }]
+      const merged = { ...current, ...suppliedSheet, version: current.version + (isMajor(kind) ? 1 : 0), updatedAt: at }
+      // 显式写 undefined 的可选字段 = 把它拿掉（比如队长合上时清掉出生被拒的原因）。不剔的话内存里留着一个值为空的键，
+      // 而 JSON 落盘会把它丢掉——内存测试和真宿主就成了两种样子。只动顶层、只动显式写了 undefined 的。
+      for (const key of Object.keys(merged) as (keyof SheetRecord)[]) if (merged[key] === undefined) delete merged[key]
+      const all = [...otherWrites, { table: 'sheets' as const, key: sheet.id, value: merged }]
       const change: ChangeRecord = { id, sheetId: sheet.id, seq, at, by, kind, before: await this.beforeOf(all), after: all, note: said.text, applied: false }
       await this.store.changes.put(id, change)
       await this.applyWrites(all)
@@ -1718,10 +1783,51 @@ export class Kernel implements PantheonBackend {
     })
   }
 
+  /**
+   * 这支队伍出生被拒了：把原因记在图纸上（适配层调）。宿主里既没有配好的路线、也没有默认模型时，适配层不在宿主里
+   * 建会话、直接拒（W242 定的）。只写日志不够——图纸会一直“正在组队”，底栏却写“一切正常”；记在图纸上，
+   * 状态、底栏、名牌、总目录的“需要我”、说话和开始被拒时的回执都从它推。两句话都是人话，原样给界面。
+   * 和 attachSession 一样是内部对照，不进改动流（它不是队伍的改动，也无处可撤）。每次启动都会再试一遍出生：
+   * 配好模型、把插件关掉再打开，队伍生出来、队长合上（sealCaptain）时这一位就没了。
+   */
+  noteBirthRefused(sheetId: string, problem: { message: string; whatYouCanDo?: string }): Promise<void> {
+    const sheet = this.store.sheets.get(sheetId)
+    if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
+    const birthRefused = { message: problem.message, ...(problem.whatYouCanDo === undefined ? {} : { whatYouCanDo: problem.whatYouCanDo }), at: this.clock.now() }
+    return this.enqueue(sheetId, async () => {
+      const current = this.store.sheets.get(sheetId) as SheetRecord
+      // 两句都一样才不重写：每次启动都会走到这里，别把时刻和推送刷一遍。只比第一句不够——第二句改了字（定稿）得换上新那句。
+      const kept = current.birthRefused
+      if (kept !== undefined && kept.message === birthRefused.message && kept.whatYouCanDo === birthRefused.whatYouCanDo) return
+      await this.store.sheets.put(sheetId, { ...current, birthRefused })
+      this.rebuildIndexes()
+      this.pushChange(sheetId)
+    })
+  }
+
+  /** 这张图纸出生被拒时说的那两句（说话、开始被拒时回它）；没被拒是 undefined。 */
+  private birthRefusalOf(sheet: SheetRecord): { message: string; whatYouCanDo?: string } | undefined {
+    return sheet.birthRefused === undefined ? undefined : { message: sheet.birthRefused.message, ...(sheet.birthRefused.whatYouCanDo === undefined ? {} : { whatYouCanDo: sheet.birthRefused.whatYouCanDo }) }
+  }
+
   /** 这个会话是哪位队员的（适配层挂工具、认消息时用）。 */
   nodeOfSession(sessionId: string): NodeRef & { duty: string } | undefined {
     const node = this.nodeBySession.get(sessionId)
     return node === undefined ? undefined : { ...refOf(node), duty: node.duty }
+  }
+
+  /**
+   * 每张图纸里此刻冷着的队长（有会话编号、还在、图纸没停着），给适配层在启动时核一遍还叫不叫得醒（W284 的 B）。
+   * 要不要真叫由适配层定——宿主里有路线可用就不用核。母体那张空壳图纸没有队长，不会有。
+   */
+  coldCaptains(): NodeRef[] {
+    const captains: NodeRef[] = []
+    for (const sheet of this.ctx.allSheets()) {
+      if (sheet.id === MOTHER_ID || sheet.paused) continue
+      const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === 'captain' && n.departedAt === undefined && n.sessionId !== undefined)
+      if (captain !== undefined && !this.agents.status(refOf(captain)).live) captains.push(refOf(captain))
+    }
+    return captains
   }
 
   /** 这位队员是什么种类（适配层在它刚出生、会话还没记进档案时，按编号问它该挂哪套工具）。 */
@@ -1805,13 +1911,14 @@ export class Kernel implements PantheonBackend {
     })
   }
 
-  /** 队员都到齐了，队长“合上”（ADR-010）。 */
+  /** 队员都到齐了，队长“合上”（ADR-010）。出生被拒时记在图纸上的原因到这里清掉：队伍真的生出来了，那两句不再成立。 */
   sealCaptain(sheetId: string): Promise<void> {
     const sheet = this.store.sheets.get(sheetId)
     const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain')
     if (sheet === undefined || captain === undefined) return Promise.reject(new KernelError('unknown', '这张图纸还没有队长', '稍等'))
+    const { birthRefused: _refused, ...born } = sheet
     return this.commitAs(sheet, { kind: 'system' }, 'captain.sealed', say('万神殿', '把队伍合上了', named(sheet.name), `${named(sheet.name)}组好了`),
-      [{ table: 'sheets', key: sheet.id, value: { ...sheet, assembling: false } }, { table: 'nodes', key: captain.id, value: { ...captain, assembling: false } }]).then(() => undefined)
+      [{ table: 'sheets', key: sheet.id, value: { ...born, assembling: false, birthRefused: undefined } }, { table: 'nodes', key: captain.id, value: { ...captain, assembling: false } }]).then(() => undefined)
   }
 
   // ================================================================
@@ -2459,6 +2566,8 @@ export class Kernel implements PantheonBackend {
 
   /** 现在能不能点“试一次”。不能的时候界面要暗掉，而且暗的理由要和内核拒绝的理由是同一个。 */
   canRunOf(sheet: SheetRecord): boolean {
+    // 队长身上带着“没有可用的 AI”的标记（W284）不暗掉这一位：暗了，用户照第二句配好模型之后就没法“再试一次”，
+    // 标记也就没人来清（它只在队长被叫活时清）。不暗：按下去，话送不到就回标记上那两句（送不到一个字不记）；配好了，这一下正好把队长叫活。
     if (sheet.id === MOTHER_ID || sheet.assembling || sheet.paused) return false
     if (sheet.run === undefined) return true
     return !this.runInProgress(sheet)
