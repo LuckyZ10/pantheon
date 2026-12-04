@@ -7,7 +7,7 @@
 ## Open directly
 
 - [Light and dark style guide](设计语言-样式册.html): ten sections, from colours, member cards, lines, circles, marks, and controls to the two things in the conversation panel — the negotiation window and the requests you give a teammate — plus type and spacing, motion, and the house-rules checklist. The surrounding interface follows the host; members, connections, and circles show relationships on the sheet. **The dark section is an excerpt** taken from the host's style sheet; the host's style sheet is complete and authoritative, and this file only promises not to conflict with it.
-- [Document 07 · What the sheet says when no AI is configured](07-没配AI时怎么显示.md) ([English](07-没配AI时怎么显示.en.md)): when Pantheon is installed but has no AI configured — the two sentences in the note under the sheet page's header, the badges on the captain's card and the members' cards, how the bottom line counts, and what is said when a member hits an error or cannot be reached. The pictures come from [没配AI时的图纸.html](没配AI时的图纸.html): one file, no network, double-click to open; it shows what it will look like after the fix, with a light / dark switch at the top right.
+- [Document 07 · What the sheet says when no AI is set up](07-没配AI时怎么显示.md) ([English](07-没配AI时怎么显示.en.md)): when Pantheon is installed but has no AI configured — the two sentences in the note under the sheet page's header, the badges on the captain's card and the members' cards, how the bottom line counts, and what is said when a member hits an error or cannot be reached. The pictures come from [没配AI时的图纸.html](没配AI时的图纸.html): one file, no network, double-click to open; it shows what it will look like after the fix, with a light / dark switch at the top right.
 
 ## Design basis
 
