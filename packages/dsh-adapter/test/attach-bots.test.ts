@@ -11,8 +11,9 @@
  * 队长找不到时图纸、名牌、底栏各写什么原句、开始不了一个字不记；混合队里队长找不到时队员的出生被搁下、重载一次才生；
  * 出生出来、此刻冷着的队员，队长找不到时跟它说话也回队长那两句。
  * 走出生那条真路的几条用 bootstrapped（账上先只搬进档案，再带着 team 配置装插件）。
- * 最后六条（挂不上①–⑥）：接上来的队员身上万神殿的工具挂不上时，出声但放行（Hermes 12-04 定）——它照常活着、照常说话，
+ * 最后八条（挂不上①–⑧）：接上来的队员身上万神殿的工具挂不上时，出声但放行（Hermes 12-04 定）——它照常活着、照常说话，
  * 真话进过程记录，图上记成“需要你”；旧队伍（不带 botId）照旧抛。出事的三种造法是假宿主的 host.unmountable。
+ * ⑦⑧ 是队长没挂全时点“开始”：不拦、留话；⑧ 队长还冷着、挂不上是叫醒它那一刻才知道的（隔离宿主实跑出来的）——第一次点就留话。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -901,7 +902,7 @@ test('定稿两句（Athena 07 的 H 节）：够不着的——队员那句点�
   }
 })
 
-test('挂不上⑦ 队长没挂全时点“开始”：不拦——开始的话到了队长手里、这一轮照常记下；过程记录里留一笔“要你看”，写的是“队长派不了活”那一句（不是笼统的没做成）；名牌照旧写圈名。右下角那条提示在内核 test/bot-identity.test.ts ⑭ 验', async () => {
+test('挂不上⑦ 队长没挂全时点“开始”：不拦——开始的话到了队长手里、这一轮照常记下；过程记录里留一笔“要你看”，写的是“队长派不了活”那一句（不是笼统的没做成）；名牌照旧写圈名。提示那一条在内核 test/bot-identity.test.ts ⑭ 验', async () => {
   const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
   const { host, store } = await attached({ roster })
   try {
@@ -919,6 +920,33 @@ test('挂不上⑦ 队长没挂全时点“开始”：不拦——开始的话�
     const problems = log.filter((entry) => entry.text.startsWith('开始了一轮，可是'))
     assert.deepEqual(problems.map((entry) => entry.text), [`开始了一轮，可是${ATTACHED_CAPTAIN_TOOLS_INCOMPLETE.message}`])
     assert.equal(problems[0]?.kind, 'need', '过程记录里归“要你看”')
+  } finally {
+    await host.unload()
+  }
+})
+
+test('挂不上⑧ 队长还冷着、挂不上是叫醒它那一刻才知道的（隔离宿主实跑出来的：第一次点“开始”不出声，第二次点才出）：第一次点就留话——过程记录里那一笔“要你看”第一次点就在，写的是“队长派不了活”那一句；这一次点才把它叫活，话到了它手里、这一轮照常记下', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
+  const { host, store } = await attached({ roster })
+  try {
+    host.born('sess-jia-now')
+    // 队长冷着（宿主重启之后就是这样）：挂不上要等它被叫活那一刻才知道——和 ⑦ 不同，⑦ 是点之前就活着、账上早有它
+    host.cold('sess-captain-now')
+    host.unmountable('sess-captain-now', 'register-throws')
+    assert.equal(host.live.has('sess-captain-now'), false, '点之前队长冷着')
+    assert.deepEqual(host.woke, [], '点之前没人叫过它')
+    const run = await host.command('demo', 'run.start', { id: 'demo', input: '出个图' })
+    assert.equal(run.ok, true, `不拦；实际 ${JSON.stringify(run)}`)
+    assert.deepEqual(host.woke, ['sess-captain-now'], '这一次点才把它叫活（挂工具在叫醒那一步，挂不上也是这时候才知道）')
+    assert.ok(host.saidOf('sess-captain-now').some((line) => line.by === 'user' && line.text.startsWith('[通知] 开始一轮。')), '开始的话到了队长手里')
+    assert.ok(store.sheets.get('demo')?.run !== undefined, '这一轮照常记下')
+    // 留的话第一次点就在（以前内核在叫醒之前读队长的工具状态，读到“还没记下”，要到第二次点才出）
+    const log = await host.read<Array<{ text: string; kind: string }>>('getLog', { sheetId: 'demo' })
+    const problems = log.filter((entry) => entry.text.startsWith('开始了一轮，可是'))
+    assert.deepEqual(problems.map((entry) => entry.text), [`开始了一轮，可是${ATTACHED_CAPTAIN_TOOLS_INCOMPLETE.message}`])
+    assert.equal(problems[0]?.kind, 'need', '过程记录里归“要你看”')
+    const view = await viewOf(host)
+    assert.equal(view.captain.name, '领袖', '名牌照旧写圈名，不写长句')
   } finally {
     await host.unload()
   }

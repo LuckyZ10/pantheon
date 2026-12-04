@@ -1321,9 +1321,15 @@ export class Kernel implements PantheonBackend {
         // 队长够得着，只是它身上的工具没挂全（接上来的 Bot 本人会这样；口子说 toolsIncomplete）：**不拦**（Hermes 12-04 定）——
         // 它照常能说话，开始的话送得到；可挂工具那一步出了事就是一套都没挂上，派活的工具它一个也没有，这一轮的活派不出去。
         // 以前这时点开始是安静地回到原样：改动记录里只有“开始了一轮”，队长读完什么也没派，没有一句话说为什么。
-        // 所以不拦、但留话：右下角提示一条说的是口子那一句（队长派不了活、怎么办——不是笼统的“没做成”），过程记录里记一笔
+        // 所以不拦、但留话：提示一条说的是口子那一句（队长派不了活、怎么办——不是笼统的“没做成”），过程记录里记一笔
         // “要你看”（after 里，跑在图纸的队里）。队长挂全的时候这两样都没有：正常的开始照旧不弹提示。
-        const incomplete = this.agents.status(refOf(captain)).toolsIncomplete
+        // 什么时候读队长的工具状态（隔离宿主实跑出来的，Theseus 验的）：队长要是还冷着，挂不上是下面 beforeCommit 叫醒它的
+        // 那一刻才知道的——口子在叫醒那一步才挂工具、才记账。以前在这儿（叫醒之前）就读，第一次点读到的是“还没记下”，
+        // 提示和那一笔记录要到第二次点才出。所以叫醒之前不读；话送到之后（beforeCommit 的末尾）读一次，提示和那一笔记录
+        // 都用那一次读到的。不等队长读完：send 在话落到它手里时就回，它那一轮是之后的事；提示是 commit 里发的，
+        // 读 toast 的时候 beforeCommit 早就跑完了。
+        const toolsIncompleteOf = () => this.agents.status(refOf(captain)).toolsIncomplete
+        let incomplete: ReturnType<typeof toolsIncompleteOf> = undefined
         return {
           kind: 'run.started',
           by,
@@ -1333,10 +1339,13 @@ export class Kernel implements PantheonBackend {
           // 真正要写的在话送到之后才定（带上那句“开始一轮”的消息编号），见 writesAfterCheck。
           writesAfterCheck: () => [{ table: 'sheets', key: sheetId, value: { ...sheet, run: { id: runId, startedAt, input, ...(promptMessageId ? { promptMessageId } : {}) } } }],
           echo: () => ({ id: promptMessageId ?? newId('m'), by: 'user', text: prompt, at: startedAt }),
-          toast: incomplete?.message,
+          // 办成才发提示（commit 里、beforeCommit 跑完之后才读它）：读到的是叫醒之后那一次的。
+          get toast(): string | undefined { return incomplete?.message },
           // 话先送到队长那里，才算开始；送不到就一个字不记——不然图上显示在跑、实际没人动。
           beforeCommit: async () => {
             promptMessageId = (await this.agents.send(refOf(captain), `${markerText({ kind: 'notice' })} ${prompt}`, { kind: 'notice' })).messageId
+            // 队长刚被叫活的话，工具挂没挂上这时候才有数：送完话读一次。
+            incomplete = toolsIncompleteOf()
           },
           after: async () => {
             this.activity.set(captain.id, '正在读你的要求，想怎么派活')

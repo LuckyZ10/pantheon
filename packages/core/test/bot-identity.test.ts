@@ -23,7 +23,8 @@
  * 工具挂不上时出声但放行（Hermes 12-04 定），内核这一侧，在文件最后：
  *   ⑫ 接上来的队员身上工具没挂全（口子说 toolsIncomplete）：画成“需要你”，底栏另数一句、不和“找不到”混在一起；队长没挂全时名牌照旧写圈名（不写长句）；
  *   ⑬ 图纸暂停着也照画；
- *   ⑭ 队长的工具没挂全时点“开始”：不拦——话照常送到、照常记开始了一轮；同时留话（右下角一条提示 + 过程记录里一笔“要你看”）。
+ *   ⑭ 队长的工具没挂全时点“开始”：不拦——话照常送到、照常记开始了一轮；同时留话（一条提示 + 过程记录里一笔“要你看”）；
+ *   ⑮ 队长还冷着、挂不上要到叫醒它那一刻才知道（宿主重启之后就是这样）：第一次点就留话——队长的工具状态在话送到之后才读。
  * 「这个 Bot 现在住哪」（botSession）内核没有读它的地方，这里不验——那是适配层的事（适配层 test/attach-bots.test.ts）。
  */
 import assert from 'node:assert/strict'
@@ -585,23 +586,41 @@ test('⑬ 工具没挂全的队员，图纸暂停着也照画——暂停解决�
   }
 })
 
-test('⑭ 队长的工具没挂全时点“开始”：不拦——话照常送到队长、照常记成开始了一轮；同时留话：右下角一条提示说的是口子那句（队长派不了活），过程记录里多一笔“要你看”，日志写一行真话；队长挂全时点开始，这三样都没有', async () => {
-  /** 账上一支合了队的队伍（队长住在一段会话里，够得着）；日志收下来，推送也收下来。 */
-  const start = async (agents: AgentPort) => {
-    const store = createMemoryStore()
-    const lines: string[] = []
-    const kernel = new Kernel({ store, agents, log: { info: () => {}, warn: (m: string) => lines.push(m), error: (m: string) => lines.push(m) } })
-    await kernel.start()
-    await kernel.importTeam(SPEC)
-    const captain = kernel.teamOf(SPEC.id)!.captain!
-    await kernel.attachSession(captain.id, 'sess-captain')
-    await kernel.sealCaptain(SPEC.id)
-    const pushes: Push[] = []
-    kernel.subscribe((push) => { pushes.push(push) })
-    return { kernel, store, captain, lines, pushes }
+/** 账上一支合了队的队伍（队长住在一段会话里，够得着）；日志收下来，推送也收下来。⑭⑮ 用。 */
+const start = async (agents: AgentPort) => {
+  const store = createMemoryStore()
+  const lines: string[] = []
+  const kernel = new Kernel({ store, agents, log: { info: () => {}, warn: (m: string) => lines.push(m), error: (m: string) => lines.push(m) } })
+  await kernel.start()
+  await kernel.importTeam(SPEC)
+  const captain = kernel.teamOf(SPEC.id)!.captain!
+  await kernel.attachSession(captain.id, 'sess-captain')
+  await kernel.sealCaptain(SPEC.id)
+  const pushes: Push[] = []
+  kernel.subscribe((push) => { pushes.push(push) })
+  return { kernel, store, captain, lines, pushes }
+}
+const run = (kernel: Kernel) => kernel.command({ commandId: `run-${Math.random()}`, sheetId: SPEC.id, type: 'run.start', payload: { id: SPEC.id, input: '出个图' } })
+/** 过程记录里归“要你看”的那几笔（点“开始”时留的话）。 */
+const leftWords = async (kernel: Kernel) => ((await kernel.read('getLog', { sheetId: SPEC.id })) as Array<{ text: string; kind: string }>).filter((entry) => entry.text.startsWith('开始了一轮，可是'))
+
+/**
+ * 冷着的队长（宿主重启之后就是这样）：叫醒它（send）之前，口子说不出它挂没挂全；叫醒之后才说得出——和真适配层一样
+ * （挂工具在叫醒那一步，挂不上那时候才记账）。记录谁被叫醒过（队员编号）。
+ */
+function coldCaptain(phrases: { message: string; whatYouCanDo?: string }): { port: AgentPort; woken: string[]; refs: NodeRef[] } {
+  const base = reachAgents()
+  const woken: string[] = []
+  const port = {
+    ...base,
+    async send(...args: Parameters<AgentPort['send']>) { woken.push(args[0].nodeId); return base.send(...args) },
+    status(node: NodeRef): AgentStatus { return woken.includes(node.nodeId) ? { ...base.status(node), toolsIncomplete: phrases } : base.status(node) },
   }
-  const run = (kernel: Kernel) => kernel.command({ commandId: `run-${Math.random()}`, sheetId: SPEC.id, type: 'run.start', payload: { id: SPEC.id, input: '出个图' } })
-  const leftWords = async (kernel: Kernel) => ((await kernel.read('getLog', { sheetId: SPEC.id })) as Array<{ text: string; kind: string }>).filter((entry) => entry.text.startsWith('开始了一轮，可是'))
+  port satisfies AgentPort
+  return { port, woken, refs: base.refs }
+}
+
+test('⑭ 队长的工具没挂全时点“开始”：不拦——话照常送到队长、照常记成开始了一轮；同时留话：一条提示说的是口子那句（队长派不了活），过程记录里多一笔“要你看”，日志写一行真话；队长挂全时点开始，这三样都没有', async () => {
   // 队长没挂全
   {
     const agents = reachAgents()
@@ -616,7 +635,7 @@ test('⑭ 队长的工具没挂全时点“开始”：不拦——话照常送�
       assert.equal(agents.refs.length, sentBefore + 1)
       assert.equal(agents.refs.at(-1)?.nodeId, captain.id)
       assert.ok(store.sheets.get(SPEC.id)?.run !== undefined, '图纸上记着这一轮')
-      // 留话之一：右下角一条提示，说的是口子那一句——队长派不了活、怎么办；这一笔不可撤销，提示上不带“撤销”
+      // 留话之一：一条提示（界面上摆在图纸页顶部居中，主线既有的），说的是口子那一句——队长派不了活、怎么办；这一笔不可撤销，提示上不带“撤销”
       const toasts = pushes.filter((push): push is Extract<Push, { kind: 'toast' }> => push.kind === 'toast')
       assert.equal(toasts.length, 1, '只提示这一条')
       assert.equal(toasts[0]?.text, CAPTAIN_SHORT.message)
@@ -644,5 +663,40 @@ test('⑭ 队长的工具没挂全时点“开始”：不拦——话照常送�
     } finally {
       kernel.dispose()
     }
+  }
+})
+
+test('⑮ 队长还冷着、挂不上要到叫醒它那一刻才知道（宿主重启之后点“开始”就是这样；隔离宿主实跑出来的）：第一次点就留话——一条提示、过程记录里一笔“要你看”、日志一行，和队长早就挂着的时候一样；话照常送到、这一轮照常记下；提示是在话送到之后读的（不等队长读完）', async () => {
+  const agents = coldCaptain(CAPTAIN_SHORT)
+  const { kernel, store, captain, lines, pushes } = await start(agents.port)
+  try {
+    // 点之前：队长冷着，没人叫过它，口子还说不出它挂没挂全——图上什么都不显示（和真宿主重启之后一样）
+    assert.deepEqual(agents.woken, [], '点之前没人叫过它')
+    const before = await viewOf(kernel)
+    assert.notEqual(before.sheet.status, 'needs-you', '点之前图上没有“需要你”')
+    assert.doesNotMatch(before.statusLine, /派不了活/, '点之前底栏也没说')
+    assert.equal(before.canRun, true, '按钮亮着：不拦')
+    const receipt = await run(kernel)
+    assert.equal(receipt.ok, true, `不拦；实际 ${JSON.stringify(receipt)}`)
+    // 这一次点才把它叫活；话到了它手里，这一轮照常记下
+    assert.deepEqual(agents.woken, [captain.id], '这一次点才把它叫活')
+    assert.equal(agents.refs.at(-1)?.nodeId, captain.id)
+    assert.ok(store.sheets.get(SPEC.id)?.run !== undefined, '图纸上记着这一轮')
+    // 第一次点就留话（以前内核在叫醒之前读，读到的是“还没记下”，这三样要到第二次点才出）
+    const toasts = pushes.filter((push): push is Extract<Push, { kind: 'toast' }> => push.kind === 'toast')
+    assert.equal(toasts.length, 1, '第一次点就提示这一条')
+    assert.equal(toasts[0]?.text, CAPTAIN_SHORT.message)
+    assert.equal(toasts[0]?.undoable, false)
+    assert.equal(toasts[0]?.changeId, receipt.ok ? receipt.changeId : undefined, '提示挂在这一轮那一笔上')
+    assert.deepEqual((await leftWords(kernel)).map((entry) => entry.text), [`开始了一轮，可是${CAPTAIN_SHORT.message}`])
+    assert.equal((await leftWords(kernel))[0]?.kind, 'need')
+    const truth = `kernel: captain "队长" (${captain.id} on ${SPEC.id}) started a run with its tools incomplete; nothing can be handed out in this run: ${CAPTAIN_SHORT.message}`
+    assert.equal(lines.filter((line) => line === truth).length, 1, `日志该有这一行；实际：\n${lines.join('\n')}`)
+    // 留完话图上也记成“需要你”（口子这时候说得出）
+    const after = await viewOf(kernel)
+    assert.equal(after.sheet.status, 'needs-you')
+    assert.match(after.statusLine, /^队长派不了活，需要你看一眼/)
+  } finally {
+    kernel.dispose()
   }
 })
