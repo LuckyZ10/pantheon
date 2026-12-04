@@ -11,16 +11,18 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   BackgroundVariant,
+  getViewportForBounds,
   ReactFlow,
   ReactFlowProvider,
-  ViewportPortal,
+  useReactFlow,
   useViewport,
+  ViewportPortal,
 } from '@xyflow/react'
 import type { PantheonClient } from 'pantheon-contract'
 import { AnnotatePop, Card, CardTools, Note, Zone, ZoneTag } from './parts.tsx'
 import { DomainPop } from './DomainPop.tsx'
 import { Panel } from './Panel.tsx'
-import { projectDomains, projectEdges, projectNodes } from './project.ts'
+import { canvasBounds, projectDomains, projectEdges, projectNodes } from './project.ts'
 import { Toc } from './Toc.tsx'
 import { useSheetStore, type SheetStore } from './store.ts'
 import { FlowEdge } from './edges.tsx'
@@ -31,6 +33,8 @@ export type PageProps = { client: PantheonClient }
 const nodeTypes = { card: Card }
 // React Flow 要求 types 对象稳定（模块级常量）；每次渲染新建会让它重新初始化、边渲染不出来
 const edgeTypes = { float: FlowEdge }
+const MIN_ZOOM = 0.2
+const FIT_PADDING = 24
 
 export function SheetPage(props: PageProps) {
   const store = useSheetStore(props.client)
@@ -42,7 +46,7 @@ export function SheetPage(props: PageProps) {
   if (!store.current) return <div className="pt-page nopanel"><Toasts store={store} /><Toc store={store} /></div>
   return (
     <div className={`pt-page${store.talking ? '' : ' nopanel'}`}>
-      <ReactFlowProvider>
+      <ReactFlowProvider key={sheetId}>
         <SheetView store={store} />
       </ReactFlowProvider>
       {store.talking && <Panel store={store} target={store.talking} />}
@@ -58,12 +62,33 @@ function SheetView({ store }: { store: SheetStore }) {
   const [edgeMenu, setEdgeMenu] = useState<{ x: number; y: number; edgeId: string } | null>(null)
   const [annotating, setAnnotating] = useState<string | null>(null)
   const [zoneOpen, setZoneOpen] = useState<string | null>(null)
+  const [viewportReady, setViewportReady] = useState(false)
+  const canvas = useRef<HTMLDivElement>(null)
+  const userMovedViewport = useRef(false)
   const popAnchor = useRef<HTMLDivElement>(null)
   const { x, y, zoom } = useViewport()
+  const { setViewport } = useReactFlow()
 
   const nodes = useMemo(() => projectNodes(view, selected), [view, selected])
   const edges = useMemo(() => projectEdges(view), [view])
   const { zones, tagRow } = useMemo(() => projectDomains(view), [view])
+  const { x: left, y: top, width, height } = useMemo(() => canvasBounds(nodes, zones), [nodes, zones])
+
+  // 圈和小签在画布的独立图层。用整张图的外沿取景，窗口或对话面板改变宽度时仍能看到它们。
+  useLayoutEffect(() => {
+    const element = canvas.current
+    if (!element || !viewportReady || width <= 0 || height <= 0 || userMovedViewport.current) return
+    const fit = () => {
+      const { clientWidth, clientHeight } = element
+      if (userMovedViewport.current || !clientWidth || !clientHeight) return
+      const bounds = { x: left, y: top, width, height }
+      void setViewport(getViewportForBounds(bounds, clientWidth, clientHeight, MIN_ZOOM, 1, FIT_PADDING))
+    }
+    fit()
+    const observer = new ResizeObserver(fit)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [viewportReady, setViewport, left, top, width, height])
   const captainName = view.nodes.find((n) => n.id === view.captain.ownerId)?.name ?? ''
   const selectedNode = view.nodes.find((n) => n.id === selected) ?? null
 
@@ -121,16 +146,16 @@ function SheetView({ store }: { store: SheetStore }) {
         </div>
       )}
       {/* 不要在这里挂 onClick 清选中：点卡片的事件会冒泡上来，把刚设的选中清掉。清选中只在 onPaneClick */}
-      <div className="pt-canvas" data-nodes={nodes.length} data-edges={edges.length}>
+      <div ref={canvas} className="pt-canvas" data-nodes={nodes.length} data-edges={edges.length}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           defaultEdgeOptions={{ type: 'float' }}
-          fitView
-          fitViewOptions={{ padding: 0.25, maxZoom: 1 }}
-          minZoom={0.2}
+          onInit={() => setViewportReady(true)}
+          onMoveStart={(event) => { if (event) userMovedViewport.current = true }}
+          minZoom={MIN_ZOOM}
           maxZoom={2}
           nodesDraggable={false}
           nodesConnectable={false}

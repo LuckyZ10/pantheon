@@ -1182,7 +1182,7 @@ function createPantheonClient(options = {}) {
 }
 
 // src/client/ui/SheetPage.tsx
-var import_react10 = require("react");
+var import_react11 = require("react");
 
 // node_modules/@xyflow/react/dist/index.js
 var import_react_compiler_runtime = __toESM(require_dist(), 1);
@@ -9763,7 +9763,7 @@ function To(n) {
 var Eo = (0, import_react2.memo)(To);
 
 // src/client/ui/parts.tsx
-var import_react4 = require("react");
+var import_react5 = require("react");
 
 // src/client/ui/store.ts
 var import_react3 = require("react");
@@ -9982,11 +9982,21 @@ function projectDomains(view) {
   const tagRow = outer && nested.length > 1 ? { frameId: outer.d.id, domains: nested.map(({ d }) => d) } : null;
   return { zones, tagRow };
 }
+function canvasBounds(nodes, zones) {
+  const rects = zones.map(({ r }) => ({ x: r.x, y: r.y, width: r.w, height: r.h }));
+  if (nodes.length) rects.push(getNodesBounds(nodes));
+  if (!rects.length) return { x: 0, y: 0, width: 0, height: 0 };
+  const x = Math.min(...rects.map((r) => r.x));
+  const y = Math.min(...rects.map((r) => r.y));
+  const right = Math.max(...rects.map((r) => r.x + r.width));
+  const bottom = Math.max(...rects.map((r) => r.y + r.height));
+  return { x, y, width: right - x, height: bottom - y };
+}
 
 // src/client/ui/parts.tsx
 var import_jsx_runtime2 = require("react/jsx-runtime");
 var glyph = (name) => name.trim().charAt(0) || "\u65B0";
-var Card = (0, import_react4.memo)(function Card2({ data }) {
+var Card = (0, import_react5.memo)(function Card2({ data }) {
   const v = data.view;
   const st2 = badgeClass(v.badge.state);
   return /* @__PURE__ */ (0, import_jsx_runtime2.jsxs)(
@@ -10081,8 +10091,8 @@ function ZoneTag({ d, captainName, expanded, onOpen }) {
   );
 }
 function Note({ a, onReply, onCancel, onUndo, onOpenTalk }) {
-  const [open, setOpen] = (0, import_react4.useState)(false);
-  const [text, setText] = (0, import_react4.useState)("");
+  const [open, setOpen] = (0, import_react5.useState)(false);
+  const [text, setText] = (0, import_react5.useState)("");
   const cls = a.status === "fixing" ? "doing" : a.status === "done" ? "done" : a.status === "cancelled" ? "cancel" : "wait";
   const pin = a.status === "fixing" ? "doing" : a.status === "done" ? "done" : "";
   const live = a.status !== "cancelled" && a.status !== "done";
@@ -10124,10 +10134,10 @@ function Note({ a, onReply, onCancel, onUndo, onOpenTalk }) {
   ] });
 }
 function AnnotatePop({ store: store2, node, onSubmit, onClose }) {
-  const [text, setText] = (0, import_react4.useState)("");
-  const [phrases, setPhrases] = (0, import_react4.useState)([]);
-  const [phrasesFailed, setPhrasesFailed] = (0, import_react4.useState)(false);
-  (0, import_react4.useEffect)(() => {
+  const [text, setText] = (0, import_react5.useState)("");
+  const [phrases, setPhrases] = (0, import_react5.useState)([]);
+  const [phrasesFailed, setPhrasesFailed] = (0, import_react5.useState)(false);
+  (0, import_react5.useEffect)(() => {
     store2.client.getPhraseBook("annotate").then((p) => {
       setPhrases(p);
       setPhrasesFailed(false);
@@ -10152,10 +10162,10 @@ function AnnotatePop({ store: store2, node, onSubmit, onClose }) {
 }
 
 // src/client/ui/DomainPop.tsx
-var import_react6 = require("react");
+var import_react7 = require("react");
 var import_jsx_runtime3 = require("react/jsx-runtime");
 function DomainPop({ domain, nodes, send, onClose }) {
-  const titleId = (0, import_react6.useId)();
+  const titleId = (0, import_react7.useId)();
   return /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("section", { className: "pt-pop pt-domain-pop", role: "dialog", "aria-labelledby": titleId, children: [
     /* @__PURE__ */ (0, import_jsx_runtime3.jsxs)("header", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime3.jsx)("h4", { id: titleId, children: domain.name }),
@@ -10178,10 +10188,10 @@ function DomainPop({ domain, nodes, send, onClose }) {
   ] });
 }
 function DomainSetting({ domainId, setting, memberName, send }) {
-  const id2 = (0, import_react6.useId)();
-  const [draft, setDraft] = (0, import_react6.useState)(String(setting.value));
-  const [phase, setPhase] = (0, import_react6.useState)("idle");
-  const [failedValue, setFailedValue] = (0, import_react6.useState)(null);
+  const id2 = (0, import_react7.useId)();
+  const [draft, setDraft] = (0, import_react7.useState)(String(setting.value));
+  const [phase, setPhase] = (0, import_react7.useState)("idle");
+  const [failedValue, setFailedValue] = (0, import_react7.useState)(null);
   const locked = setting.locked || setting.scope === "node" && !setting.nodeId;
   const parsed = setting.kind === "number" ? Number(draft) : draft;
   const dirty = setting.kind === "number" ? draft.trim() !== "" && Number.isFinite(parsed) && parsed !== setting.value : draft !== setting.value;
@@ -10258,7 +10268,7 @@ function DomainSetting({ domainId, setting, memberName, send }) {
 }
 
 // src/client/ui/Panel.tsx
-var import_react7 = require("react");
+var import_react8 = require("react");
 
 // src/client/ui/speaker.ts
 function resolveSpeaker(view, t) {
@@ -10291,21 +10301,21 @@ function Panel({ store: store2, target }) {
   const sheetId2 = store2.current?.sheet.id;
   const speakerId = store2.current ? resolveSpeaker(store2.current, target) : null;
   const token = `${sheetId2 ?? ""}|${target.kind}|${"id" in target ? target.id : ""}`;
-  const [conv, setConv] = (0, import_react7.useState)(null);
-  const [status, setStatus] = (0, import_react7.useState)(null);
-  const [tab, setTab] = (0, import_react7.useState)("talk");
-  const [echoes, setEchoes] = (0, import_react7.useState)([]);
-  const [text, setText] = (0, import_react7.useState)("");
-  const [error, setError] = (0, import_react7.useState)("");
-  const [loadingMore, setLoadingMore] = (0, import_react7.useState)(false);
-  const [sending, setSending] = (0, import_react7.useState)(false);
-  const bodyRef = (0, import_react7.useRef)(null);
-  const convRef = (0, import_react7.useRef)(conv);
+  const [conv, setConv] = (0, import_react8.useState)(null);
+  const [status, setStatus] = (0, import_react8.useState)(null);
+  const [tab, setTab] = (0, import_react8.useState)("talk");
+  const [echoes, setEchoes] = (0, import_react8.useState)([]);
+  const [text, setText] = (0, import_react8.useState)("");
+  const [error, setError] = (0, import_react8.useState)("");
+  const [loadingMore, setLoadingMore] = (0, import_react8.useState)(false);
+  const [sending, setSending] = (0, import_react8.useState)(false);
+  const bodyRef = (0, import_react8.useRef)(null);
+  const convRef = (0, import_react8.useRef)(conv);
   convRef.current = conv;
-  const tokenRef = (0, import_react7.useRef)(token);
+  const tokenRef = (0, import_react8.useRef)(token);
   tokenRef.current = token;
   const alive = () => tokenRef.current === token;
-  (0, import_react7.useEffect)(() => {
+  (0, import_react8.useEffect)(() => {
     setConv(null);
     setStatus(null);
     setTab("talk");
@@ -10326,7 +10336,7 @@ function Panel({ store: store2, target }) {
       live = false;
     };
   }, [token]);
-  (0, import_react7.useEffect)(() => {
+  (0, import_react8.useEffect)(() => {
     if (!sheetId2) return;
     return store2.client.subscribe((p) => {
       if (p.kind !== "conversation" || p.sheetId !== sheetId2) return;
@@ -10342,18 +10352,18 @@ function Panel({ store: store2, target }) {
   }, [token]);
   const node = store2.current?.nodes.find((n) => n.id === speakerId);
   const shownStatus = status ?? (node ? { state: node.badge.state, note: node.badge.note } : null);
-  const followRef = (0, import_react7.useRef)(true);
-  const toTopRef = (0, import_react7.useRef)(false);
+  const followRef = (0, import_react8.useRef)(true);
+  const toTopRef = (0, import_react8.useRef)(false);
   const onBodyScroll = () => {
     const b = bodyRef.current;
     if (b) followRef.current = b.scrollHeight - b.scrollTop - b.clientHeight < 48;
   };
   const newestId = conv?.messages.length ? conv.messages[conv.messages.length - 1].id : void 0;
-  (0, import_react7.useEffect)(() => {
+  (0, import_react8.useEffect)(() => {
     const b = bodyRef.current;
     if (b && followRef.current) b.scrollTo({ top: b.scrollHeight });
   }, [newestId, echoes.length]);
-  (0, import_react7.useLayoutEffect)(() => {
+  (0, import_react8.useLayoutEffect)(() => {
     const b = bodyRef.current;
     if (b && toTopRef.current) {
       b.scrollTop = 0;
@@ -10497,7 +10507,7 @@ function samePerson(view, panel, push, panelConversationId, pushConversationId) 
 }
 
 // src/client/ui/Toc.tsx
-var import_react8 = require("react");
+var import_react9 = require("react");
 var import_jsx_runtime5 = require("react/jsx-runtime");
 var isIdle = (s) => !s.counts.needsYou && !s.counts.negotiating && !s.counts.working;
 var FILTERS = [
@@ -10513,7 +10523,7 @@ function matches(s, f) {
   return true;
 }
 function Toc({ store: store2 }) {
-  const [filter2, setFilter] = (0, import_react8.useState)("all");
+  const [filter2, setFilter] = (0, import_react9.useState)("all");
   const sheets = store2.sheets.filter((s) => !s.isMother);
   const need = sheets.reduce((n, s) => n + s.counts.needsYou, 0);
   const shown = sheets.filter((s) => matches(s, filter2));
@@ -10687,14 +10697,16 @@ function FlowDots({ path }) {
 var import_jsx_runtime7 = require("react/jsx-runtime");
 var nodeTypes = { card: Card };
 var edgeTypes = { float: FlowEdge };
+var MIN_ZOOM = 0.2;
+var FIT_PADDING = 24;
 function SheetPage(props) {
   const store2 = useSheetStore(props.client);
-  (0, import_react10.useEffect)(() => {
+  (0, import_react11.useEffect)(() => {
     setFlowStore(store2);
     return () => setFlowStore(null);
   }, [store2]);
   const sheetId2 = store2.current?.sheet.id ?? null;
-  (0, import_react10.useEffect)(() => {
+  (0, import_react11.useEffect)(() => {
     setBridgeSheet(sheetId2);
   }, [sheetId2]);
   if (!store2.current) return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: "pt-page nopanel", children: [
@@ -10702,26 +10714,45 @@ function SheetPage(props) {
     /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(Toc, { store: store2 })
   ] });
   return /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)("div", { className: `pt-page${store2.talking ? "" : " nopanel"}`, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(pa, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(SheetView, { store: store2 }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(pa, { children: /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(SheetView, { store: store2 }) }, sheetId2),
     store2.talking && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)(Panel, { store: store2, target: store2.talking })
   ] });
 }
 function SheetView({ store: store2 }) {
   const view = store2.current;
   const { standingNotice } = view;
-  const [selected, setSelected] = (0, import_react10.useState)(null);
-  const [menu, setMenu] = (0, import_react10.useState)(null);
-  const [edgeMenu, setEdgeMenu] = (0, import_react10.useState)(null);
-  const [annotating, setAnnotating] = (0, import_react10.useState)(null);
-  const [zoneOpen, setZoneOpen] = (0, import_react10.useState)(null);
-  const popAnchor = (0, import_react10.useRef)(null);
+  const [selected, setSelected] = (0, import_react11.useState)(null);
+  const [menu, setMenu] = (0, import_react11.useState)(null);
+  const [edgeMenu, setEdgeMenu] = (0, import_react11.useState)(null);
+  const [annotating, setAnnotating] = (0, import_react11.useState)(null);
+  const [zoneOpen, setZoneOpen] = (0, import_react11.useState)(null);
+  const [viewportReady, setViewportReady] = (0, import_react11.useState)(false);
+  const canvas = (0, import_react11.useRef)(null);
+  const userMovedViewport = (0, import_react11.useRef)(false);
+  const popAnchor = (0, import_react11.useRef)(null);
   const { x, y, zoom: zoom3 } = Ca();
-  const nodes = (0, import_react10.useMemo)(() => projectNodes(view, selected), [view, selected]);
-  const edges = (0, import_react10.useMemo)(() => projectEdges(view), [view]);
-  const { zones, tagRow } = (0, import_react10.useMemo)(() => projectDomains(view), [view]);
+  const { setViewport } = Sn();
+  const nodes = (0, import_react11.useMemo)(() => projectNodes(view, selected), [view, selected]);
+  const edges = (0, import_react11.useMemo)(() => projectEdges(view), [view]);
+  const { zones, tagRow } = (0, import_react11.useMemo)(() => projectDomains(view), [view]);
+  const { x: left, y: top, width, height } = (0, import_react11.useMemo)(() => canvasBounds(nodes, zones), [nodes, zones]);
+  (0, import_react11.useLayoutEffect)(() => {
+    const element = canvas.current;
+    if (!element || !viewportReady || width <= 0 || height <= 0 || userMovedViewport.current) return;
+    const fit = () => {
+      const { clientWidth, clientHeight } = element;
+      if (userMovedViewport.current || !clientWidth || !clientHeight) return;
+      const bounds = { x: left, y: top, width, height };
+      void setViewport(getViewportForBounds(bounds, clientWidth, clientHeight, MIN_ZOOM, 1, FIT_PADDING));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [viewportReady, setViewport, left, top, width, height]);
   const captainName = view.nodes.find((n) => n.id === view.captain.ownerId)?.name ?? "";
   const selectedNode = view.nodes.find((n) => n.id === selected) ?? null;
-  (0, import_react10.useEffect)(() => {
+  (0, import_react11.useEffect)(() => {
     const h = (e2) => {
       if (e2.key === "Escape") {
         setMenu(null);
@@ -10749,7 +10780,7 @@ function SheetView({ store: store2 }) {
     setZoneOpen(null);
   };
   const openDomain = zones.find(({ d, captain }) => !captain && d.id === zoneOpen)?.d;
-  (0, import_react10.useLayoutEffect)(() => {
+  (0, import_react11.useLayoutEffect)(() => {
     const anchor = popAnchor.current;
     const host = anchor?.parentElement;
     if (!anchor || !host || !zoneOpen) return;
@@ -10781,7 +10812,7 @@ function SheetView({ store: store2 }) {
         standingNotice.whatYouCanDo && /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("p", { children: standingNotice.whatYouCanDo })
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { className: "pt-canvas", "data-nodes": nodes.length, "data-edges": edges.length, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
+    /* @__PURE__ */ (0, import_jsx_runtime7.jsx)("div", { ref: canvas, className: "pt-canvas", "data-nodes": nodes.length, "data-edges": edges.length, children: /* @__PURE__ */ (0, import_jsx_runtime7.jsxs)(
       _a,
       {
         nodes,
@@ -10789,9 +10820,11 @@ function SheetView({ store: store2 }) {
         nodeTypes,
         edgeTypes,
         defaultEdgeOptions: { type: "float" },
-        fitView: true,
-        fitViewOptions: { padding: 0.25, maxZoom: 1 },
-        minZoom: 0.2,
+        onInit: () => setViewportReady(true),
+        onMoveStart: (event) => {
+          if (event) userMovedViewport.current = true;
+        },
+        minZoom: MIN_ZOOM,
         maxZoom: 2,
         nodesDraggable: false,
         nodesConnectable: false,
@@ -10909,16 +10942,16 @@ function Toasts({ store: store2 }) {
 }
 
 // src/client/ui/StatusRow.tsx
-var import_react12 = require("react");
+var import_react13 = require("react");
 var import_jsx_runtime8 = require("react/jsx-runtime");
 function StatusRow({ client }) {
-  const [sheets, setSheets] = (0, import_react12.useState)([]);
-  const [listState, setListState] = (0, import_react12.useState)("loading");
-  const [hint, setHint] = (0, import_react12.useState)("");
-  const [listAttempt2, setListAttempt] = (0, import_react12.useState)(0);
-  const [line, setLine] = (0, import_react12.useState)("");
-  const [status, setStatus] = (0, import_react12.useState)("idle");
-  (0, import_react12.useEffect)(() => {
+  const [sheets, setSheets] = (0, import_react13.useState)([]);
+  const [listState, setListState] = (0, import_react13.useState)("loading");
+  const [hint, setHint] = (0, import_react13.useState)("");
+  const [listAttempt2, setListAttempt] = (0, import_react13.useState)(0);
+  const [line, setLine] = (0, import_react13.useState)("");
+  const [status, setStatus] = (0, import_react13.useState)("idle");
+  (0, import_react13.useEffect)(() => {
     let alive = true;
     const pull = () => {
       const id2 = getBridgeSheet();
@@ -10940,7 +10973,7 @@ function StatusRow({ client }) {
     pull();
     return onBridgeSheet(pull);
   }, [client]);
-  (0, import_react12.useEffect)(() => {
+  (0, import_react13.useEffect)(() => {
     let alive = true;
     setListState("loading");
     setHint("");
@@ -10974,7 +11007,7 @@ function StatusRow({ client }) {
       offRetry();
     };
   }, [client, listAttempt2]);
-  const retry = (0, import_react12.useCallback)(() => retryListEverywhere(), []);
+  const retry = (0, import_react13.useCallback)(() => retryListEverywhere(), []);
   const dot = listState === "failed" ? "need" : status === "needs-you" ? "need" : status === "negotiating" ? "talk" : status === "working" ? "busy" : status === "done" ? "" : "idle";
   const total = sheets.filter((s) => !s.isMother).length;
   const need = sheets.reduce((n, s) => n + s.counts.needsYou, 0);
@@ -11085,8 +11118,8 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 /* \u753B\u5E03\uFF1A\u70B9\u9635\u5E95 */
 .pt-canvas{grid-row:3;position:relative;background-color:var(--dsw-alias-bg-module-platform);background-image:radial-gradient(var(--dsw-alias-border-l3) 1.2px,transparent 1.3px);background-size:22px 22px;min-height:0}
 
-/* ===== \u961F\u5458\u5361\u7247\uFF1A212\xD794\uFF0C\u5934\u50CF + \u540D\u5B57 + \u4E00\u53E5\u8BDD\uFF0C\u5DE6\u4E0B\u89D2\u5C0F\u5F69\u70B9\uFF0C\u53F3\u4E0A\u89D2\u72B6\u6001\u89D2\u6807 ===== */
-.pt-card{position:relative;width:212px;min-height:94px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:var(--dsw-shadow-lv1);padding:12px;display:flex;gap:10px;align-items:center;transition:box-shadow .2s;cursor:pointer;font-family:inherit;text-align:left;color:var(--dsw-alias-label-primary)}
+/* ===== \u961F\u5458\u5361\u7247\uFF1A\u9ED8\u8BA4 212\xD794\uFF0C\u542B\u8FB9\u6846\u548C\u7559\u767D\uFF0C\u4E0E\u753B\u5E03\u7ED9\u7684\u5C3A\u5BF8\u4E00\u81F4 ===== */
+.pt-card{position:relative;box-sizing:border-box;width:100%;min-height:100%;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:var(--dsw-shadow-lv1);padding:12px;display:flex;gap:10px;align-items:center;transition:box-shadow .2s;cursor:pointer;font-family:inherit;text-align:left;color:var(--dsw-alias-label-primary)}
 .pt-card.sel{border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent),var(--dsw-shadow-lv1,0 0 0 transparent)}
 .pt-card.fixing{border-color:var(--dsw-alias-state-warn-primary);box-shadow:0 0 0 4px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 16%,transparent),var(--dsw-shadow-1)}
 .pt-card.born{animation:pt-born .45s cubic-bezier(.2,.8,.2,1)}

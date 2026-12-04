@@ -26,6 +26,7 @@ import type { AgentPort } from './ports.ts'
 import { isUndoableKind } from './changes.ts'
 import { describeCounts } from './captain-load.ts'
 import { MOTHER_ID } from './mother.ts'
+import { legacyTeamLayout } from './team-layout.ts'
 import { ANNOTATION_STATUS_LABEL, LEASE_KIND_LABEL, NODE_STATE_LABEL, SHEET_STATUS_LABEL, elapsedText, excerpt, named, toolLabel } from './plain.ts'
 
 /** 一位队员身上带着的一件没解决的事（内核内存里的标记：出错时立，它再动起来、说话，或者被叫活时清；W284 的 C）。 */
@@ -331,7 +332,7 @@ function settingViews(domain: DomainRecord, mother: MotherDomain | undefined): D
   return views
 }
 
-export function projectDomain(ctx: ViewContext, domain: DomainRecord): DomainView {
+export function projectDomain(ctx: ViewContext, domain: DomainRecord, layout = domain.layout): DomainView {
   const mother = domain.origin.kind === 'own' ? undefined : ctx.motherDomain(domain.origin.from)
   return {
     id: domain.id,
@@ -344,7 +345,7 @@ export function projectDomain(ctx: ViewContext, domain: DomainRecord): DomainVie
     shape: domain.shape,
     ...(domain.ownerId === undefined ? {} : { ownerId: domain.ownerId }),
     members: domain.members.map((m) => m.nodeId),
-    layout: structuredClone(domain.layout),
+    layout: structuredClone(layout),
     settings: settingViews(domain, mother),
   }
 }
@@ -460,15 +461,16 @@ export function projectSheet(ctx: ViewContext, sheetId: string): SheetView | und
   const negotiations = ctx.negotiationsOf(sheet.id)
   const undo = latestUndoable(ctx.store.changes, sheet.id)
   const captainDomain = domains.find((d) => d.ownerId !== undefined && ctx.store.nodes.get(d.ownerId)?.kind === 'captain')
+  const nodes = ctx.nodesOf(sheet.id)
+  const legacy = legacyTeamLayout(nodes.find((n) => n.id === captainDomain?.ownerId), captainDomain, domains, ctx.store.changes)
   // 没有队长的图纸（比如母体）：给一个空着的框，界面上不画。
   const captain: DomainView = captainDomain === undefined
     ? { id: `${sheet.id}/captain`, name: '', gives: '', accent: 0, origin: 'own', locked: false, shape: 'frame', members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] }
-    : projectDomain(ctx, captainDomain)
+    : projectDomain(ctx, captainDomain, legacy?.frames.get(captainDomain.id))
   // 队伍出生被拒：名牌照旧写圈名（“队长 · 名字 · N 位队员”），不换字。名牌是为短名字做的小牌子，那句“现在怎么了”
   // 放进去会被卡片压住、只露半截（Athena 07 号《没配 AI 的时候，图纸上怎么说》A 节定稿；W280 去掉了以前写进名牌的做法）。
   // 那一句走底栏（statusLineOf）和被拒的回执；图纸页页头下那条常驻说明在 standingNotice 那一位（Athena 07 号清单第 1 条）。
   const status = deriveSheetStatus(ctx, sheet)
-  const nodes = ctx.nodesOf(sheet.id)
   const standing = standingNoticeOf(ctx, sheet)
   return {
     apiVersion: 1,
@@ -476,10 +478,10 @@ export function projectSheet(ctx: ViewContext, sheetId: string): SheetView | und
     statusLine: statusLineOf(ctx, sheet),
     ...(standing === undefined ? {} : { standingNotice: standing }),
     header: { name: sheet.name, index, total: sheets.length },
-    inherited: domains.filter((d) => d.origin.kind === 'inherited').map((d) => projectDomain(ctx, d)),
+    inherited: domains.filter((d) => d.origin.kind === 'inherited').map((d) => projectDomain(ctx, d, legacy?.frames.get(d.id))),
     own: domains.filter((d) => d.origin.kind === 'own').map((d) => projectDomain(ctx, d)),
     captain,
-    nodes: nodes.map((n) => projectNode(ctx, sheet, n)),
+    nodes: nodes.map((n) => projectNode(ctx, sheet, legacy?.captain && n.id === legacy.captainId ? { ...n, layout: legacy.captain } : n)),
     edges: ctx.edgesOf(sheet.id).map((e) => projectEdge(ctx, sheet, e)),
     annotations: ctx.annotationsOf(sheet.id).map((a) => projectAnnotation(ctx, a)),
     negotiations: negotiations.filter((n) => n.status !== 'cancelled').slice(-8).map((n) => projectNegotiation(ctx, n)),

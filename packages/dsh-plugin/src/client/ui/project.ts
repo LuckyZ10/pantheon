@@ -8,7 +8,7 @@
  * 自己的圈虚线淡彩。它们都是绝对定位的矩形，不是 React Flow 的父子组——
  * 因为一位队员同时在好几个圈里，父子组是单亲的，表达不了（契约 1：圈的事实是 members）。
  */
-import type { Edge, Node } from '@xyflow/react'
+import { getNodesBounds, type Edge, type Node } from '@xyflow/react'
 import type { DomainView, Frame, NodeView, SheetView } from 'pantheon-contract'
 
 export type CardData = {
@@ -82,6 +82,17 @@ export function projectDomains(view: SheetView) {
   ))
   const tagRow = outer && nested.length > 1 ? { frameId: outer.d.id, domains: nested.map(({ d }) => d) } : null
   return { zones, tagRow }
+}
+
+export function canvasBounds(nodes: CardNode[], zones: { r: Frame }[]) {
+  const rects = zones.map(({ r }) => ({ x: r.x, y: r.y, width: r.w, height: r.h }))
+  if (nodes.length) rects.push(getNodesBounds(nodes))
+  if (!rects.length) return { x: 0, y: 0, width: 0, height: 0 }
+  const x = Math.min(...rects.map((r) => r.x))
+  const y = Math.min(...rects.map((r) => r.y))
+  const right = Math.max(...rects.map((r) => r.x + r.width))
+  const bottom = Math.max(...rects.map((r) => r.y + r.height))
+  return { x, y, width: right - x, height: bottom - y }
 }
 
 export const isFrame = (l: unknown): l is { x: number; y: number; w: number; h: number } =>
