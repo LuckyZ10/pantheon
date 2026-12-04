@@ -4,7 +4,7 @@
  */
 export { Kernel, KernelError, notDone, newId } from './kernel.ts'
 export type { Briefing, KernelOptions, TeamMemberSpec, TeamSpec } from './kernel.ts'
-export type { AgentPort, AgentStatus, ClockPort, ConversationMessage, LoggerPort, Marker, NodeRef } from './ports.ts'
+export type { AgentPort, AgentRefusal, AgentStatus, ClockPort, ConversationMessage, LoggerPort, Marker, NodeRef } from './ports.ts'
 export { markerText } from './ports.ts'
 export { createMemoryStore, type KvTablePort, type StorePort } from './store.ts'
 export * from './model.ts'

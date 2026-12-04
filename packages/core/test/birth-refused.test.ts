@@ -4,10 +4,11 @@
  * 宿主里既没配路线、也没有默认模型时，适配层不在宿主里建会话，把原因记在图纸档案上（noteBirthRefused）。
  * 这里不碰宿主，只验内核从那一条记录推出来的每一样都对：
  *   - 图纸说“需要你”（排在“正在组队”前面——被拒的队伍 assembling 还是真）；
- *   - 底栏只写那一句；队长那个圈的名牌写那一句；总目录“需要我”数上它；
+ *   - 底栏只写那一句；队长那个圈的名牌照旧写圈名（长句不进名牌）；总目录“需要我”数上它；
  *   - 跟队员说、跟圈说、开始：回的都是记下的那两句，不是“稍等”；
  *   - 别的命令照常能办，办完原因还在（它该留到队伍真的生出来）；
  *   - 队伍合上（sealCaptain）时清掉；重开内核它还在（记在档案上，不只在内存里）。
+ *   - 页头下那条常驻说明（SheetView.standingNotice，W284）：跟着那一条记录来和走，原因键是 birth-refused，两行都是整句。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -73,7 +74,7 @@ const domainName = (store: ReturnType<typeof createMemoryStore>, id: string): st
   return domain.name
 }
 
-test('出生被拒：图纸说“需要你”（不是“正在组队”），底栏和名牌写那一句，总目录数上它', async () => {
+test('出生被拒：图纸说“需要你”（不是“正在组队”），底栏写那一句、名牌照旧写圈名，总目录数上它', async () => {
   const { kernel, store } = await refusedTeam()
   try {
     // 档案上：原因在、队伍还是“在组队”（它确实没生出来）、队长没有会话编号。
@@ -86,7 +87,13 @@ test('出生被拒：图纸说“需要你”（不是“正在组队”），�
     assert.equal(view.sheet.status, 'needs-you', '排在“正在组队”前面')
     assert.equal(view.sheet.assembling, true, '“在组队”这一位照实说，不骗人')
     assert.equal(view.statusLine, SAID.message, '底栏只写那一句')
-    assert.equal(view.captain.name, SAID.message, '名牌写那一句')
+    // 页头正下方那条常驻说明：两行都是整句，界面照抄、不拼；原因键是“出生被拒”。
+    assert.deepEqual(view.standingNotice, { reason: 'birth-refused', message: SAID.message, whatYouCanDo: SAID.whatYouCanDo })
+    // 名牌不换字：那句长话放进去会被卡片压住（Athena 定稿，W280）。名牌还是队长那个圈、写的还是圈名。
+    assert.equal(view.captain.name, domainName(store, `${SPEC.id}-captain`), '名牌照旧写圈名')
+    assert.equal(view.captain.name, '领袖', '就是用户平时看到的那块牌子')
+    assert.notEqual(view.captain.name, SAID.message, '那句“现在怎么了”不进名牌')
+    assert.notEqual(view.captain.name, SAID.whatYouCanDo, '那句“你能做什么”也不进名牌')
     assert.equal(view.captain.ownerId, kernel.teamOf(SPEC.id)!.captain!.id, '名牌还是队长那个圈')
     assert.equal(view.canRun, false)
     // 总目录。
@@ -135,7 +142,7 @@ test('出生被拒：别的命令照常能办，办完原因还在——它该�
   }
 })
 
-test('出生成功（队长合上）时清掉：图纸回到“一切正常”，名牌写回圈名', async () => {
+test('出生成功（队长合上）时清掉：图纸回到“一切正常”，名牌前后都是圈名', async () => {
   const { kernel, store, agents } = await refusedTeam()
   try {
     // 配好模型之后：队长、队员一位一位生出来。
@@ -143,6 +150,7 @@ test('出生成功（队长合上）时清掉：图纸回到“一切正常”�
     await kernel.attachSession(team.captain!.id, 's-captain')
     for (const member of team.members) await kernel.attachSession(member.id, `s-${member.id}`)
     assert.equal(store.sheets.get(SPEC.id)!.birthRefused?.message, SAID.message, '队长合上之前它还在（队伍还没齐）')
+    assert.equal((await viewOf(kernel)).standingNotice?.reason, 'birth-refused', '说明也还在')
     await kernel.sealCaptain(SPEC.id)
     assert.equal(store.sheets.get(SPEC.id)!.birthRefused, undefined, '合上时清掉')
     assert.ok(!('birthRefused' in store.sheets.get(SPEC.id)!), '档案上这一位整个没了，不是留个空的')
@@ -150,8 +158,9 @@ test('出生成功（队长合上）时清掉：图纸回到“一切正常”�
     const view = await viewOf(kernel)
     assert.equal(view.sheet.status, 'idle')
     assert.notEqual(view.statusLine, SAID.message)
-    assert.equal(view.captain.name, domainName(store, `${SPEC.id}-captain`), '名牌写回圈名')
-    assert.equal(view.captain.name, '领袖', '变回用户原来看到的那块牌子')
+    assert.equal(view.standingNotice, undefined, '说明跟着原因一起没了：字段不在，不是留一句空的')
+    assert.equal(view.captain.name, domainName(store, `${SPEC.id}-captain`), '名牌是圈名')
+    assert.equal(view.captain.name, '领袖', '和被拒的时候是同一块牌子')
     assert.equal((await rowOf(kernel))?.counts.needsYou, 0)
     assert.equal(agents.sent, 0)
   } finally {
@@ -168,6 +177,7 @@ test('重开内核：原因还在（记在档案上，不只在内存里）；�
     await reopened.start()
     assert.deepEqual(store.sheets.get(SPEC.id)!.birthRefused, recorded, '重开之后原样在')
     assert.equal((await viewOf(reopened)).statusLine, SAID.message)
+    assert.deepEqual((await viewOf(reopened)).standingNotice, { reason: 'birth-refused', ...SAID }, '说明也还在（从档案上推出来的）')
     // 同两句再记一回（每次启动都会走到）：时刻不动、不重写。
     await reopened.noteBirthRefused(SPEC.id, SAID)
     assert.deepEqual(store.sheets.get(SPEC.id)!.birthRefused, recorded, '同两句不重写')
@@ -175,6 +185,7 @@ test('重开内核：原因还在（记在档案上，不只在内存里）；�
     await reopened.noteBirthRefused(SPEC.id, { ...SAID, whatYouCanDo: '去“设置 → 模型”里选一个' })
     assert.equal(store.sheets.get(SPEC.id)!.birthRefused?.whatYouCanDo, '去“设置 → 模型”里选一个', '第二句改了要换上新那句')
     assert.equal(refusal(await command(reopened, 'node.talk', { nodeId: reopened.teamOf(SPEC.id)!.captain!.id, text: '在吗' }))?.whatYouCanDo, '去“设置 → 模型”里选一个', '说话被拒回的是新的那句')
+    assert.equal((await viewOf(reopened)).standingNotice?.whatYouCanDo, '去“设置 → 模型”里选一个', '说明的第二行也换成新那句')
   } finally {
     reopened.dispose()
   }
@@ -190,6 +201,7 @@ test('没被拒的图纸不受影响：没有原因就是原来的样子', async
     const view = await viewOf(kernel)
     assert.equal(view.sheet.status, 'assembling')
     assert.notEqual(view.statusLine, SAID.message)
+    assert.equal(view.standingNotice, undefined, '没被拒就没有常驻说明')
     // 名牌写的是圈名：队长那个圈继承母体的圈，名字取母体那个（“领袖”），不是图纸名、也不是队长的名字。
     assert.equal(view.captain.name, domainName(store, `${SPEC.id}-captain`), '名牌写圈名')
     assert.notEqual(view.captain.name, SAID.message)

@@ -112,6 +112,22 @@ export const DeliveryViewSchema = z.object({
 })
 export type DeliveryView = z.infer<typeof DeliveryViewSchema>
 
+/**
+ * 图纸页页头正下方那条常驻说明（Athena 07 号定稿：第一行、第二行都是后台给的整句，界面照抄、不拼；
+ * 没有这一位，说明条自己消失）。两种来处，界面只认这一位在不在：
+ *   - `birth-refused`：这支队伍出生被拒。原因记在图纸档案上（`SheetRecord.birthRefused`，不在本契约里），
+ *     队长合上时清——清了这一位就没了；
+ *   - `node-problem`：有队员身上刚出过错、还没好。内核内存里的标记：它再动起来、说了话，或者（队长）被叫活时清。
+ */
+export const StandingNoticeSchema = z.object({
+  reason: z.enum(['birth-refused', 'node-problem']),
+  /** 第一行：现在怎么了。和底栏那一句（statusLine）是同一句。 */
+  message: z.string(),
+  /** 第二行：能照着做的一句。 */
+  whatYouCanDo: z.string().optional(),
+})
+export type StandingNotice = z.infer<typeof StandingNoticeSchema>
+
 export const SheetViewSchema = z.object({
   apiVersion: z.literal(API_VERSION),
   sheet: z.object({
@@ -125,6 +141,8 @@ export const SheetViewSchema = z.object({
   }),
   /** 底部状态栏那一句。后台生成的人话，界面不拼。 */
   statusLine: z.string(),
+  /** 页头下那条常驻说明；没有就整个没有（不是空串）。 */
+  standingNotice: StandingNoticeSchema.optional(),
   header: z.object({ name: z.string(), index: z.number().int(), total: z.number().int() }),
   /** 继承自母体的圈：最底层，实线带锁。 */
   inherited: z.array(z.lazy(() => DomainViewSchema)),
