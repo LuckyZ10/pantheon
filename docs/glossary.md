@@ -25,6 +25,7 @@ This table fixes one Chinese word and one English word for each idea in the prod
 | 回流 | flow back | 队伍踩过的坑、摸出的经验，去掉细节，回到母体。/ Pitfalls and lessons, details removed, flow back to the Mother. |
 | 通用能力 | shared ability | 每个项目都用得上的本事：会想、活在图纸上、会动手。/ Abilities every project needs: thinking, living on the blueprint, working by hand. |
 | 孵化 | incubate | 为一个项目生出它自己的队伍。/ Bring a project its own team into being. |
+| 上岗 | on duty | 后台真把一位队员建出来了，能干活、能听你说话；空闲是在岗上等着接活。/ The backend has really built a teammate; it can work and hear you. Idle is on duty and waiting for work. |
 | 上线 | go live | 上线后，别人就能用了。/ Once live, other people can use it. |
 
 ## 写句子的规矩 / Rules for sentences
