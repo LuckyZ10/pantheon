@@ -19,7 +19,7 @@ import { createDshAgents } from './agents.ts'
 import type { DshAgentRegistry, DshContext } from './dsh.ts'
 import { openPantheonStore } from './storage.ts'
 import { readRoster } from './roster.ts'
-import { buildMemberToolkits, installMemberSupport, MemberMounts, mountMember, unloadPantheon } from './tools.ts'
+import { buildMemberToolkits, installMemberSupport, MemberMounts, MemberToolFailures, mountMember, unloadPantheon } from './tools.ts'
 import { bootstrapTeam } from './team.ts'
 
 export const name = 'pantheon'
@@ -95,11 +95,14 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     const roster = readRoster(ctx, log)
     // 出生被搁下的队员（队长是接上来的 Bot、出生那一刻够不着）：适配层照它画“需要你”，bootstrapTeam 往里记。同一个集合。
     const heldBirths = new Set<string>()
+    // 接上来的队员身上工具没挂全的账：挂工具的往里记、挂上了划掉（tools.ts），status 读它、报给内核（agents.ts）。同一个，两边共用；只在内存里。
+    const toolFailures = new MemberToolFailures()
     const agents = createDshAgents({
       ctx,
       log,
       pending,
       heldBirths,
+      toolFailures,
       ...(config.modelRoute === undefined ? {} : { agentOptions: config.modelRoute }),
       ...(config.debug === true ? { debug: true } : {}),
       botSession: (botId) => roster.botSession(botId),
@@ -130,7 +133,7 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     // 所以自己记着，卸载时照账全卸（见下面 'pantheon: lifetime' 那一段）。
     const mounts = new MemberMounts(log)
     ledger = mounts
-    const mountOptions = { ctx, kernel: started, log, pending, toolkits, mounts }
+    const mountOptions = { ctx, kernel: started, log, pending, toolkits, mounts, failures: toolFailures }
     installMemberSupport(mountOptions)
     // 先把存着的东西读明白（游标、母体、索引、没办完的改动），再给活着的 agent 挂工具。
     // 插件重载时宿主里可能已经有活着的 agent：出生事件不会再发一遍，要在这里补挂一次。
@@ -146,7 +149,8 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     if (agentsService === undefined) log.warn('pantheon: this host shows no agent registry; tools will be mounted as agents are created')
     const live = agentsService?.list() ?? []
     for (const agent of live) mountMember(mountOptions, agent)
-    // 补挂落空不能不留痕：宿主里有几位活着的、我们给几位挂上了，写一行（挂不上 mountMember 会抛，进下面的 ready.catch）。
+    // 补挂落空不能不留痕：宿主里有几位活着的、我们给几位挂上了，写一行（万神殿自己生的挂不上，mountMember 会抛，进下面的 ready.catch；
+    // 接上来的队员挂不上不抛——出声但放行，图上记成“需要你”，这里如实不算在“挂上了”里）。
     log.info(`pantheon: tools mounted on ${live.filter((agent) => mounts.has(agent.id)).length} of ${live.length} live agent(s)`)
     await started.start()
     for (const listener of listeners) started.subscribe(listener)

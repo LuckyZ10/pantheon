@@ -21,6 +21,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { KernelError, type AgentPort, type AgentStatus, type ConversationMessage, type LoggerPort, type NodeRef } from '../../core/src/index.ts'
 import type { DshAgent, DshContentBlock, DshContext, DshMessage, DshSessionEvent } from './dsh.ts'
 import { ATTACHED_CAPTAIN_UNREACHABLE, ATTACHED_UNREACHABLE, BIRTH_HELD, BIRTH_REFUSED } from './phrases.ts'
+import type { ToolsIncomplete } from './tools.ts'
 
 /** 本事的逻辑名 → 宿主里实际注册的工具名（hypergraph-model §5：逻辑名和实际名要对一遍，缺的标“缺”）。 */
 const LOGICAL_TOOLS: Record<string, readonly string[]> = {
@@ -103,6 +104,11 @@ export interface DshAgentsOptions {
    * 出生那一刻够不着。同一个集合两边共用：调用方造一个，交给这里，也交给 bootstrapTeam。不给 ＝ 没有谁被搁下。
    */
   heldBirths?: Set<string>
+  /**
+   * 接上来的队员身上工具没挂全的账（tools.ts 的 MemberToolFailures：挂工具的往里记、挂上了划掉）。这里只读：status 报给内核，
+   * 图上才画得出“需要你”。调用方造一个，交给这里，也交给挂工具的。不给 ＝ 不报。
+   */
+  toolFailures?: { get(nodeId: string): ToolsIncomplete | undefined }
   /** 调试时把宿主里的原始错误写到控制台（人话仍然只给界面）。 */
   debug?: boolean
 }
@@ -432,7 +438,11 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
         if (now === undefined) return { live: false, running: false, unreachable: { ...unreachableOf(node) } }
         noteLocated(node, now)
         const attached = registry().get(now)
-        return { live: attached !== undefined, running: attached?.status === 'running' }
+        const live = { live: attached !== undefined, running: attached?.status === 'running' }
+        // 它身上万神殿的工具没挂全（挂的时候出了事、放行了，tools.ts）：照实说。活没活、忙不忙照旧按真的报——
+        // 它够得着，图上的话送得到，它本人照常能说；只是图上的活它接不了。
+        const toolsIncomplete = options.toolFailures?.get(node.nodeId)
+        return toolsIncomplete === undefined ? live : { ...live, toolsIncomplete: { ...toolsIncomplete } }
       }
       // 出生被搁下的队员（队长是接上来的 Bot、出生那一刻够不着，没人派它出来）：够不着，照实说——不说“还没出生，稍等”，
       // 等多久都不会自己出生。队长够不够得着分两句说：够不着，先照队长名牌上说的找队长；够得着了，重启一次插件它才再试。

@@ -74,6 +74,13 @@ export interface AgentStatus {
    * 找一位没出生的队员，是找不到的。一定和 unreachable 一起给。
    */
   held?: true
+  /**
+   * 接上来的队员（Bot 本人）身上，万神殿给它的工具没挂全（「七位接上图纸」步 2；Hermes 12-04 定：出声，但放行——
+   * 这位 Bot 是用户自己的，不能因为万神殿的工具挂不上，就让它叫不醒）。这两句说怎么回事，图上原样给用户看。
+   * 有它＝图上画成“需要你”；**可 live、running 照实报**——它够得着、收得到话、它本人照常能说，只是图上的活它接不了。
+   * 和 unreachable 不是一回事，不同时给：够不着的时候只说够不着（那是要紧的）。
+   */
+  toolsIncomplete?: { message: string; whatYouCanDo?: string }
 }
 
 /** 宿主那边的队员。 */

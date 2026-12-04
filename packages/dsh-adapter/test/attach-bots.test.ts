@@ -11,22 +11,26 @@
  * 队长找不到时图纸、名牌、底栏各写什么原句、开始不了一个字不记；混合队里队长找不到时队员的出生被搁下、重载一次才生；
  * 出生出来、此刻冷着的队员，队长找不到时跟它说话也回队长那两句。
  * 走出生那条真路的几条用 bootstrapped（账上先只搬进档案，再带着 team 配置装插件）。
+ * 最后六条（挂不上①–⑥）：接上来的队员身上万神殿的工具挂不上时，出声但放行（Hermes 12-04 定）——它照常活着、照常说话，
+ * 真话进过程记录，图上记成“需要你”；旧队伍（不带 botId）照旧抛。出事的三种造法是假宿主的 host.unmountable。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Kernel, createMemoryStore, type AgentPort, type TeamSpec } from '../../core/src/index.ts'
 import type { CommandReceipt, Conversation, SheetSummary, SheetView } from '../../contract/src/index.ts'
-import { MEMBER_TOOLS } from '../src/tools.ts'
+import { CAPTAIN_TOOLS, MEMBER_TOOLS } from '../src/tools.ts'
 import { inject } from '../src/index.ts'
 import { ROSTER_SERVICE } from '../src/roster.ts'
-import { ATTACHED_CAPTAIN_UNREACHABLE, ATTACHED_UNREACHABLE, BIRTH_HELD } from '../src/phrases.ts'
-import { fakeHost, fakeRoster, nodesOf, specWithBots, teamFile, type Born, type FakeHost } from './support/fake-host.ts'
+import { ATTACHED_CAPTAIN_TOOLS_INCOMPLETE, ATTACHED_CAPTAIN_UNREACHABLE, ATTACHED_TOOLS_INCOMPLETE, ATTACHED_UNREACHABLE, BIRTH_HELD } from '../src/phrases.ts'
+import { fakeHost, fakeRoster, nodesOf, specWithBots, teamFile, type Born, type FakeHost, type MountFault } from './support/fake-host.ts'
 
 const JIA = 'session-jia-1111'
 /** 队长和甲各自的 Bot 编号（和 specWithBots 里写的一样；只是测试里的字串，不是真编号）。 */
 const CAPTAIN = 'session-captain-0000'
 /** 万神殿自己那些工具，按名字排好序比（宿主 ToolsService 给的次序不作数）。 */
 const OURS = [...MEMBER_TOOLS].sort()
+/** 队长手里的那 11 个：队员那 6 个 + 队长那 5 个，同样按名字排好序比。 */
+const CAPTAIN_OURS = [...MEMBER_TOOLS, ...CAPTAIN_TOOLS].sort()
 
 /** 不说话的队员口子：只在往账里放队伍时用（内核启动需要它在）。 */
 function silentAgents(): AgentPort {
@@ -419,9 +423,9 @@ const recordOf = (store: Book, name: string): Record<string, unknown> | undefine
  * importTeam 见图纸已经有了就什么都不做，所以出生那几步看到的就是带 botId 的档案。
  * 宿主配了默认模型：要出生的队员才过得过第一步（没配模型被拒是另一回事，default-model 那组测试管）。
  * cold：装插件前先在宿主里铺下几段落了盘、没活着的会话（出生时要叫活队长的当前段）。
- * 回的 file 是 team 配置指向的那个文件：用完由调用方收尾（要重载插件的测试还得用它）。
+ * 回的 file 是 team 配置指向的那个文件：用完由调用方收尾（要重载插件的测试还得用它）；faults：装插件前先让哪几段挂不上工具（host.unmountable）——“第一次装插件那一刻就出事”是这么造的。
  */
-async function bootstrapped(config: { roster?: object; spec?: TeamSpec; cold?: string[] } = {}): Promise<{ host: FakeHost; store: Book; file: ReturnType<typeof teamFile> }> {
+async function bootstrapped(config: { roster?: object; spec?: TeamSpec; cold?: string[]; faults?: ReadonlyArray<readonly [sessionId: string, fault: MountFault]> } = {}): Promise<{ host: FakeHost; store: Book; file: ReturnType<typeof teamFile> }> {
   const spec = config.spec ?? specWithBots()
   const store = createMemoryStore()
   const seeder = new Kernel({ store, agents: silentAgents() })
@@ -432,6 +436,7 @@ async function bootstrapped(config: { roster?: object; spec?: TeamSpec; cold?: s
   host.defaults.selection = { provider: 'host-default', model: 'host-a' }
   if (config.roster !== undefined) host.provideRoster(config.roster)
   for (const id of config.cold ?? []) host.cold(id)
+  for (const [sessionId, fault] of config.faults ?? []) host.unmountable(sessionId, fault)
   const file = teamFile(spec)
   await host.load({ team: file.path })
   return { host, store, file }
@@ -678,5 +683,207 @@ test('A3⑦ 出生出来、此刻冷着的队员，队长是接上来的 Bot、�
     assert.equal(saidChanges(store).length, 1, '只有送到的那句记了账')
   } finally {
     await host.unload()
+  }
+})
+
+// ---------- 接上来的队员：工具挂不上时出声但放行（Hermes 12-04 定） ----------
+//
+// 以前挂不上就抛：agent/created 的监听一抛，这位 agent 的出生就失败。对万神殿自己生出来的队长那是对的（带着残缺工具活着比出生失败更坏）；
+// 可接上来的队员是用户自己的 Bot——那等于万神殿把用户的 Bot 弄醒了又弄哑。所以对带 botId 的改成：真话进过程记录、图上记成“需要你”、它照常活着。
+// 出事的三种造法在假宿主（host.unmountable）：没有工具服务、宿主收不了、收下了它却看不见。
+
+/** 总目录里这一张的那一行。 */
+const rowOfSheet = async (host: FakeHost): Promise<SheetSummary | undefined> => (await host.read<SheetSummary[]>('listSheets', {})).find((sheet) => sheet.id === 'demo')
+
+test('挂不上① 接上来的队员（甲）冷着，跟它说话那一刻万神殿的工具挂不上：它照样被叫活、话照样送到——不因万神殿的事让用户的 Bot 叫不醒；哪一样没挂上、宿主的原话在过程记录里，没有一句“挂上了”', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
+  const { host, store } = await attached({ roster })
+  try {
+    host.cold('sess-jia-now')
+    host.unmountable('sess-jia-now', 'register-throws')
+    const receipt = await talk(host, jiaId(store), '在吗')
+    assert.equal(receipt.ok, true, JSON.stringify(receipt))
+    assert.deepEqual(host.woke, ['sess-jia-now'], '它被叫活了')
+    assert.deepEqual(host.saidOf('sess-jia-now'), [{ by: 'user', text: '[对话] 在吗' }], '话落在它当前这一段')
+    assert.equal(saidChanges(store).length, 1, '话送到了：账上记下“你说了这句”')
+    const agent = host.live.get('sess-jia-now')
+    assert.ok(agent !== undefined, '它活着')
+    assert.deepEqual(host.names(agent), [], '它手里一个万神殿的工具都没有——没留半套')
+    // 真话只有一行：哪位（队员编号、Bot 编号）、哪一段、哪一样没挂上、宿主的原话，和“放行了”这个决定。
+    // 不是“挂不上”原来那一行的样子——那一行是往上抛之前留的，这里不抛，所以不该有。
+    const failures = host.lines.filter((line) => line.includes('could not mount'))
+    assert.equal(failures.length, 1, `只留一行；实际：\n${host.lines.join('\n')}`)
+    assert.match(failures[0]!, new RegExp(`^error pantheon: could not mount tools on attached teammate ${jiaId(store)} \\(bot ${JIA}\\) in session sess-jia-now \\(worker\\); left as it is so the bot stays usable, the blueprint shows it as needing you: Error: pantheon: could not register tool "hand_over" on sess-jia-now \\(worker\\): Error: the host refused to register a tool on this agent`))
+    assert.equal(host.lines.filter((line) => line.includes('could not mount tools on sess-jia-now:')).length, 0, '没有“往上抛之前”的那一行')
+    assert.equal(host.lines.filter((line) => /pantheon: mounted \d+ tools on sess-jia-now/.test(line)).length, 0, '没有一句“挂上了”')
+  } finally {
+    await host.unload()
+  }
+})
+
+test('挂不上② 看得出：甲的工具挂不上，名牌“需要你”写那一句、图纸“需要你”、底栏另数一句“接不了图上的活”且不写“一切正常”、总目录“需要我”数上它，队长名牌还是圈名；它换了段、挂上了，图上自己复原', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
+  const { host } = await attached({ roster })
+  try {
+    host.born('sess-captain-now')
+    const plate = (await viewOf(host)).captain.name
+    host.unmountable('sess-jia-now', 'no-tools')
+    const jia = host.born('sess-jia-now')
+    assert.deepEqual(host.names(jia), [])
+    let view = await viewOf(host)
+    assert.deepEqual(await badgeOf(host, '甲'), { state: 'needs-you', label: '需要你', note: ATTACHED_TOOLS_INCOMPLETE.message })
+    assert.equal(view.sheet.status, 'needs-you')
+    assert.equal(view.statusLine, '1 位队员接不了图上的活，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
+    assert.equal(view.captain.name, plate, '队长名牌还是圈名')
+    let row = await rowOfSheet(host)
+    assert.equal(row?.status, 'needs-you')
+    assert.equal(row?.counts.needsYou, 1, '总目录的“需要我”数上它')
+    // 这一种的真话：它的 ctx 里没有工具服务
+    assert.match(host.lines.join('\n'), /could not mount tools on attached teammate .* in session sess-jia-now \(worker\); .*this agent's ctx has no tools service/)
+    // 技术原因不上图：名牌那一句里没有英文、没有那串编号
+    assert.doesNotMatch(ATTACHED_TOOLS_INCOMPLETE.message, /[A-Za-z_]{3,}/)
+    // 它换了一段（压缩一次换一个）：新段挂上了，图上自己复原，不用重启
+    roster.bots.set(JIA, 'sess-jia-third')
+    roster.sessions.set('sess-jia-third', JIA)
+    const third = host.born('sess-jia-third')
+    assert.deepEqual([...host.names(third)].sort(), OURS)
+    assert.ok(host.lines.includes('info pantheon: mounted 6 tools on sess-jia-third (worker)'), '挂上了照旧留一行')
+    view = await viewOf(host)
+    assert.deepEqual(await badgeOf(host, '甲'), { state: 'idle', label: '空闲', note: '等着接活' }, '名牌复原')
+    assert.equal(view.sheet.status, 'idle')
+    assert.equal(view.statusLine, '一切正常 · 3 位队员等着接活 · 继承 3 个圈', '底栏复原，一句不多')
+    row = await rowOfSheet(host)
+    assert.equal(row?.counts.needsYou, 0)
+  } finally {
+    await host.unload()
+  }
+})
+
+test('挂不上③ 队长挂不上：底栏点名“队长派不了活”、队长名牌写队长那一句（不写圈名，和“队长找不到”同一个做法）；它本人照常能说话、开始不挡；队长和队员都没挂上时合成一句，总目录数两件', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
+  const { host, store } = await attached({ roster })
+  try {
+    host.born('sess-jia-now')
+    host.unmountable('sess-captain-now', 'invisible')
+    // 它的出生没失败（这一句要是抛了，就是万神殿把用户的 Bot 弄醒了又弄哑）
+    const captain = host.born('sess-captain-now')
+    assert.deepEqual(host.names(captain), [], '收下了却看不见：不算挂上，半套也不留')
+    let view = await viewOf(host)
+    assert.equal(view.captain.name, ATTACHED_CAPTAIN_TOOLS_INCOMPLETE.message, '队长名牌写那句“现在怎么了”，不写圈名')
+    assert.equal(view.sheet.status, 'needs-you')
+    assert.equal(view.statusLine, '队长派不了活，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
+    // 它本人照常能用：用户在图上跟队长说话，话送到它手里——这就是放行的理由
+    const receipt = await talk(host, idOf(store, '队长'), '在吗')
+    assert.equal(receipt.ok, true, JSON.stringify(receipt))
+    assert.deepEqual(host.saidOf('sess-captain-now').filter((line) => line.by === 'user').map((line) => line.text), ['[对话] 在吗'], '话落在队长手里')
+    // 已知的限制（交回里说了）：队长派不了活，“试一次”不挡——挡不挡是另一件要定的事
+    assert.equal(view.canRun, true)
+    assert.match(host.lines.join('\n'), /could not mount tools on attached teammate .* in session sess-captain-now \(captain\); .*mounted tools on sess-captain-now \(captain\) but 11 of 11 are not visible there: hand_over, raise_issue, agree, negotiation_status, ack_annotation, resolve_annotation, task_assign, task_status, decide_negotiation, captain_load, escalate_load/)
+    // 甲也没挂上：合成一句；总目录两件
+    host.unmountable('sess-jia-now', 'no-tools')
+    host.born('sess-jia-now')
+    view = await viewOf(host)
+    assert.equal(view.statusLine, '队长和另 1 位队员接不了图上的活，需要你看一眼 · 1 位队员等着接活 · 继承 3 个圈')
+    assert.equal((await rowOfSheet(host))?.counts.needsYou, 2)
+  } finally {
+    await host.unload()
+  }
+})
+
+test('挂不上④ 它一直活着、挂得好好的，宿主那边后来才出事，这时把万神殿关掉再打开（重载时给活着的补挂）：挂不上，插件照常起来（以前这一抛让整块插件起不来）、那一行如实少数一位、图上记成“需要你”；宿主那边好了、再关开一次，它就挂上了', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
+  const { host } = await attached({ roster })
+  try {
+    host.born('sess-captain-now')
+    host.born('sess-jia-now')
+    assert.deepEqual([...host.names(host.live.get('sess-jia-now')!)].sort(), OURS, '出事之前：挂得好好的')
+    // 后来才出事（比如用户改了 DS Bot 的配置，拒了万神殿的一个工具名）
+    host.unmountable('sess-jia-now', 'register-throws')
+    await host.unload()
+    const before = host.lines.length
+    await host.load()
+    const after = host.lines.slice(before)
+    assert.ok(after.includes('info pantheon: kernel ready'), `插件该照常起来；实际：\n${after.join('\n')}`)
+    assert.ok(after.includes('info pantheon: tools mounted on 1 of 2 live agent(s)'), `补挂那一行如实少数一位；实际：\n${after.join('\n')}`)
+    assert.equal(after.filter((line) => line.includes('could not start')).length, 0, '没有“起不来”那一行')
+    // 真话在：哪位、哪一样没挂上、宿主的原话，和放行这个决定；只有一行
+    const failures = after.filter((line) => line.includes('could not mount tools on attached teammate'))
+    assert.equal(failures.length, 1, `只留一行；实际：\n${after.join('\n')}`)
+    assert.match(failures[0]!, /could not mount tools on attached teammate .* in session sess-jia-now \(worker\); left as it is so the bot stays usable.*could not register tool "hand_over" on sess-jia-now \(worker\): Error: the host refused to register a tool on this agent/)
+    assert.equal(after.filter((line) => /pantheon: mounted \d+ tools on sess-jia-now/.test(line)).length, 0, '没有一句说它“挂上了”')
+    assert.deepEqual(await badgeOf(host, '甲'), { state: 'needs-you', label: '需要你', note: ATTACHED_TOOLS_INCOMPLETE.message })
+    assert.equal((await viewOf(host)).statusLine, '1 位队员接不了图上的活，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
+    // 宿主那边好了：再关开一次，活着的它就挂上了，图上复原
+    host.unmountable('sess-jia-now', undefined)
+    await host.unload()
+    await host.load()
+    assert.deepEqual([...host.names(host.live.get('sess-jia-now')!)].sort(), OURS)
+    assert.ok(host.lines.includes('info pantheon: tools mounted on 2 of 2 live agent(s)'), '这一回两位都挂上了')
+    const view = await viewOf(host)
+    assert.deepEqual(await badgeOf(host, '甲'), { state: 'idle', label: '空闲', note: '等着接活' })
+    assert.equal(view.statusLine, '一切正常 · 3 位队员等着接活 · 继承 3 个圈')
+  } finally {
+    await host.unload()
+  }
+})
+
+test('挂不上⑤ 旧队伍原行为一个字不变：乙是万神殿自己生出来的（不带 botId），工具挂不上照旧抛出去（出生失败）、过程记录里是原来那一行；图上不记“接不了图上的活”', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
+  const { host } = await attached({ roster })
+  try {
+    const lineBefore = (await viewOf(host)).statusLine
+    host.unmountable(YI_SESSION, 'register-throws')
+    assert.throws(() => host.born(YI_SESSION), /the host refused to register a tool on this agent/, '出生这一下要抛出去（上面①没抛，才说明放行是只对接上来的）')
+    const failures = host.lines.filter((line) => line.includes('could not mount'))
+    assert.equal(failures.length, 1, `只留原来那一行；实际：\n${host.lines.join('\n')}`)
+    assert.match(failures[0]!, /^error pantheon: could not mount tools on sess-yi: Error: pantheon: could not register tool "hand_over" on sess-yi \(worker\): Error: the host refused to register a tool on this agent/)
+    assert.equal(host.lines.filter((line) => line.includes('attached teammate')).length, 0, '没有一句是冲着“接上来的队员”说的')
+    assert.deepEqual(await badgeOf(host, '乙'), { state: 'idle', label: '空闲', note: '等着接活' }, '图上不记这一笔')
+    assert.equal((await viewOf(host)).statusLine, lineBefore)
+  } finally {
+    await host.unload()
+  }
+})
+
+test('挂不上⑥ 第一次装插件那一刻就出事（风险 1 的原型：接上来的队长被叫活时，宿主拒了万神殿的一个工具名）：插件照常起来、队伍照样合上、要出生的乙照旧出生（以前这一抛让整块插件起不来，一张图都打不开）；图上点名队长、名牌写那一句；宿主那边好了、重载一次就复原', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
+  // bootstrapped 里装插件那一句要回 200 才走得下去：以前这里就是 500（反向验证里把放行拿掉，挂的正是这一句）
+  const { host, store, file } = await bootstrapped({ roster, cold: ['sess-captain-now'], faults: [['sess-captain-now', 'register-throws']] })
+  try {
+    assert.ok(host.lines.includes('info pantheon: kernel ready'), '插件起来了')
+    assert.equal(host.lines.filter((line) => line.includes('could not start')).length, 0, '没有“起不来”那一行')
+    // 它本人是好的：叫活了、用户跟它说话送得到；要出生的乙照旧由它派出来（派活走的是会话控制器，不用它手里的工具）
+    assert.ok(host.woke.includes('sess-captain-now'), '冷着的队长叫活了')
+    assert.equal(host.activated.length, 1, '乙照旧出生一次')
+    const said = await talk(host, idOf(store, '队长'), '在吗')
+    assert.equal(said.ok, true, JSON.stringify(said))
+    assert.deepEqual(host.saidOf('sess-captain-now').filter((line) => line.by === 'user').map((line) => line.text), ['[对话] 在吗'], '话落在队长手里')
+    // 它手里一个万神殿的工具都没有（没留半套）；乙（万神殿自己生的）手里是整一套
+    assert.deepEqual(host.names(host.live.get('sess-captain-now')!), [])
+    assert.deepEqual([...host.names(host.live.get(host.activated[0]!.sessionId)!)].sort(), OURS, '乙的 6 个都在')
+    // 图上说得出：队伍合上了、点名队长、名牌写那一句、总目录数上它
+    let view = await viewOf(host)
+    assert.equal(view.sheet.assembling, false, '队伍照样合上')
+    assert.equal(view.sheet.status, 'needs-you')
+    assert.equal(view.statusLine, '队长派不了活，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
+    assert.equal(view.captain.name, ATTACHED_CAPTAIN_TOOLS_INCOMPLETE.message, '队长名牌写那一句')
+    const row = await rowOfSheet(host)
+    assert.equal(row?.status, 'needs-you')
+    assert.equal(row?.counts.needsYou, 1)
+    // 真话在过程记录里：哪位、哪一段、哪一样没挂上、宿主的原话
+    assert.match(host.lines.join('\n'), /error pantheon: could not mount tools on attached teammate .* in session sess-captain-now \(captain\); left as it is so the bot stays usable.*could not register tool "hand_over" on sess-captain-now \(captain\): Error: the host refused to register a tool on this agent/)
+    // 宿主那边好了：照名牌上说的，把万神殿关掉再打开——活着的它就挂上了，图上复原
+    host.unmountable('sess-captain-now', undefined)
+    await host.unload()
+    const before = host.lines.length
+    await host.load({ team: file.path })
+    assert.ok(host.lines.slice(before).includes('info pantheon: tools mounted on 2 of 2 live agent(s)'), '活着的两位（队长、乙）都挂上了')
+    assert.deepEqual([...host.names(host.live.get('sess-captain-now')!)].sort(), CAPTAIN_OURS, '队长手里是它那 11 个')
+    view = await viewOf(host)
+    assert.equal(view.captain.name, '领袖', '队长名牌回到圈名')
+    assert.equal(view.statusLine, '一切正常 · 3 位队员等着接活 · 继承 3 个圈')
+    assert.equal((await rowOfSheet(host))?.counts.needsYou, 0)
+  } finally {
+    await release({ host, file })
   }
 })

@@ -71,6 +71,11 @@ export interface DerivedNode {
    * 底栏把两种分开数，有哪一种都不写“一切正常”。
    */
   unreachable?: 'lost' | 'held'
+  /**
+   * 这位队员够得着，可它身上万神殿的工具没挂全（只有接上来的 Bot 会这样：挂的时候出了事，放行了）。
+   * 图上照画“需要你”；底栏另数一句，不和“找不到”混在一起——找得到、说得上话，只是接不了图上的活。
+   */
+  toolsIncomplete?: true
 }
 
 export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecord): DerivedNode {
@@ -79,6 +84,9 @@ export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecor
   // 够不着的队员排在最前面（仅次于“不在了”）：它什么都收不到，画成“在商量 / 在改 / 在干活 / 等着接活”都是骗人。
   // 暂停的图纸上也照画，和“商量了太多轮”一个待遇——暂停解决不了它，底栏和名牌得让你看见。
   if (status.unreachable !== undefined) return { state: 'needs-you', note: status.unreachable.message, unreachable: status.held === true ? 'held' : 'lost' }
+  // 工具没挂全的（接上来的 Bot 本人）：也照画“需要你”，也排在暂停前面——暂停解决不了它。
+  // 可它够得着，和上面那种分开记（底栏另数一句）：照着“找不到”去找一位说得上话的队员，是白找。
+  if (status.toolsIncomplete !== undefined) return { state: 'needs-you', note: status.toolsIncomplete.message, toolsIncomplete: true }
   if (sheet.paused) return { state: 'paused', note: '你让它先停着，随时可以继续' }
   const negotiations = ctx.negotiationsOf(sheet.id).filter((n) => n.parties.includes(node.id))
   if (negotiations.some((n) => n.status === 'escalated')) return { state: 'needs-you', note: '商量了太多轮没谈拢，请你定' }
@@ -259,6 +267,10 @@ export function statusLineOf(ctx: ViewContext, sheet: SheetRecord): string {
   const lostOnes = nodes.filter((_n, i) => derived[i]?.unreachable === 'lost')
   const held = nodes.filter((_n, i) => derived[i]?.unreachable === 'held').length
   const lost = lostOnes.length
+  // 工具没挂全的（接上来的 Bot 本人，挂的时候出了事、放行了）另数一句：它不是“找不到”——找得到、说得上话，只是接不了图上的活。
+  // 队长没挂上时点名说队长，和“找不到”同一条理由：树根和一位队员不是一回事，用户要一眼分得清。
+  const untooledOnes = nodes.filter((_n, i) => derived[i]?.toolsIncomplete === true)
+  const untooled = untooledOnes.length
   const negotiating = ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'open' || n.status === 'escalated').length
   const needs = ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length
   const working = count('working') + count('fixing')
@@ -268,10 +280,12 @@ export function statusLineOf(ctx: ViewContext, sheet: SheetRecord): string {
   if (lostOnes.some((n) => n.kind === 'captain')) parts.push(lost > 1 ? `队长和另 ${lost - 1} 位队员找不到，需要你看一眼` : '队长找不到，需要你看一眼')
   else if (lost > 0) parts.push(`${lost} 位队员找不到，需要你看一眼`)
   if (held > 0) parts.push(`${held} 位队员还没出生`)
+  if (untooledOnes.some((n) => n.kind === 'captain')) parts.push(untooled > 1 ? `队长和另 ${untooled - 1} 位队员接不了图上的活，需要你看一眼` : '队长派不了活，需要你看一眼')
+  else if (untooled > 0) parts.push(`${untooled} 位队员接不了图上的活，需要你看一眼`)
   if (needs > 0) parts.push(`需要你定 ${needs} 件事`)
   if (negotiating > 0) parts.push(`正在商量 ${negotiating} 件事，不用你管`)
   if (working > 0) parts.push(`${working} 位队员正在工作`)
-  if (lost === 0 && held === 0 && needs === 0 && negotiating === 0 && working === 0) parts.push('一切正常')
+  if (lost === 0 && held === 0 && untooled === 0 && needs === 0 && negotiating === 0 && working === 0) parts.push('一切正常')
   if (idle > 0) parts.push(`${idle} 位队员等着接活`)
   parts.push(`继承 ${inherited} 个圈`)
   return parts.join(' · ')
@@ -455,10 +469,12 @@ export function projectSheet(ctx: ViewContext, sheetId: string): SheetView | und
   // 契约线上一个字段不加：还是那个 name，只是此刻它该说的是这句。
   if (sheet.birthRefused !== undefined && captain.ownerId !== undefined) captain.name = sheet.birthRefused.message
   // 队长此刻够不着（接上来的 Bot 找不到它现在的对话，A3）：同一个做法——名牌不写圈名，写那句“现在怎么了”。
+  // 队长身上万神殿的工具没挂全（挂的时候出了事、放行了）：也是——它够得着、说得上话，可派不了活；底栏只点得到“队长”，
+  // 为什么、怎么办得写在名牌上，不然用户照着底栏去看，看到的还是个圈名。
   if (sheet.birthRefused === undefined && captain.ownerId !== undefined) {
     const node = ctx.store.nodes.get(captain.ownerId)
     const derived = node === undefined ? undefined : deriveNode(ctx, sheet, node)
-    if (derived?.unreachable === 'lost') captain.name = derived.note
+    if (derived?.unreachable === 'lost' || derived?.toolsIncomplete === true) captain.name = derived.note
   }
   const status = deriveSheetStatus(ctx, sheet)
   const nodes = ctx.nodesOf(sheet.id)
@@ -516,7 +532,8 @@ export function projectSummary(ctx: ViewContext, sheet: SheetRecord): SheetSumma
       negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'open' || n.status === 'escalated').length,
       // 出生被拒也算一件“需要我”的事：它等的是用户去配模型，没有别人能替他做。
       // 够不着的队员（接上的 Bot 找不到它现在的对话）、出生被搁下的队员同理，一位一件：等的是用户去看它为什么找不到 / 去把队长找回来。
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (sheet.birthRefused !== undefined ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0) + derived.filter((d) => d.unreachable !== undefined).length,
+      // 工具没挂全的队员（接上的 Bot 本人）也是一位一件：等的是用户把插件关掉再打开，给它再挂一次。
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (sheet.birthRefused !== undefined ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0) + derived.filter((d) => d.unreachable !== undefined).length + derived.filter((d) => d.toolsIncomplete === true).length,
       freshLessons: 0,
       pendingPits: annotations.filter((a) => a.kind === 'pit' && a.status === 'open').length,
     },

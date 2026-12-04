@@ -414,6 +414,36 @@ test('挂到一半失败：这一轮已经挂上的卸回去，不留半套，�
   assert.equal(r.log.lines.filter((line) => line.includes('mounted 11')).length, 0)
 })
 
+test('放行只放“挂工具这一步”：认人那一步出的错照旧往上走——不留“挂不上”的话，也不记“工具没挂全”', async () => {
+  const r = await rig()
+  // 只有认人这一个成员出事，别的是真的（挂工具那一步根本没走到）
+  const broken = { ...r.kernel, nodeOfSession: () => { throw new Error('the index is broken') } }
+  const noted: unknown[] = []
+  const options = {
+    ...r.mountOptions(),
+    kernel: broken as unknown as Kernel,
+    failures: { note: (...args: unknown[]) => { noted.push(args) }, clear: () => {}, get: () => undefined },
+  }
+  const agent = r.agent('s-captain')
+  assert.throws(() => mountMember(options, agent), /the index is broken/)
+  assert.deepEqual(r.log.lines, [], '没走到挂工具，不留“挂不上”的话')
+  assert.deepEqual(noted, [], '不记“工具没挂全”：那不是这件事')
+  assert.deepEqual(r.visible(agent), HOST_TOOLS)
+})
+
+test('刚出生、还没记进档案的队员（在 pending 里认出来的都是万神殿自己生的）：工具挂不上照旧抛——不在放行之列', async () => {
+  const r = await rig({ attach: false })
+  const noted: unknown[] = []
+  r.pending.set('s-captain-new', r.kernel.teamOf('demo')!.captain!.id)
+  const captain = r.agent('s-captain-new', bareCtx())
+  assert.throws(
+    () => mountMember({ ...r.mountOptions(), failures: { note: (...args: unknown[]) => { noted.push(args) }, clear: () => {}, get: () => undefined } }, captain),
+    /cannot mount tools on s-captain-new \(captain\): this agent's ctx has no tools service/,
+  )
+  assert.deepEqual(r.log.lines, [])
+  assert.deepEqual(noted, [])
+})
+
 /**
  * 插件卸载走的那个函数。index.ts 的 'pantheon: lifetime' 里只有一句——把账、内核、储物柜交给它——所以次序和出错怎么办都在这里管。
  */

@@ -20,6 +20,9 @@
  *   ⑨ 队长找不到那一相：图纸“需要你”、队长名牌写那一句、底栏点名队长、开始的按钮暗着；找回来了全复原；
  *   ⑩ 出生被搁下的队员（口子说 held）：名牌照旧“需要你”，底栏另数一句“还没出生”，不和“找不到”混在一起；
  *   ⑪ 内核每一处送话都经 refOf（Theseus 步 1 清单②那 21 处）。
+ * 工具挂不上时出声但放行（Hermes 12-04 定），内核这一侧，在文件最后：
+ *   ⑫ 接上来的队员身上工具没挂全（口子说 toolsIncomplete）：画成“需要你”，底栏另数一句、不和“找不到”混在一起；队长没挂全时名牌写队长那一句；
+ *   ⑬ 图纸暂停着也照画。
  * 「这个 Bot 现在住哪」（botSession）内核没有读它的地方，这里不验——那是适配层的事（适配层 test/attach-bots.test.ts）。
  */
 import assert from 'node:assert/strict'
@@ -185,24 +188,32 @@ const LOST = { message: '找不到「甲」现在的聊天', whatYouCanDo: '去�
 const CAPTAIN_LOST = { message: '找不到「队长」现在的聊天', whatYouCanDo: '去对话列表里点开队长一次' } as const
 /** 出生被搁下的队员那一句（适配层 BIRTH_HELD 的测试版）。 */
 const HELD = '还没出生：队长找不到，没人派它出来'
+/** 接上来的队员身上工具没挂全那两句（适配层 ATTACHED_TOOLS_INCOMPLETE 的测试版）；队长那两句同上。 */
+const SHORT = { message: '这位队员接不了图上的活', whatYouCanDo: '把插件关掉再打开' } as const
+const CAPTAIN_SHORT = { message: '队长派不了活', whatYouCanDo: '把插件关掉再打开' } as const
 
 /**
  * 说得出“够不着”的队员口子：lost 里记着 Bot 编号的队员，status 回 unreachable（带着那两句）；held 里记着队员编号的，
- * status 回 unreachable 带 held（还没出生、出生被搁下——适配层 heldBirths 那一句）；还记下 send 收到的每一位（NodeRef）。
+ * status 回 unreachable 带 held（还没出生、出生被搁下——适配层 heldBirths 那一句）；short 里记着队员编号的，
+ * status 回 toolsIncomplete（接上来的 Bot 本人，工具没挂全、放行了——活没活照实说）；还记下 send 收到的每一位（NodeRef）。
  */
-function reachAgents(): AgentPort & { lost: Map<string, { message: string; whatYouCanDo?: string }>; held: Set<string>; refs: NodeRef[] } {
+function reachAgents(): AgentPort & { lost: Map<string, { message: string; whatYouCanDo?: string }>; held: Set<string>; short: Map<string, { message: string; whatYouCanDo?: string }>; refs: NodeRef[] } {
   const self = {
     sent: 0,
     /** Bot 编号 → 此刻够不着时口子说的那两句。 */
     lost: new Map<string, { message: string; whatYouCanDo?: string }>(),
     /** 出生被搁下的队员编号。 */
     held: new Set<string>(),
+    /** 队员编号 → 它身上工具没挂全时口子说的那两句。 */
+    short: new Map<string, { message: string; whatYouCanDo?: string }>(),
     refs: [] as NodeRef[],
     async send(node: NodeRef) { self.sent += 1; self.refs.push(node); return { messageId: `m${self.sent}` } },
     status(node: NodeRef): AgentStatus {
       const lost = node.botId === undefined ? undefined : self.lost.get(node.botId)
       if (lost !== undefined) return { live: false, running: false, unreachable: lost }
       if (self.held.has(node.nodeId)) return { live: false, running: false, unreachable: { message: HELD }, held: true }
+      const short = self.short.get(node.nodeId)
+      if (short !== undefined) return { live: true, running: false, toolsIncomplete: short }
       return { live: true, running: false }
     },
     // 有 spawn：不然 node.add 第一步就回“还没做好”，守不到它那道闸（A3）。这两组测试里没人真出生。
@@ -507,4 +518,68 @@ test('⑪ Theseus 清单②：内核每一处送话都经 refOf——botId 带�
   const viaRef = source.match(/agents\.send\(refOf\(/g)?.length ?? 0
   assert.ok(sends > 0, '内核里该有送话的地方（这个数是 0 说明这条测试读错了文件）')
   assert.equal(viaRef, sends, `共 ${sends} 处 agents.send，其中 ${viaRef} 处第一个参数是 refOf(...)；别的那几处要改成 refOf，不然带 botId 的队员认不出来`)
+})
+
+test('⑫ 接上来的队员身上工具没挂全（口子说 toolsIncomplete）：名牌“需要你”写那一句、图纸“需要你”、底栏另数一句——不和“找不到”混在一起，也不写“一切正常”；总目录数上它；队长没挂全时底栏点名队长、队长名牌写队长那一句；补上了就回到原样', async () => {
+  const agents = reachAgents()
+  const { kernel, captain, jia, yi } = await team(undefined, { agents })
+  await kernel.sealCaptain(SPEC.id)
+  try {
+    assert.equal((await viewOf(kernel)).statusLine, '一切正常 · 3 位队员等着接活 · 继承 3 个圈')
+    assert.equal((await rowOf(kernel))?.counts.needsYou, 0)
+    // 队长名牌本来是圈名
+    const plate = (await viewOf(kernel)).captain.name
+    assert.notEqual(plate, CAPTAIN_SHORT.message)
+    // 甲的工具没挂全
+    agents.short.set(jia.id, SHORT)
+    let view = await viewOf(kernel)
+    assert.equal(view.sheet.status, 'needs-you')
+    assert.deepEqual(view.nodes.find((n) => n.id === jia.id)?.badge, { state: 'needs-you', label: '需要你', note: SHORT.message })
+    assert.equal(view.nodes.find((n) => n.id === yi.id)?.badge.state, 'idle', '别的队员照旧')
+    assert.equal(view.statusLine, '1 位队员接不了图上的活，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
+    assert.equal((await rowOf(kernel))?.status, 'needs-you')
+    assert.equal((await rowOf(kernel))?.counts.needsYou, 1, '总目录的“需要我”数上它')
+    // 它够得着：这一笔不挡开始（挡不挡是另一件要定的事，记在 docs/handoff/w291-conclusion.md 的“要先定的”里）
+    assert.equal(view.canRun, true)
+    // 队长也没挂全：底栏点名队长；队长的名牌写队长那一句、不写圈名（和“找不到”同一个做法——名牌是用户看“现在怎么了”的地方；
+    // 底栏只点得到“队长”，为什么、怎么办得在名牌上）
+    agents.short.set(captain.id, CAPTAIN_SHORT)
+    view = await viewOf(kernel)
+    assert.equal(view.statusLine, '队长和另 1 位队员接不了图上的活，需要你看一眼 · 1 位队员等着接活 · 继承 3 个圈')
+    assert.equal((await rowOf(kernel))?.counts.needsYou, 2)
+    assert.equal(view.captain.name, CAPTAIN_SHORT.message, '队长名牌写那一句，不写圈名')
+    // 和“找不到”“还没出生”同在一张图上：三截分开说，各数各的
+    agents.lost.set(JIA_BOT, LOST)
+    agents.held.add(yi.id)
+    view = await viewOf(kernel)
+    assert.equal(view.statusLine, '1 位队员找不到，需要你看一眼 · 1 位队员还没出生 · 队长派不了活，需要你看一眼 · 继承 3 个圈')
+    assert.equal((await rowOf(kernel))?.counts.needsYou, 3)
+    // 补上了：回到原样，一句不多
+    agents.short.clear()
+    agents.lost.clear()
+    agents.held.clear()
+    assert.equal((await viewOf(kernel)).statusLine, '一切正常 · 3 位队员等着接活 · 继承 3 个圈')
+    assert.equal((await rowOf(kernel))?.counts.needsYou, 0)
+    assert.equal((await viewOf(kernel)).captain.name, plate, '队长名牌回到圈名')
+  } finally {
+    kernel.dispose()
+  }
+})
+
+test('⑬ 工具没挂全的队员，图纸暂停着也照画——暂停解决不了它；别的队员还是“暂停”', async () => {
+  const agents = reachAgents()
+  const { kernel, store, jia, yi } = await team(undefined, { agents })
+  await kernel.sealCaptain(SPEC.id)
+  try {
+    await store.sheets.update(SPEC.id, (s) => ({ ...s, paused: true }))
+    agents.short.set(jia.id, SHORT)
+    const view = await viewOf(kernel)
+    assert.equal(view.sheet.status, 'needs-you', '暂停的图纸上还是“需要你”')
+    assert.deepEqual(view.nodes.find((n) => n.id === jia.id)?.badge, { state: 'needs-you', label: '需要你', note: SHORT.message })
+    assert.equal(view.nodes.find((n) => n.id === yi.id)?.badge.state, 'paused', '乙照旧是“暂停”')
+    // 暂停的图纸本来就不写“等着接活”；只多出“接不了图上的活”这一截
+    assert.equal(view.statusLine, '1 位队员接不了图上的活，需要你看一眼 · 继承 3 个圈')
+  } finally {
+    kernel.dispose()
+  }
 })

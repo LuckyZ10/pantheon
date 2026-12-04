@@ -58,6 +58,12 @@ export interface Followup {
 }
 
 /**
+ * 让一位 agent 的 ctx 里，工具服务出哪一种事（万神殿给它挂工具时挂不上；test/tools-mount.test.ts 里那三种的假宿主版）：
+ *   'no-tools'：它的 ctx 里没有工具服务；'register-throws'：工具服务收不了（register 一调就抛）；'invisible'：收下了、它却看不见。
+ */
+export type MountFault = 'no-tools' | 'register-throws' | 'invisible'
+
+/**
  * 假名单：DS Bot 的 dsBotRoster 的最小形状（两个方向）。`fallbackToSelf` 照 DS Bot 0.4.3 的 chatOf——
  * 查不到当前段时回 Bot 编号本身，不是空（store.js:1042）。万神殿不认这种回法，测试靠它验。
  */
@@ -114,6 +120,12 @@ export interface FakeHost {
   readonly woke: string[]
   /** 这位 agent 此刻看得见的工具名。 */
   names(agent: DshAgent): string[]
+  /**
+   * 让这个会话的 agent 成了「万神殿挂不上工具」的：只把它 ctx 里的工具服务换成出事的那种，别的不动。
+   * 这个会话的 agent 什么时候造出来都算（born、会话控制器叫活）；已经活着的也算——照「它一直活着、宿主那边后来才出事」，
+   * 比如用户改了 DS Bot 的配置、又把万神殿关掉再打开。给 undefined ＝ 修好（立刻复原）。
+   */
+  unmountable(sessionId: string, fault: MountFault | undefined): void
   /** 别的插件（DS Bot）造了一位活着的 agent：进注册表、广播 agent/created。 */
   born(sessionId: string): DshAgent
   /** 一段落了盘、没活着的会话（会话控制器叫得活的那种）。 */
@@ -186,6 +198,23 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
    */
   const bases = new Map<string, { status: 'idle' | 'running' }>()
 
+  /** 哪些会话的 agent 挂不上工具（host.unmountable 记的），出的是哪一种事。 */
+  const mountFaults = new Map<string, MountFault>()
+  /** 出那一种事的「工具服务」：只有挂工具那一步会碰到的两个成员，照 MountFault 各造各的。 */
+  const faultyTools = (fault: MountFault): unknown => {
+    if (fault === 'no-tools') return undefined
+    if (fault === 'register-throws') return { register: () => { throw new Error('the host refused to register a tool on this agent') } }
+    return { register: (definition: object) => tools.register(definition), definitions: () => [] }
+  }
+  /**
+   * 「工具服务现取」的 ctx：原型还是它自己原来的 ctx（别的服务照旧），只有 tools 每次现问 mountFaults——
+   * 此刻记着哪种事就给哪种，没记 ＝ 宿主那一套。所以 host.unmountable 先设后设都算，修好了也立刻复原。
+   */
+  const withLiveTools = (scoped: DshContext, sessionId: string): DshContext =>
+    Object.create(scoped, { tools: { get: () => { const fault = mountFaults.get(sessionId); return fault === undefined ? scoped.tools : faultyTools(fault) } } }) as DshContext
+  /** 已经换成「现取」的 agent（一位只换一次，不套两层）。 */
+  const liveTools = new WeakSet<DshAgent>()
+
   const makeAgent = (sessionId: string): DshAgent => {
     const base = {
       id: sessionId,
@@ -204,7 +233,13 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
     }
     bases.set(sessionId, base)
     // 照宿主的约定：agent 自己就是它作用域的钥匙。所以 agent 得先存在，再铸它的 ctx、填回去。
-    return Object.assign(base, { ctx: asDsh(createScope(ctx, base).ctx) })
+    const scoped = asDsh(createScope(ctx, base).ctx)
+    // 这个会话的 agent 挂不上工具（host.unmountable 记的）：只换它 ctx 里的工具服务，做法同 test/tools-mount.test.ts——
+    // 出的那一种事各造各的；宿主那一套工具服务本身不动，别的 agent 看到的还是它。没记着出事的 agent，ctx 还是原来那一个（不多套一层）。
+    const agentCtx = mountFaults.has(sessionId) ? withLiveTools(scoped, sessionId) : scoped
+    const agent = Object.assign(base, { ctx: agentCtx })
+    if (agentCtx !== scoped) liveTools.add(agent)
+    return agent
   }
 
   const registry: DshAgentRegistry = {
@@ -316,6 +351,16 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
   const host: FakeHost = {
     defaults, created, activated, live: agents, lines, followups, prompts, resolved, woke, refuseWake: state,
     names: (agent) => tools.definitions(agent).map((tool) => tool.name),
+    unmountable(sessionId, fault) {
+      if (fault === undefined) mountFaults.delete(sessionId)
+      else mountFaults.set(sessionId, fault)
+      // 它已经活着、出生时没出事（ctx 还是原来那一个）：换成现取的那种，下一回挂工具才碰得到。适配层只在挂的那一刻读它手里的工具服务，不存。
+      const agent = agents.get(sessionId)
+      if (agent !== undefined && !liveTools.has(agent)) {
+        (agent as unknown as { ctx: DshContext }).ctx = withLiveTools(agent.ctx, sessionId)
+        liveTools.add(agent)
+      }
+    },
     born(sessionId) {
       if (!logs.has(sessionId)) logs.set(sessionId, { seq: 0, events: [] })
       const agent = makeAgent(sessionId)
@@ -329,6 +374,7 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
       logs.delete(sessionId)
       said.delete(sessionId)
       bases.delete(sessionId)
+      mountFaults.delete(sessionId)
     },
     running(agent) {
       const base = bases.get(agent.id)
