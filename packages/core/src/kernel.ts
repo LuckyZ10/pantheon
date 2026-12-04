@@ -1318,6 +1318,12 @@ export class Kernel implements PantheonBackend {
         const startedAt = this.clock.now()
         const prompt = this.runPrompt(sheet, input)
         let promptMessageId: string | undefined
+        // 队长够得着，只是它身上的工具没挂全（接上来的 Bot 本人会这样；口子说 toolsIncomplete）：**不拦**（Hermes 12-04 定）——
+        // 它照常能说话，开始的话送得到；可挂工具那一步出了事就是一套都没挂上，派活的工具它一个也没有，这一轮的活派不出去。
+        // 以前这时点开始是安静地回到原样：改动记录里只有“开始了一轮”，队长读完什么也没派，没有一句话说为什么。
+        // 所以不拦、但留话：右下角提示一条说的是口子那一句（队长派不了活、怎么办——不是笼统的“没做成”），过程记录里记一笔
+        // “要你看”（after 里，跑在图纸的队里）。队长挂全的时候这两样都没有：正常的开始照旧不弹提示。
+        const incomplete = this.agents.status(refOf(captain)).toolsIncomplete
         return {
           kind: 'run.started',
           by,
@@ -1327,12 +1333,17 @@ export class Kernel implements PantheonBackend {
           // 真正要写的在话送到之后才定（带上那句“开始一轮”的消息编号），见 writesAfterCheck。
           writesAfterCheck: () => [{ table: 'sheets', key: sheetId, value: { ...sheet, run: { id: runId, startedAt, input, ...(promptMessageId ? { promptMessageId } : {}) } } }],
           echo: () => ({ id: promptMessageId ?? newId('m'), by: 'user', text: prompt, at: startedAt }),
+          toast: incomplete?.message,
           // 话先送到队长那里，才算开始；送不到就一个字不记——不然图上显示在跑、实际没人动。
           beforeCommit: async () => {
             promptMessageId = (await this.agents.send(refOf(captain), `${markerText({ kind: 'notice' })} ${prompt}`, { kind: 'notice' })).messageId
           },
           after: async () => {
             this.activity.set(captain.id, '正在读你的要求，想怎么派活')
+            if (incomplete !== undefined) {
+              this.log.warn(`kernel: captain "${captain.name}" (${captain.id} on ${sheetId}) started a run with its tools incomplete; nothing can be handed out in this run: ${incomplete.message}`)
+              await this.commitFlowInQueue(sheet, { kind: 'system' }, 'flow.problem', say(named(captain.name), '派不了活', named(sheet.name), `开始了一轮，可是${incomplete.message}`), [])
+            }
             await this.pushConversation(captain)
           },
         }

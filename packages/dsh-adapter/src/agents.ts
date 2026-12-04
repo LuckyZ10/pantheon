@@ -20,7 +20,7 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { KernelError, type AgentPort, type AgentStatus, type ConversationMessage, type LoggerPort, type NodeRef } from '../../core/src/index.ts'
 import type { DshAgent, DshContentBlock, DshContext, DshMessage, DshSessionEvent } from './dsh.ts'
-import { ATTACHED_CAPTAIN_UNREACHABLE, ATTACHED_UNREACHABLE, BIRTH_HELD, BIRTH_REFUSED } from './phrases.ts'
+import { ATTACHED_CAPTAIN_UNREACHABLE, BIRTH_HELD, BIRTH_REFUSED, attachedUnreachable } from './phrases.ts'
 import type { ToolsIncomplete } from './tools.ts'
 
 /** 本事的逻辑名 → 宿主里实际注册的工具名（hypergraph-model §5：逻辑名和实际名要对一遍，缺的标“缺”）。 */
@@ -230,8 +230,8 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
    */
   const whereLives = (node: NodeRef): string | undefined => (node.botId === undefined ? undefined : options.botSession?.(node.botId))
 
-  /** 接上来的队员够不着时说的那两句：队长点名「队长」，别的队员照队员说（phrases.ts）。 */
-  const unreachableOf = (node: NodeRef) => (node.kind === 'captain' ? ATTACHED_CAPTAIN_UNREACHABLE : ATTACHED_UNREACHABLE)
+  /** 接上来的队员够不着时说的那两句：队长点名「队长」，别的队员点名它自己（phrases.ts；字是 Athena 07 的 H 节）。 */
+  const unreachableOf = (node: NodeRef) => (node.kind === 'captain' ? ATTACHED_CAPTAIN_UNREACHABLE : attachedUnreachable(node.name))
 
   /**
    * 查到了它此刻住在哪、档案上却还没记会话：让内核记上（只补空，不改已经记着的——那是“上次见到它住在哪”，不在这儿动）。

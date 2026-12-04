@@ -21,15 +21,16 @@
  *   ⑩ 出生被搁下的队员（口子说 held）：名牌照旧“需要你”，底栏另数一句“还没出生”，不和“找不到”混在一起；
  *   ⑪ 内核每一处送话都经 refOf（Theseus 步 1 清单②那 21 处）。
  * 工具挂不上时出声但放行（Hermes 12-04 定），内核这一侧，在文件最后：
- *   ⑫ 接上来的队员身上工具没挂全（口子说 toolsIncomplete）：画成“需要你”，底栏另数一句、不和“找不到”混在一起；队长没挂全时名牌写队长那一句；
- *   ⑬ 图纸暂停着也照画。
+ *   ⑫ 接上来的队员身上工具没挂全（口子说 toolsIncomplete）：画成“需要你”，底栏另数一句、不和“找不到”混在一起；队长没挂全时名牌照旧写圈名（不写长句）；
+ *   ⑬ 图纸暂停着也照画；
+ *   ⑭ 队长的工具没挂全时点“开始”：不拦——话照常送到、照常记开始了一轮；同时留话（右下角一条提示 + 过程记录里一笔“要你看”）。
  * 「这个 Bot 现在住哪」（botSession）内核没有读它的地方，这里不验——那是适配层的事（适配层 test/attach-bots.test.ts）。
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { Kernel, KernelError, createMemoryStore, type AgentPort, type AgentStatus, type NodeRecord, type NodeRef, type TeamSpec } from '../src/index.ts'
-import type { Conversation, ErrorShape, SheetSummary, SheetView } from '../../contract/src/index.ts'
+import type { Conversation, ErrorShape, Push, SheetSummary, SheetView } from '../../contract/src/index.ts'
 
 /** 不说话的队员口子：只数送出去的话。 */
 function countingAgents(): AgentPort & { sent: number } {
@@ -520,7 +521,7 @@ test('⑪ Theseus 清单②：内核每一处送话都经 refOf——botId 带�
   assert.equal(viaRef, sends, `共 ${sends} 处 agents.send，其中 ${viaRef} 处第一个参数是 refOf(...)；别的那几处要改成 refOf，不然带 botId 的队员认不出来`)
 })
 
-test('⑫ 接上来的队员身上工具没挂全（口子说 toolsIncomplete）：名牌“需要你”写那一句、图纸“需要你”、底栏另数一句——不和“找不到”混在一起，也不写“一切正常”；总目录数上它；队长没挂全时底栏点名队长、队长名牌写队长那一句；补上了就回到原样', async () => {
+test('⑫ 接上来的队员身上工具没挂全（口子说 toolsIncomplete）：名牌“需要你”写那一句、图纸“需要你”、底栏另数一句——不和“找不到”混在一起，也不写“一切正常”；总目录数上它；队长没挂全时底栏点名队长、队长名牌照旧写圈名；补上了就回到原样', async () => {
   const agents = reachAgents()
   const { kernel, captain, jia, yi } = await team(undefined, { agents })
   await kernel.sealCaptain(SPEC.id)
@@ -539,15 +540,15 @@ test('⑫ 接上来的队员身上工具没挂全（口子说 toolsIncomplete）
     assert.equal(view.statusLine, '1 位队员接不了图上的活，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
     assert.equal((await rowOf(kernel))?.status, 'needs-you')
     assert.equal((await rowOf(kernel))?.counts.needsYou, 1, '总目录的“需要我”数上它')
-    // 它够得着：这一笔不挡开始（挡不挡是另一件要定的事，记在 docs/handoff/w291-conclusion.md 的“要先定的”里）
+    // 它够得着：开始不拦（Hermes 12-04 定）——点开始时留话说这一轮派不出去，见 ⑭
     assert.equal(view.canRun, true)
-    // 队长也没挂全：底栏点名队长；队长的名牌写队长那一句、不写圈名（和“找不到”同一个做法——名牌是用户看“现在怎么了”的地方；
-    // 底栏只点得到“队长”，为什么、怎么办得在名牌上）
+    // 队长也没挂全：底栏点名队长；队长的名牌**照旧写圈名、不写长句**（Hermes 12-04 定，改掉上一版“和找不到同一个做法”——
+    // 那个写法也正被改掉：Athena 07 的 H 节写“名牌不换字”，长句进名牌会被卡片压住）。为什么、怎么办走底栏、点开始时留的话、页头下那条说明。
     agents.short.set(captain.id, CAPTAIN_SHORT)
     view = await viewOf(kernel)
     assert.equal(view.statusLine, '队长和另 1 位队员接不了图上的活，需要你看一眼 · 1 位队员等着接活 · 继承 3 个圈')
     assert.equal((await rowOf(kernel))?.counts.needsYou, 2)
-    assert.equal(view.captain.name, CAPTAIN_SHORT.message, '队长名牌写那一句，不写圈名')
+    assert.equal(view.captain.name, plate, '队长名牌照旧写圈名，不写那一句')
     // 和“找不到”“还没出生”同在一张图上：三截分开说，各数各的
     agents.lost.set(JIA_BOT, LOST)
     agents.held.add(yi.id)
@@ -581,5 +582,67 @@ test('⑬ 工具没挂全的队员，图纸暂停着也照画——暂停解决�
     assert.equal(view.statusLine, '1 位队员接不了图上的活，需要你看一眼 · 继承 3 个圈')
   } finally {
     kernel.dispose()
+  }
+})
+
+test('⑭ 队长的工具没挂全时点“开始”：不拦——话照常送到队长、照常记成开始了一轮；同时留话：右下角一条提示说的是口子那句（队长派不了活），过程记录里多一笔“要你看”，日志写一行真话；队长挂全时点开始，这三样都没有', async () => {
+  /** 账上一支合了队的队伍（队长住在一段会话里，够得着）；日志收下来，推送也收下来。 */
+  const start = async (agents: AgentPort) => {
+    const store = createMemoryStore()
+    const lines: string[] = []
+    const kernel = new Kernel({ store, agents, log: { info: () => {}, warn: (m: string) => lines.push(m), error: (m: string) => lines.push(m) } })
+    await kernel.start()
+    await kernel.importTeam(SPEC)
+    const captain = kernel.teamOf(SPEC.id)!.captain!
+    await kernel.attachSession(captain.id, 'sess-captain')
+    await kernel.sealCaptain(SPEC.id)
+    const pushes: Push[] = []
+    kernel.subscribe((push) => { pushes.push(push) })
+    return { kernel, store, captain, lines, pushes }
+  }
+  const run = (kernel: Kernel) => kernel.command({ commandId: `run-${Math.random()}`, sheetId: SPEC.id, type: 'run.start', payload: { id: SPEC.id, input: '出个图' } })
+  const leftWords = async (kernel: Kernel) => ((await kernel.read('getLog', { sheetId: SPEC.id })) as Array<{ text: string; kind: string }>).filter((entry) => entry.text.startsWith('开始了一轮，可是'))
+  // 队长没挂全
+  {
+    const agents = reachAgents()
+    const { kernel, store, captain, lines, pushes } = await start(agents)
+    try {
+      agents.short.set(captain.id, CAPTAIN_SHORT)
+      assert.equal((await viewOf(kernel)).canRun, true, '按钮亮着：不拦')
+      const sentBefore = agents.refs.length
+      const receipt = await run(kernel)
+      assert.equal(receipt.ok, true, `不拦；实际 ${JSON.stringify(receipt)}`)
+      // 话到了队长手里，这一轮照常记下
+      assert.equal(agents.refs.length, sentBefore + 1)
+      assert.equal(agents.refs.at(-1)?.nodeId, captain.id)
+      assert.ok(store.sheets.get(SPEC.id)?.run !== undefined, '图纸上记着这一轮')
+      // 留话之一：右下角一条提示，说的是口子那一句——队长派不了活、怎么办；这一笔不可撤销，提示上不带“撤销”
+      const toasts = pushes.filter((push): push is Extract<Push, { kind: 'toast' }> => push.kind === 'toast')
+      assert.equal(toasts.length, 1, '只提示这一条')
+      assert.equal(toasts[0]?.text, CAPTAIN_SHORT.message)
+      assert.equal(toasts[0]?.undoable, false)
+      assert.equal(toasts[0]?.changeId, receipt.ok ? receipt.changeId : undefined, '提示挂在这一轮那一笔上')
+      // 留话之二：过程记录里一笔，归“要你看”（界面也从这条路读）
+      assert.deepEqual((await leftWords(kernel)).map((entry) => entry.text), [`开始了一轮，可是${CAPTAIN_SHORT.message}`])
+      assert.equal((await leftWords(kernel))[0]?.kind, 'need')
+      // 真话（谁、为什么）也写进日志
+      const truth = `kernel: captain "队长" (${captain.id} on ${SPEC.id}) started a run with its tools incomplete; nothing can be handed out in this run: ${CAPTAIN_SHORT.message}`
+      assert.equal(lines.filter((line) => line === truth).length, 1, `日志该有这一行；实际：\n${lines.join('\n')}`)
+    } finally {
+      kernel.dispose()
+    }
+  }
+  // 队长挂全：正常的开始，这三样都没有
+  {
+    const { kernel, lines, pushes } = await start(reachAgents())
+    try {
+      const receipt = await run(kernel)
+      assert.equal(receipt.ok, true, JSON.stringify(receipt))
+      assert.equal(pushes.filter((push) => push.kind === 'toast').length, 0, '正常的开始不弹提示')
+      assert.equal((await leftWords(kernel)).length, 0, '过程记录里没有这一笔')
+      assert.equal(lines.some((line) => line.includes('tools incomplete')), false)
+    } finally {
+      kernel.dispose()
+    }
   }
 })

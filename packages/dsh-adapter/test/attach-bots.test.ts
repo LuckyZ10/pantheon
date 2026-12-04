@@ -21,7 +21,7 @@ import type { CommandReceipt, Conversation, SheetSummary, SheetView } from '../.
 import { CAPTAIN_TOOLS, MEMBER_TOOLS } from '../src/tools.ts'
 import { inject } from '../src/index.ts'
 import { ROSTER_SERVICE } from '../src/roster.ts'
-import { ATTACHED_CAPTAIN_TOOLS_INCOMPLETE, ATTACHED_CAPTAIN_UNREACHABLE, ATTACHED_TOOLS_INCOMPLETE, ATTACHED_UNREACHABLE, BIRTH_HELD } from '../src/phrases.ts'
+import { ATTACHED_CAPTAIN_TOOLS_INCOMPLETE, ATTACHED_CAPTAIN_UNREACHABLE, ATTACHED_TOOLS_INCOMPLETE, ATTACHED_UNREACHABLE, BIRTH_HELD, attachedUnreachable } from '../src/phrases.ts'
 import { fakeHost, fakeRoster, nodesOf, specWithBots, teamFile, type Born, type FakeHost, type MountFault } from './support/fake-host.ts'
 
 const JIA = 'session-jia-1111'
@@ -278,7 +278,7 @@ test('A2② 名单查不到它此刻住在哪（不在 / 回空 / 回 Bot 编号
     try {
       for (const id of [CAPTAIN_OLD, JIA_OLD]) host.cold(id)
       const receipt = await talk(host, jiaId(store), '在吗')
-      assert.deepEqual(saidIn(receipt), { message: ATTACHED_UNREACHABLE.message, whatYouCanDo: ATTACHED_UNREACHABLE.whatYouCanDo }, why)
+      assert.deepEqual(saidIn(receipt), { message: attachedUnreachable('甲').message, whatYouCanDo: ATTACHED_UNREACHABLE.whatYouCanDo }, why)
       assert.equal(receipt.ok === false ? receipt.error.code : undefined, 'needs-you', why)
       // 没有一句话落到任何一段：旧段、Bot 编号本身、别的什么段
       assert.deepEqual(host.followups, [], why)
@@ -287,7 +287,7 @@ test('A2② 名单查不到它此刻住在哪（不在 / 回空 / 回 Bot 编号
       // 话没送到就不记账：账上“你说了句话”那类记录（flow.user-said）一条都没多
       assert.equal(saidChanges(store).length, 0, `${why}：不记账`)
       // 真话进过程记录。A3 起这句话到不了适配层——内核那道「还没出生」的闸先问口子，口子说够不着就挡下了，那一行是内核写的
-      assert.match(host.lines.join('\n'), /warn kernel: worker "甲" \(demo-m1 on demo\) is unreachable now; refused: 找不到这位队员现在的聊天窗口，话送不过去/, why)
+      assert.match(host.lines.join('\n'), /warn kernel: worker "甲" \(demo-m1 on demo\) is unreachable now; refused: 找不到「甲」现在的对话，话送不过去/, why)
       // 不经那道闸、直接送话的路（改完要求要告诉它一声）照旧走到适配层：适配层那句真话还在
       const told = await host.command('demo', 'node.setRequirements', { nodeId: jiaId(store), texts: ['以后先给目录'], mode: 'append' })
       assert.equal(told.ok, true, `${why}：要求本身记下了；实际 ${JSON.stringify(told)}`)
@@ -361,13 +361,13 @@ test('A2④ 够不着的样子：名牌“需要你”带那一句、底栏数�
     host.say('sess-captain-now', 'node', '队长在')
     const jia = jiaId(store)
     const view = await viewOf(host)
-    assert.deepEqual(view.nodes.find((node) => node.id === jia)?.badge, { state: 'needs-you', label: '需要你', note: ATTACHED_UNREACHABLE.message })
+    assert.deepEqual(view.nodes.find((node) => node.id === jia)?.badge, { state: 'needs-you', label: '需要你', note: attachedUnreachable('甲').message })
     assert.equal(view.sheet.status, 'needs-you')
     assert.match(view.statusLine, /^1 位队员找不到，需要你看一眼/)
     const conversation = await host.read<Conversation>('getConversation', { sheetId: 'demo', target: JSON.stringify({ kind: 'node', id: jia }) })
     assert.deepEqual(conversation.messages, [], '读不到：空的，不退回去读旧段那句老话')
     assert.equal(conversation.status?.state, 'needs-you')
-    assert.equal(conversation.status?.note, ATTACHED_UNREACHABLE.message)
+    assert.equal(conversation.status?.note, attachedUnreachable('甲').message)
     assert.equal(conversation.canSend, true, '面板照旧能发（发出去被拒时回那两句）')
     // 找回来了（名单这下知道它在哪了）：名牌、底栏、对话都回到原样
     roster.bots.set(JIA, 'sess-jia-now')
@@ -539,10 +539,10 @@ test('A3③ 名单后来对上了、没重启插件：装插件那天找不到�
     const jia = jiaId(store)
     // 装插件那一刻名单不知道甲住在哪：档案上没记会话，图上“需要你”，话拒收
     assert.equal('sessionId' in (recordOf(store, '甲') ?? {}), false, '档案上没记会话')
-    assert.deepEqual(await badgeOf(host, '甲'), { state: 'needs-you', label: '需要你', note: ATTACHED_UNREACHABLE.message })
+    assert.deepEqual(await badgeOf(host, '甲'), { state: 'needs-you', label: '需要你', note: attachedUnreachable('甲').message })
     assert.equal((await viewOf(host)).statusLine, '1 位队员找不到，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
     const refused = await talk(host, jia, '在吗')
-    assert.deepEqual(saidIn(refused), { message: ATTACHED_UNREACHABLE.message, whatYouCanDo: ATTACHED_UNREACHABLE.whatYouCanDo })
+    assert.deepEqual(saidIn(refused), { message: attachedUnreachable('甲').message, whatYouCanDo: ATTACHED_UNREACHABLE.whatYouCanDo })
     assert.deepEqual(host.followups, [])
     // 名单对上了（比如用户刚在对话列表里把甲点开了一次）：插件没重启、内核没重开
     roster.bots.set(JIA, 'sess-jia-now')
@@ -592,7 +592,7 @@ test('A3④⑤ 队长找不到那一相（原句从真跑里取）：图纸状�
     assert.deepEqual(host.saidOf(CAPTAIN_OLD), [], '档案上的旧段一条都没有')
     assert.equal(store.sheets.get('demo')?.run, undefined, '图纸上没有这一轮')
     assert.equal([...store.changes.entries()].length, before, '账上一笔没多')
-    assert.match(host.lines.join('\n'), /warn kernel: captain "队长" \(demo-lead on demo\) is unreachable now; refused: 找不到队长现在的聊天窗口，话送不过去/)
+    assert.match(host.lines.join('\n'), /warn kernel: captain "队长" \(demo-lead on demo\) is unreachable now; refused: 找不到队长现在的对话，话送不过去/)
   } finally {
     await host.unload()
   }
@@ -759,7 +759,7 @@ test('挂不上② 看得出：甲的工具挂不上，名牌“需要你”写�
   }
 })
 
-test('挂不上③ 队长挂不上：底栏点名“队长派不了活”、队长名牌写队长那一句（不写圈名，和“队长找不到”同一个做法）；它本人照常能说话、开始不挡；队长和队员都没挂上时合成一句，总目录数两件', async () => {
+test('挂不上③ 队长挂不上：底栏点名“队长派不了活”、队长名牌照旧写圈名（不写长句——Athena 07 的 H 节：名牌不换字）；它本人照常能说话、开始不挡；队长和队员都没挂上时合成一句，总目录数两件', async () => {
   const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
   const { host, store } = await attached({ roster })
   try {
@@ -769,14 +769,14 @@ test('挂不上③ 队长挂不上：底栏点名“队长派不了活”、队�
     const captain = host.born('sess-captain-now')
     assert.deepEqual(host.names(captain), [], '收下了却看不见：不算挂上，半套也不留')
     let view = await viewOf(host)
-    assert.equal(view.captain.name, ATTACHED_CAPTAIN_TOOLS_INCOMPLETE.message, '队长名牌写那句“现在怎么了”，不写圈名')
+    assert.equal(view.captain.name, '领袖', '队长名牌照旧写圈名，不写长句')
     assert.equal(view.sheet.status, 'needs-you')
     assert.equal(view.statusLine, '队长派不了活，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
     // 它本人照常能用：用户在图上跟队长说话，话送到它手里——这就是放行的理由
     const receipt = await talk(host, idOf(store, '队长'), '在吗')
     assert.equal(receipt.ok, true, JSON.stringify(receipt))
     assert.deepEqual(host.saidOf('sess-captain-now').filter((line) => line.by === 'user').map((line) => line.text), ['[对话] 在吗'], '话落在队长手里')
-    // 已知的限制（交回里说了）：队长派不了活，“试一次”不挡——挡不挡是另一件要定的事
+    // 不挡（Hermes 12-04 定）：队长够得着、能说话，只是图上的活派不了——点开始时留话说这一轮派不出去（挂不上⑦）
     assert.equal(view.canRun, true)
     assert.match(host.lines.join('\n'), /could not mount tools on attached teammate .* in session sess-captain-now \(captain\); .*mounted tools on sess-captain-now \(captain\) but 11 of 11 are not visible there: hand_over, raise_issue, agree, negotiation_status, ack_annotation, resolve_annotation, task_assign, task_status, decide_negotiation, captain_load, escalate_load/)
     // 甲也没挂上：合成一句；总目录两件
@@ -845,7 +845,7 @@ test('挂不上⑤ 旧队伍原行为一个字不变：乙是万神殿自己生�
   }
 })
 
-test('挂不上⑥ 第一次装插件那一刻就出事（风险 1 的原型：接上来的队长被叫活时，宿主拒了万神殿的一个工具名）：插件照常起来、队伍照样合上、要出生的乙照旧出生（以前这一抛让整块插件起不来，一张图都打不开）；图上点名队长、名牌写那一句；宿主那边好了、重载一次就复原', async () => {
+test('挂不上⑥ 第一次装插件那一刻就出事（风险 1 的原型：接上来的队长被叫活时，宿主拒了万神殿的一个工具名）：插件照常起来、队伍照样合上、要出生的乙照旧出生（以前这一抛让整块插件起不来，一张图都打不开）；图上点名队长、队长名牌照旧写圈名；宿主那边好了、重载一次就复原', async () => {
   const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
   // bootstrapped 里装插件那一句要回 200 才走得下去：以前这里就是 500（反向验证里把放行拿掉，挂的正是这一句）
   const { host, store, file } = await bootstrapped({ roster, cold: ['sess-captain-now'], faults: [['sess-captain-now', 'register-throws']] })
@@ -861,12 +861,12 @@ test('挂不上⑥ 第一次装插件那一刻就出事（风险 1 的原型：�
     // 它手里一个万神殿的工具都没有（没留半套）；乙（万神殿自己生的）手里是整一套
     assert.deepEqual(host.names(host.live.get('sess-captain-now')!), [])
     assert.deepEqual([...host.names(host.live.get(host.activated[0]!.sessionId)!)].sort(), OURS, '乙的 6 个都在')
-    // 图上说得出：队伍合上了、点名队长、名牌写那一句、总目录数上它
+    // 图上说得出：队伍合上了、点名队长、队长名牌照旧写圈名、总目录数上它
     let view = await viewOf(host)
     assert.equal(view.sheet.assembling, false, '队伍照样合上')
     assert.equal(view.sheet.status, 'needs-you')
     assert.equal(view.statusLine, '队长派不了活，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
-    assert.equal(view.captain.name, ATTACHED_CAPTAIN_TOOLS_INCOMPLETE.message, '队长名牌写那一句')
+    assert.equal(view.captain.name, '领袖', '队长名牌照旧写圈名，不写长句')
     const row = await rowOfSheet(host)
     assert.equal(row?.status, 'needs-you')
     assert.equal(row?.counts.needsYou, 1)
@@ -885,5 +885,41 @@ test('挂不上⑥ 第一次装插件那一刻就出事（风险 1 的原型：�
     assert.equal((await rowOfSheet(host))?.counts.needsYou, 0)
   } finally {
     await release({ host, file })
+  }
+})
+
+test('定稿两句（Athena 07 的 H 节）：够不着的——队员那句点名是哪位、队长那句点名队长，「你能做什么」同一句；逐字照抄。挂不上那两句 07 没定（字是我的）：只把用词向定稿看齐，界面上没有的词不出现', () => {
+  // 够不着：字归 Athena，是她 07 号清单 H 节的定稿（Hermes 12-04 定）。队员那句点名：「甲」换成队员自己的名字。
+  assert.equal(attachedUnreachable('甲').message, '找不到「甲」现在的对话，话送不过去')
+  assert.equal(attachedUnreachable('乙').message, '找不到「乙」现在的对话，话送不过去', '说的是哪位队员，就写哪位的名字')
+  assert.equal(ATTACHED_CAPTAIN_UNREACHABLE.message, '找不到队长现在的对话，话送不过去')
+  assert.equal(ATTACHED_UNREACHABLE.whatYouCanDo, '去左边一栏的对话列表里，点开它一次；还不行，先跟别的队员说')
+  assert.equal(ATTACHED_CAPTAIN_UNREACHABLE.whatYouCanDo, ATTACHED_UNREACHABLE.whatYouCanDo, '队长、队员同一句')
+  // 界面上没有的词（「聊天窗口」）、「DeepSeek Harness 的」：这四句里都不出现
+  for (const said of [attachedUnreachable('甲'), ATTACHED_CAPTAIN_UNREACHABLE, ATTACHED_TOOLS_INCOMPLETE, ATTACHED_CAPTAIN_TOOLS_INCOMPLETE]) {
+    assert.doesNotMatch(`${said.message} ${said.whatYouCanDo}`, /聊天窗口|DeepSeek Harness/)
+  }
+})
+
+test('挂不上⑦ 队长没挂全时点“开始”：不拦——开始的话到了队长手里、这一轮照常记下；过程记录里留一笔“要你看”，写的是“队长派不了活”那一句（不是笼统的没做成）；名牌照旧写圈名。右下角那条提示在内核 test/bot-identity.test.ts ⑭ 验', async () => {
+  const roster = fakeRoster({ [CAPTAIN]: 'sess-captain-now', [JIA]: 'sess-jia-now' })
+  const { host, store } = await attached({ roster })
+  try {
+    host.born('sess-jia-now')
+    host.unmountable('sess-captain-now', 'invisible')
+    host.born('sess-captain-now')
+    assert.equal((await viewOf(host)).captain.name, '领袖', '名牌照旧写圈名，不写长句')
+    assert.equal((await viewOf(host)).statusLine, '队长派不了活，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈', '底栏那一句照旧')
+    const run = await host.command('demo', 'run.start', { id: 'demo', input: '出个图' })
+    assert.equal(run.ok, true, `不拦；实际 ${JSON.stringify(run)}`)
+    assert.ok(host.saidOf('sess-captain-now').some((line) => line.by === 'user' && line.text.startsWith('[通知] 开始一轮。')), '开始的话到了队长手里')
+    assert.ok(store.sheets.get('demo')?.run !== undefined, '这一轮照常记下')
+    // 留的话在过程记录里（界面也从这条路读：getLog），归“要你看”
+    const log = await host.read<Array<{ text: string; kind: string }>>('getLog', { sheetId: 'demo' })
+    const problems = log.filter((entry) => entry.text.startsWith('开始了一轮，可是'))
+    assert.deepEqual(problems.map((entry) => entry.text), [`开始了一轮，可是${ATTACHED_CAPTAIN_TOOLS_INCOMPLETE.message}`])
+    assert.equal(problems[0]?.kind, 'need', '过程记录里归“要你看”')
+  } finally {
+    await host.unload()
   }
 })

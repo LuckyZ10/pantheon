@@ -469,12 +469,13 @@ export function projectSheet(ctx: ViewContext, sheetId: string): SheetView | und
   // 契约线上一个字段不加：还是那个 name，只是此刻它该说的是这句。
   if (sheet.birthRefused !== undefined && captain.ownerId !== undefined) captain.name = sheet.birthRefused.message
   // 队长此刻够不着（接上来的 Bot 找不到它现在的对话，A3）：同一个做法——名牌不写圈名，写那句“现在怎么了”。
-  // 队长身上万神殿的工具没挂全（挂的时候出了事、放行了）：也是——它够得着、说得上话，可派不了活；底栏只点得到“队长”，
-  // 为什么、怎么办得写在名牌上，不然用户照着底栏去看，看到的还是个圈名。
+  // 队长身上万神殿的工具没挂全（挂的时候出了事、放行了）：**不写名牌，照旧写圈名**（Hermes 12-04 定；Athena 07 的 H 节：
+  // 名牌不换字，长句进名牌会被卡片压住）。为什么、怎么办走底栏那句（队长派不了活，需要你看一眼）、点“开始”时留的话
+  // （内核 run.start），和图纸页页头下面那条说明（还没递到界面）。
   if (sheet.birthRefused === undefined && captain.ownerId !== undefined) {
     const node = ctx.store.nodes.get(captain.ownerId)
     const derived = node === undefined ? undefined : deriveNode(ctx, sheet, node)
-    if (derived?.unreachable === 'lost' || derived?.toolsIncomplete === true) captain.name = derived.note
+    if (derived?.unreachable === 'lost') captain.name = derived.note
   }
   const status = deriveSheetStatus(ctx, sheet)
   const nodes = ctx.nodesOf(sheet.id)
