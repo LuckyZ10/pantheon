@@ -1,5 +1,5 @@
 /**
- * 「七位接上图纸」步 2 · A 堆（W308；细则在 docs/handoff/w291-conclusion.md §三）。假宿主在 ./support/fake-host.ts。
+ * 「七位接上图纸」步 2 · A 堆（细则在 docs/handoff/w291-conclusion.md §三）。假宿主在 ./support/fake-host.ts。
  *
  * 这一版用户看不出任何变化：开关是「某位队员的档案上有了 botId，而且名单在」。A 堆把开关之前的代码全写完，
  * 开关本身（配置文件把 botId 传进去、已有图纸跑迁移、把假名单换成 DS Bot 真提供的）在 B 堆，要等 Fei-Craft/DS-Bot #3028。

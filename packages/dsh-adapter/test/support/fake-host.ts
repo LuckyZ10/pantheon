@@ -1,5 +1,5 @@
 /**
- * 「接上七位」那组测试的假宿主（W308，A 堆）。和 default-model.test.ts 的假宿主同一个架子，走的是真路：
+ * 「接上七位」那组测试的假宿主（A 堆）。和 default-model.test.ts 的假宿主同一个架子，走的是真路：
  * 真的 Cordis Context、真的 apply()、真的通道路由、宿主真的工具服务（@deepseek-ai/dsh-tools）。
  * 假的只有宿主服务：agent 注册表、子代理、储物柜（内存）、通道（不起网络）、默认模型，以及这几条测试新加的两样——
  * DS Bot 的名单（#3028 请它提供的 dsBotRoster）和宿主的会话控制器（ctx.sessionController，接上来的 Bot 冷着时由它叫活）。
