@@ -83,6 +83,12 @@ export interface AgentStatus {
   toolsIncomplete?: { message: string; whatYouCanDo?: string }
 }
 
+/** 适配层交来的、能照着做的两句：宿主里没有可用的 AI（出生前被拒、冷队长叫不醒、活着的队员一发请求就撞「没有模型」都是它）。 */
+export interface AgentRefusal {
+  message: string
+  whatYouCanDo?: string
+}
+
 /** 宿主那边的队员。 */
 export interface AgentPort {
   /** 把一句话送到这位队员的会话里（记一条用户说的话），叫它接话。回这条话的编号。 */
@@ -97,8 +103,13 @@ export interface AgentPort {
     onMessage(listener: (sessionId: string, message: ConversationMessage) => void): () => void
     /** 开始干活 / 干完了。 */
     onStatus(listener: (sessionId: string, status: AgentStatus) => void): () => void
-    /** 遇到一个问题（人话一句，不给用户看的真话自己留着）。 */
-    onError(listener: (sessionId: string, problem: string) => void): () => void
+    /**
+     * 遇到一个问题（人话一句，不给用户看的真话自己留着）。第三样有，就是“没有可用的 AI”那一类：
+     * 两句都是定稿的整句，内核照原样放到图纸页头下。
+     */
+    onError(listener: (sessionId: string, problem: string, refusal?: AgentRefusal) => void): () => void
+    /** 这位队员从冷着被叫活了（适配层叫的）。它身上“出过错”的标记到此为止。 */
+    onReady?(listener: (sessionId: string) => void): () => void
   }
   /** 宿主现在有的本事（逻辑名）。没有的，图上标“缺”。 */
   availableTools(): Promise<string[]>

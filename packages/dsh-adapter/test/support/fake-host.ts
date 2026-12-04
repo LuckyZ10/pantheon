@@ -145,6 +145,8 @@ export interface FakeHost {
    * 收的是 object：测试要能给一块形状不对的名单。
    */
   provideRoster(roster: object): () => Promise<void>
+  /** 会话存储这时候才到（宿主里它可能比插件晚）：启动时核冷队长那一步等的就是它。 */
+  providePersistence(): void
   /** 系统提示里 pantheon-member 那一节给这位 agent 现写的一份（照宿主每一步的做法拼：dsh-agent dispatch.ts:174，agent 和 scope 一起给）。 */
   promptOf(agent: DshAgent): Promise<string>
   /** 装插件（config 原样交给 apply），等到内核起来（读总目录，200 才算）。 */
@@ -391,6 +393,7 @@ export async function fakeHost(store: StorePort, options: FakeHostOptions = {}):
       log.events.push({ type: by === 'user' ? 'user/message' : 'assistant/message', seq: ++log.seq, time: Date.now(), data: by === 'user' ? message : { message } })
     },
     provideRoster(roster) { return root.provide('dsBotRoster', roster) as () => Promise<void> },
+    providePersistence() { root.provide('sessionPersistence', {}) },
     async promptOf(agent) {
       // 宿主拼系统提示时要 agent 和 scope 一起给（少了 scope，挂在这位 agent 作用域里的那一节会悄悄漏掉）。agent 是我们手写的形状，照未知的转一次。
       const assembly = await root.systemPrompt.assemble({ agent, scope: agent } as unknown as AssembleContext)

@@ -16,6 +16,7 @@ import type {
   SheetStatus,
   SheetSummary,
   SheetView,
+  StandingNotice,
   TaskView,
 } from '../../contract/src/index.ts'
 import { AnchorRecordSchema } from './model.ts'
@@ -27,6 +28,19 @@ import { describeCounts } from './captain-load.ts'
 import { MOTHER_ID } from './mother.ts'
 import { ANNOTATION_STATUS_LABEL, LEASE_KIND_LABEL, NODE_STATE_LABEL, SHEET_STATUS_LABEL, elapsedText, excerpt, named, toolLabel } from './plain.ts'
 
+/** 一位队员身上带着的一件没解决的事（内核内存里的标记：出错时立，它再动起来、说话，或者被叫活时清；W284 的 C）。 */
+export interface StandingProblem {
+  /** 页头下那条常驻说明的两句（整句，界面照抄）。 */
+  notice: StandingNotice
+  /** 角标后面那一句：不带名字，卡片上有。 */
+  note: string
+  /**
+   * 没有 AI 可用那一路（适配层按定稿的两句拒的），不是一般的出错：提示条不再另弹——回执、底栏、页头下的说明已经说了。
+   * “试一次”不因此暗掉：暗了，用户配好模型之后就没法再试，标记也就没人来清。
+   */
+  refusal: boolean
+}
+
 /** 投影要用的东西。内核提供；索引都在内核里，这里只问不扫表。 */
 export interface ViewContext {
   store: StorePort
@@ -35,6 +49,8 @@ export interface ViewContext {
   availableTools: readonly string[]
   /** 这位队员刚才在干什么（内核记的一句话），没有就按状态给默认的。 */
   activityNote(nodeId: string): string | undefined
+  /** 这位队员身上带着的没解决的事，没有就 undefined。 */
+  standingProblemOf(nodeId: string): StandingProblem | undefined
   nodesOf(sheetId: string): NodeRecord[]
   edgesOf(sheetId: string): EdgeRecord[]
   domainsOf(sheetId: string): DomainRecord[]
@@ -87,6 +103,12 @@ export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecor
   // 工具没挂全的（接上来的 Bot 本人）：也照画“需要你”，也排在暂停前面——暂停解决不了它。
   // 可它够得着，和上面那种分开记（底栏另数一句）：照着“找不到”去找一位说得上话的队员，是白找。
   if (status.toolsIncomplete !== undefined) return { state: 'needs-you', note: status.toolsIncomplete.message, toolsIncomplete: true }
+  // 身上带着一件没解决的事（刚出过错、还没好）：图纸状态得知道，不能只走一闪而过的提示条。
+  // 排在“停着”前面——能照着做的事比“你让它先停着”要紧，和图纸那一层出生被拒排在最前面是同一个理。
+  // 排在够不着、没挂全的后面：那两样是现问出来的事实——这位此刻收不到话、接不了活，比“它刚才出过错”要紧；
+  // 而且那两样只在这儿带着标记（底栏靠它另数一句），先被这一条挡了就哪儿都看不出了。标记上那两句另有页头下的说明和底栏在说，不会丢。
+  const standing = ctx.standingProblemOf(node.id)
+  if (standing !== undefined) return { state: 'needs-you', note: standing.note }
   if (sheet.paused) return { state: 'paused', note: '你让它先停着，随时可以继续' }
   const negotiations = ctx.negotiationsOf(sheet.id).filter((n) => n.parties.includes(node.id))
   if (negotiations.some((n) => n.status === 'escalated')) return { state: 'needs-you', note: '商量了太多轮没谈拢，请你定' }
@@ -252,10 +274,26 @@ function motherOverloaded(ctx: ViewContext, sheet: SheetRecord): boolean {
   return ctx.captainLoadOf(sheet.id).level === 'over'
 }
 
+/**
+ * 页头下那条常驻说明：出生被拒的那两句，或者第一位带着标记的队员那一句（多位同时带着时怎么说，待 Athena 定；
+ * 现在如实给排在前面的那一位）。都没有就 undefined。只看还在的队员：走了的队员身上带没带过标记，都不是这张图纸现在的事。
+ */
+export function standingNoticeOf(ctx: ViewContext, sheet: SheetRecord): StandingNotice | undefined {
+  const refused = sheet.birthRefused
+  if (refused !== undefined) return { reason: 'birth-refused', message: refused.message, ...(refused.whatYouCanDo === undefined ? {} : { whatYouCanDo: refused.whatYouCanDo }) }
+  for (const node of ctx.nodesOf(sheet.id)) {
+    if (node.departedAt !== undefined) continue
+    const problem = ctx.standingProblemOf(node.id)
+    if (problem !== undefined) return problem.notice
+  }
+  return undefined
+}
+
 /** 底部状态栏那一句。 */
 export function statusLineOf(ctx: ViewContext, sheet: SheetRecord): string {
-  // 队伍出生被拒：只说那一句。别的数（几位等着接活、继承几个圈）此刻都不是用户要知道的事。
-  if (sheet.birthRefused !== undefined) return sheet.birthRefused.message
+  // 出生被拒、或者有队员身上带着没解决的事：只说那一句（和页头下说明的第一行是同一句）。别的数此刻都不是用户要知道的事。
+  const standing = standingNoticeOf(ctx, sheet)
+  if (standing !== undefined) return standing.message
   if (motherOverloaded(ctx, sheet)) return `「${captainNameOf(ctx, sheet.id)}」自己压不住了：${describeCounts(ctx.captainLoadOf(sheet.id))}，需要你搭把手`
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === undefined)
   const derived = nodes.map((n) => deriveNode(ctx, sheet, n))
@@ -465,24 +503,20 @@ export function projectSheet(ctx: ViewContext, sheetId: string): SheetView | und
   const captain: DomainView = captainDomain === undefined
     ? { id: `${sheet.id}/captain`, name: '', gives: '', accent: 0, origin: 'own', locked: false, shape: 'frame', members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] }
     : projectDomain(ctx, captainDomain)
-  // 队伍出生被拒：名牌不写圈名，写那句“现在怎么了”。名牌的字是内核给的（界面照抄），所以不用动界面。
-  // 契约线上一个字段不加：还是那个 name，只是此刻它该说的是这句。
-  if (sheet.birthRefused !== undefined && captain.ownerId !== undefined) captain.name = sheet.birthRefused.message
-  // 队长此刻够不着（接上来的 Bot 找不到它现在的对话，A3）：同一个做法——名牌不写圈名，写那句“现在怎么了”。
-  // 队长身上万神殿的工具没挂全（挂的时候出了事、放行了）：**不写名牌，照旧写圈名**（Hermes 12-04 定；Athena 07 的 H 节：
-  // 名牌不换字，长句进名牌会被卡片压住）。为什么、怎么办走底栏那句（队长派不了活，需要你看一眼）、点“开始”时留的话
-  // （内核 run.start），和图纸页页头下面那条说明（还没递到界面）。
-  if (sheet.birthRefused === undefined && captain.ownerId !== undefined) {
-    const node = ctx.store.nodes.get(captain.ownerId)
-    const derived = node === undefined ? undefined : deriveNode(ctx, sheet, node)
-    if (derived?.unreachable === 'lost') captain.name = derived.note
-  }
+  // 队伍出生被拒：名牌照旧写圈名（“队长 · 名字 · N 位队员”），不换字。名牌是为短名字做的小牌子，那句“现在怎么了”
+  // 放进去会被卡片压住、只露半截（Athena 07 号《没配 AI 的时候，图纸上怎么说》A 节定稿；W280 去掉了以前写进名牌的做法）。
+  // 那一句走底栏（statusLineOf）和被拒的回执；图纸页页头下那条常驻说明在 standingNotice 那一位（Athena 07 号清单第 1 条）。
+  // 队长够不着（接上来的 Bot 找不到它现在的对话）、它身上的工具没挂全：同一个做法，名牌也照旧写圈名（07 号的 H 节）。
+  // 为什么、怎么办走底栏那句（队长找不到 / 队长派不了活，需要你看一眼）和点“开始”时留的话（内核 run.start）；
+  // 「你能做什么」那句等页头下那条说明接上，今天没有地方常驻显示。
   const status = deriveSheetStatus(ctx, sheet)
   const nodes = ctx.nodesOf(sheet.id)
+  const standing = standingNoticeOf(ctx, sheet)
   return {
     apiVersion: 1,
     sheet: { id: sheet.id, name: sheet.name, purpose: sheet.purpose, version: sheet.version, status, isMother: sheet.id === MOTHER_ID, assembling: sheet.assembling },
     statusLine: statusLineOf(ctx, sheet),
+    ...(standing === undefined ? {} : { standingNotice: standing }),
     header: { name: sheet.name, index, total: sheets.length },
     inherited: domains.filter((d) => d.origin.kind === 'inherited').map((d) => projectDomain(ctx, d)),
     own: domains.filter((d) => d.origin.kind === 'own').map((d) => projectDomain(ctx, d)),
@@ -534,7 +568,8 @@ export function projectSummary(ctx: ViewContext, sheet: SheetRecord): SheetSumma
       // 出生被拒也算一件“需要我”的事：它等的是用户去配模型，没有别人能替他做。
       // 够不着的队员（接上的 Bot 找不到它现在的对话）、出生被搁下的队员同理，一位一件：等的是用户去看它为什么找不到 / 去把队长找回来。
       // 工具没挂全的队员（接上的 Bot 本人）也是一位一件：等的是用户把插件关掉再打开，给它再挂一次。
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (sheet.birthRefused !== undefined ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0) + derived.filter((d) => d.unreachable !== undefined).length + derived.filter((d) => d.toolsIncomplete === true).length,
+      // 身上带着没解决的事的队员（刚出过错、还没好）也一样。数的是“有几位队员的事等着我”：同一位身上同时有两样，也只算一件。
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (sheet.birthRefused !== undefined ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0) + nodes.filter((_n, i) => derived[i]?.unreachable !== undefined || derived[i]?.toolsIncomplete === true || ctx.standingProblemOf(nodes[i].id) !== undefined).length,
       freshLessons: 0,
       pendingPits: annotations.filter((a) => a.kind === 'pit' && a.status === 'open').length,
     },

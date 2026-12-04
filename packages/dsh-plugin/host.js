@@ -20184,6 +20184,9 @@ var NodeRecordSchema = external_exports.object({
   modelRequest: ModelRequestSchema.optional(),
   /** 在宿主里的会话编号。没出生时没有。 */
   sessionId: id().optional(),
+  /** 这位队员接的是哪个 Bot（接现在的 Bot 本人、不开新对话时才有）。从 Bot 出生起就不变；会话编号只是它此刻住在哪，
+   *  会换（压缩一次换一个）。有它时认人按它、不按会话编号。 */
+  botId: external_exports.string().min(1).optional(),
   cwd: external_exports.string().optional(),
   cognition: external_exports.array(CognitionEntrySchema),
   departedAt: at().optional(),
@@ -20510,6 +20513,11 @@ var nodeNameOf = (ctx, id2) => ctx.store.nodes.get(id2)?.name ?? "\u4E00\u4F4D\u
 var captainNameOf = (ctx, sheetId) => ctx.nodesOf(sheetId).find((n) => n.kind === "captain")?.name ?? "\u961F\u957F";
 function deriveNode(ctx, sheet, node3) {
   if (node3.departedAt !== void 0) return { state: "idle", note: "\u4E0D\u5728\u4E86" };
+  const status = ctx.agents.status(refOf(node3));
+  if (status.unreachable !== void 0) return { state: "needs-you", note: status.unreachable.message, unreachable: status.held === true ? "held" : "lost" };
+  if (status.toolsIncomplete !== void 0) return { state: "needs-you", note: status.toolsIncomplete.message, toolsIncomplete: true };
+  const standing = ctx.standingProblemOf(node3.id);
+  if (standing !== void 0) return { state: "needs-you", note: standing.note };
   if (sheet.paused) return { state: "paused", note: "\u4F60\u8BA9\u5B83\u5148\u505C\u7740\uFF0C\u968F\u65F6\u53EF\u4EE5\u7EE7\u7EED" };
   const negotiations = ctx.negotiationsOf(sheet.id).filter((n) => n.parties.includes(node3.id));
   if (negotiations.some((n) => n.status === "escalated")) return { state: "needs-you", note: "\u5546\u91CF\u4E86\u592A\u591A\u8F6E\u6CA1\u8C08\u62E2\uFF0C\u8BF7\u4F60\u5B9A" };
@@ -20524,7 +20532,6 @@ function deriveNode(ctx, sheet, node3) {
   if (waiting?.waitingFor !== void 0) {
     return { state: "waiting-lock", note: `\u5728\u7B49${named(waiting.waitingFor.holderName)}${LEASE_KIND_LABEL[waiting.waitingFor.kind]}\uFF0C\u6392\u7B2C ${waiting.waitingFor.position}` };
   }
-  const status = ctx.agents.status(refOf(node3));
   if (status.running) return { state: "working", note: ctx.activityNote(node3.id) ?? "\u6B63\u5728\u5E72\u6D3B" };
   if (node3.kind === "captain" && sheet.run !== void 0 && ctx.runJustStarted(sheet)) {
     return { state: "working", note: ctx.activityNote(node3.id) ?? "\u5728\u8BFB\u4F60\u7684\u8981\u6C42\uFF0C\u60F3\u600E\u4E48\u6D3E\u6D3B" };
@@ -20539,7 +20546,8 @@ var refOf = (node3) => ({
   ...node3.sessionId === void 0 ? {} : { sessionId: node3.sessionId },
   kind: node3.kind,
   name: node3.name,
-  ...node3.cwd === void 0 ? {} : { cwd: node3.cwd }
+  ...node3.cwd === void 0 ? {} : { cwd: node3.cwd },
+  ...node3.botId === void 0 ? {} : { botId: node3.botId }
 });
 function projectNode(ctx, sheet, node3) {
   const derived3 = deriveNode(ctx, sheet, node3);
@@ -20642,22 +20650,44 @@ function motherOverloaded(ctx, sheet) {
   if (sheet.id !== ctx.motherCaptainSheetId()) return false;
   return ctx.captainLoadOf(sheet.id).level === "over";
 }
+function standingNoticeOf(ctx, sheet) {
+  const refused = sheet.birthRefused;
+  if (refused !== void 0) return { reason: "birth-refused", message: refused.message, ...refused.whatYouCanDo === void 0 ? {} : { whatYouCanDo: refused.whatYouCanDo } };
+  for (const node3 of ctx.nodesOf(sheet.id)) {
+    if (node3.departedAt !== void 0) continue;
+    const problem = ctx.standingProblemOf(node3.id);
+    if (problem !== void 0) return problem.notice;
+  }
+  return void 0;
+}
 function statusLineOf(ctx, sheet) {
-  if (sheet.birthRefused !== void 0) return sheet.birthRefused.message;
+  const standing = standingNoticeOf(ctx, sheet);
+  if (standing !== void 0) return standing.message;
   if (motherOverloaded(ctx, sheet)) return `\u300C${captainNameOf(ctx, sheet.id)}\u300D\u81EA\u5DF1\u538B\u4E0D\u4F4F\u4E86\uFF1A${describeCounts(ctx.captainLoadOf(sheet.id))}\uFF0C\u9700\u8981\u4F60\u642D\u628A\u624B`;
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === void 0);
-  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
+  const derived3 = nodes.map((n) => deriveNode(ctx, sheet, n));
+  const states = derived3.map((d) => d.state);
   const count = (state) => states.filter((s) => s === state).length;
+  const lostOnes = nodes.filter((_n, i) => derived3[i]?.unreachable === "lost");
+  const held = nodes.filter((_n, i) => derived3[i]?.unreachable === "held").length;
+  const lost = lostOnes.length;
+  const untooledOnes = nodes.filter((_n, i) => derived3[i]?.toolsIncomplete === true);
+  const untooled = untooledOnes.length;
   const negotiating = ctx.negotiationsOf(sheet.id).filter((n) => n.status === "open" || n.status === "escalated").length;
   const needs = ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length;
   const working = count("working") + count("fixing");
   const idle = count("idle");
   const inherited = ctx.domainsOf(sheet.id).filter((d) => d.origin.kind === "inherited").length;
   const parts = [];
+  if (lostOnes.some((n) => n.kind === "captain")) parts.push(lost > 1 ? `\u961F\u957F\u548C\u53E6 ${lost - 1} \u4F4D\u961F\u5458\u627E\u4E0D\u5230\uFF0C\u9700\u8981\u4F60\u770B\u4E00\u773C` : "\u961F\u957F\u627E\u4E0D\u5230\uFF0C\u9700\u8981\u4F60\u770B\u4E00\u773C");
+  else if (lost > 0) parts.push(`${lost} \u4F4D\u961F\u5458\u627E\u4E0D\u5230\uFF0C\u9700\u8981\u4F60\u770B\u4E00\u773C`);
+  if (held > 0) parts.push(`${held} \u4F4D\u961F\u5458\u8FD8\u6CA1\u51FA\u751F`);
+  if (untooledOnes.some((n) => n.kind === "captain")) parts.push(untooled > 1 ? `\u961F\u957F\u548C\u53E6 ${untooled - 1} \u4F4D\u961F\u5458\u63A5\u4E0D\u4E86\u56FE\u4E0A\u7684\u6D3B\uFF0C\u9700\u8981\u4F60\u770B\u4E00\u773C` : "\u961F\u957F\u6D3E\u4E0D\u4E86\u6D3B\uFF0C\u9700\u8981\u4F60\u770B\u4E00\u773C");
+  else if (untooled > 0) parts.push(`${untooled} \u4F4D\u961F\u5458\u63A5\u4E0D\u4E86\u56FE\u4E0A\u7684\u6D3B\uFF0C\u9700\u8981\u4F60\u770B\u4E00\u773C`);
   if (needs > 0) parts.push(`\u9700\u8981\u4F60\u5B9A ${needs} \u4EF6\u4E8B`);
   if (negotiating > 0) parts.push(`\u6B63\u5728\u5546\u91CF ${negotiating} \u4EF6\u4E8B\uFF0C\u4E0D\u7528\u4F60\u7BA1`);
   if (working > 0) parts.push(`${working} \u4F4D\u961F\u5458\u6B63\u5728\u5DE5\u4F5C`);
-  if (needs === 0 && negotiating === 0 && working === 0) parts.push("\u4E00\u5207\u6B63\u5E38");
+  if (lost === 0 && held === 0 && untooled === 0 && needs === 0 && negotiating === 0 && working === 0) parts.push("\u4E00\u5207\u6B63\u5E38");
   if (idle > 0) parts.push(`${idle} \u4F4D\u961F\u5458\u7B49\u7740\u63A5\u6D3B`);
   parts.push(`\u7EE7\u627F ${inherited} \u4E2A\u5708`);
   return parts.join(" \xB7 ");
@@ -20824,13 +20854,14 @@ function projectSheet(ctx, sheetId) {
   const undo = latestUndoable(ctx.store.changes, sheet.id);
   const captainDomain = domains.find((d) => d.ownerId !== void 0 && ctx.store.nodes.get(d.ownerId)?.kind === "captain");
   const captain = captainDomain === void 0 ? { id: `${sheet.id}/captain`, name: "", gives: "", accent: 0, origin: "own", locked: false, shape: "frame", members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] } : projectDomain(ctx, captainDomain);
-  if (sheet.birthRefused !== void 0 && captain.ownerId !== void 0) captain.name = sheet.birthRefused.message;
   const status = deriveSheetStatus(ctx, sheet);
   const nodes = ctx.nodesOf(sheet.id);
+  const standing = standingNoticeOf(ctx, sheet);
   return {
     apiVersion: 1,
     sheet: { id: sheet.id, name: sheet.name, purpose: sheet.purpose, version: sheet.version, status, isMother: sheet.id === MOTHER_ID, assembling: sheet.assembling },
     statusLine: statusLineOf(ctx, sheet),
+    ...standing === void 0 ? {} : { standingNotice: standing },
     header: { name: sheet.name, index, total: sheets.length },
     inherited: domains.filter((d) => d.origin.kind === "inherited").map((d) => projectDomain(ctx, d)),
     own: domains.filter((d) => d.origin.kind === "own").map((d) => projectDomain(ctx, d)),
@@ -20859,7 +20890,8 @@ function latestUndoable(changes, sheetId) {
 }
 function projectSummary(ctx, sheet) {
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === void 0);
-  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state);
+  const derived3 = nodes.map((n) => deriveNode(ctx, sheet, n));
+  const states = derived3.map((d) => d.state);
   const count = (state) => states.filter((s) => s === state).length;
   const annotations = ctx.annotationsOf(sheet.id);
   const domains = ctx.domainsOf(sheet.id);
@@ -20874,7 +20906,10 @@ function projectSummary(ctx, sheet) {
       working: count("working") + count("fixing"),
       negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "open" || n.status === "escalated").length,
       // 出生被拒也算一件“需要我”的事：它等的是用户去配模型，没有别人能替他做。
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length + (sheet.birthRefused !== void 0 ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0),
+      // 够不着的队员（接上的 Bot 找不到它现在的对话）、出生被搁下的队员同理，一位一件：等的是用户去看它为什么找不到 / 去把队长找回来。
+      // 工具没挂全的队员（接上的 Bot 本人）也是一位一件：等的是用户把插件关掉再打开，给它再挂一次。
+      // 身上带着没解决的事的队员（刚出过错、还没好）也一样。数的是“有几位队员的事等着我”：同一位身上同时有两样，也只算一件。
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === "escalated").length + (sheet.birthRefused !== void 0 ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0) + nodes.filter((_n, i) => derived3[i]?.unreachable !== void 0 || derived3[i]?.toolsIncomplete === true || ctx.standingProblemOf(nodes[i].id) !== void 0).length,
       freshLessons: 0,
       pendingPits: annotations.filter((a) => a.kind === "pit" && a.status === "open").length
     },
@@ -20890,6 +20925,7 @@ function projectSummary(ctx, sheet) {
 
 // ../core/src/kernel.ts
 var SAFE_SHEET_ID = /^[a-z][a-z0-9]*$/;
+var PROBLEM_HINT = "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55";
 var randomPart = () => globalThis.crypto.randomUUID().replace(/-/g, "").slice(0, 10);
 var newId = (prefix) => `${prefix}-${randomPart()}`;
 var RUN_START_GRACE_MS = 10 * 60 * 1e3;
@@ -20916,6 +20952,7 @@ var Kernel = class {
   agents;
   clock;
   log;
+  sessionBot;
   listeners = /* @__PURE__ */ new Set();
   /** 每张图纸一条串行的队。 */
   queues = /* @__PURE__ */ new Map();
@@ -20923,8 +20960,16 @@ var Kernel = class {
   /** 反查：这位队员在哪些圈（persistence §1.1）。 */
   nodeDomains = /* @__PURE__ */ new Map();
   nodeBySession = /* @__PURE__ */ new Map();
+  /** 接的是 Bot 本人的队员，按 Bot 编号认（Bot 编号不换；会话编号会换）。 */
+  nodeByBot = /* @__PURE__ */ new Map();
   /** 队员刚才在干什么（一句话，角标后面跟着）。 */
   activity = /* @__PURE__ */ new Map();
+  /**
+   * 哪位队员身上带着一件没解决的事（W284 的 C）：出错时立，图纸的状态、底栏、页头下的说明都从它推——
+   * 以前错误只走一条几秒就没了的提示条，图纸从头到尾写“一切正常”。它再动起来、说了话，或者（队长）被叫活时清。
+   * 只在内存里：它说的是“这位队员身上**刚**出过错”，重启之后有没有好，由下一次真叫它来回答。
+   */
+  standing = /* @__PURE__ */ new Map();
   /** 这位队员上次干完一轮（running → idle）的时刻。督察队长的静默用（§3.9）。只在内存里：
    *  它只在“还有没读的回报”时才有意义，重启后没未读的就不算；有未读的从重启起算，偏保守、不冤枉人。 */
   lastTurnEndAt = /* @__PURE__ */ new Map();
@@ -20950,6 +20995,7 @@ var Kernel = class {
     this.agents = options.agents;
     this.clock = options.clock ?? systemClock;
     this.log = options.log ?? quietLog;
+    this.sessionBot = options.sessionBot;
     const self = this;
     this.ctx = {
       store: this.store,
@@ -20958,6 +21004,7 @@ var Kernel = class {
         return self.hostTools;
       },
       activityNote: (nodeId) => self.activity.get(nodeId),
+      standingProblemOf: (nodeId) => self.standing.get(nodeId),
       nodesOf: (sheetId) => self.listIndexed(sheetId, "nodes"),
       edgesOf: (sheetId) => self.listIndexed(sheetId, "edges"),
       domainsOf: (sheetId) => self.listIndexed(sheetId, "domains"),
@@ -21005,10 +21052,12 @@ var Kernel = class {
     this.started = true;
     await this.load();
     this.hostTools = await this.agents.availableTools();
+    const onReady = this.agents.events.onReady;
     this.offs.push(
       this.agents.events.onStatus((sessionId, status) => this.onAgentStatus(sessionId, status)),
       this.agents.events.onMessage((sessionId, message) => this.onAgentMessage(sessionId, message)),
-      this.agents.events.onError((sessionId, problem) => this.onAgentError(sessionId, problem))
+      this.agents.events.onError((sessionId, problem, refusal2) => this.onAgentError(sessionId, problem, refusal2)),
+      ...onReady === void 0 ? [] : [onReady((sessionId) => this.onAgentReady(sessionId))]
     );
     for (const edge of allOf(this.store.edges)) {
       if (edge.state === "connected" && edge.hoarded.length > 0) await this.deliverHoarded(edge);
@@ -21111,12 +21160,14 @@ var Kernel = class {
     this.indexes.clear();
     this.nodeDomains.clear();
     this.nodeBySession.clear();
+    this.nodeByBot.clear();
     const tables = ["nodes", "edges", "domains", "annotations", "negotiations", "tasks"];
     for (const table of tables) {
       const rows = this.store[table].entries();
       for (const [key, record3] of rows) {
         this.indexesOf(record3.sheetId)[table].add(key);
         if (table === "nodes" && record3.sessionId !== void 0) this.nodeBySession.set(record3.sessionId, record3);
+        if (table === "nodes" && record3.botId !== void 0) this.nodeByBot.set(record3.botId, record3);
         if (table === "domains") for (const member of record3.members ?? []) this.indexNodeDomain(member.nodeId, key);
       }
     }
@@ -21208,12 +21259,12 @@ var Kernel = class {
         const node3 = this.requireNode(args["sheetId"], args["nodeId"]);
         const nodeView = view.nodes.find((n) => n.id === node3.id);
         if (nodeView === void 0) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21");
-        const detail = {
+        const detail2 = {
           view: nodeView,
           cognition: node3.cognition.filter((c) => !c.undone).map(({ at: at2, because, changed }) => ({ at: at2, because, changed })),
           tools: node3.tools.map((t) => ({ name: toolLabel(t), present: this.hostTools.includes(t) }))
         };
-        return detail;
+        return detail2;
       }
       case "getNegotiation": {
         const n = this.store.negotiations.get(args["id"] ?? "");
@@ -21309,8 +21360,8 @@ var Kernel = class {
       const record3 = w.value;
       let who = record3.name !== void 0 ? named(record3.name) : record3.title !== void 0 ? `\u300C${record3.title}\u300D` : "";
       if (w.table === "edges" && record3.from !== void 0) who = this.edgeShort({ from: record3.from, to: record3.to ?? "" });
-      const detail = typeof record3.state === "string" ? states[record3.state] : typeof record3.delivery === "string" ? deliveries[record3.delivery] : typeof record3.status === "string" ? statuses[record3.status] : void 0;
-      return `${words[w.table]}${who}${detail !== void 0 ? `\uFF1A${detail}` : ""}`;
+      const detail2 = typeof record3.state === "string" ? states[record3.state] : typeof record3.delivery === "string" ? deliveries[record3.delivery] : typeof record3.status === "string" ? statuses[record3.status] : void 0;
+      return `${words[w.table]}${who}${detail2 !== void 0 ? `\uFF1A${detail2}` : ""}`;
     }).join("\u3001");
   }
   readMother() {
@@ -21632,6 +21683,7 @@ var Kernel = class {
         if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
         const refused = this.birthRefusalOf(sheet);
         if (refused !== void 0) throw new KernelError("needs-you", refused.message, refused.whatYouCanDo);
+        this.requireReachable(node3);
         if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
         const text = envelope.payload.text;
         let messageId;
@@ -21687,6 +21739,7 @@ var Kernel = class {
       case "node.add": {
         if (this.agents.spawn === void 0) throw notDone();
         const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
+        if (captain !== void 0) this.requireReachable(captain);
         if (captain === void 0 || captain.sessionId === void 0) throw new KernelError("assembling", "\u961F\u957F\u8FD8\u6CA1\u51FA\u751F\uFF0C\u52A0\u4E0D\u4E86\u4EBA", "\u7A0D\u7B49");
         if (sheet.assembling) throw new KernelError("assembling", "\u6B63\u5728\u7EC4\u961F\uFF0C\u8FD8\u6CA1\u597D", "\u7A0D\u7B49");
         const { name: name2, duty, at: at2 } = envelope.payload;
@@ -21821,6 +21874,7 @@ var Kernel = class {
         if (node3.departedAt !== void 0) throw new KernelError("node-busy", `${named(node3.name)}\u5DF2\u7ECF\u4E0D\u5728\u4E86`, "\u6362\u4E00\u4F4D\u8BF4");
         const refused = this.birthRefusalOf(sheet);
         if (refused !== void 0) throw new KernelError("needs-you", refused.message, refused.whatYouCanDo);
+        this.requireReachable(node3);
         if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
         const text = envelope.payload.text;
         let messageId;
@@ -21950,6 +22004,7 @@ var Kernel = class {
         if (sheet.paused) throw new KernelError("conflict", "\u8FD9\u5F20\u56FE\u7EB8\u5148\u505C\u7740\uFF0C\u8981\u5148\u8BA9\u5B83\u7EE7\u7EED", "\u70B9\u201C\u7EE7\u7EED\u201D");
         const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain" && n.departedAt === void 0);
         if (captain === void 0) throw new KernelError("assembling", "\u8FD9\u652F\u961F\u4F0D\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
+        this.requireReachable(captain);
         if (captain.sessionId === void 0) throw new KernelError("assembling", `${named(captain.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
         if (this.runInProgress(sheet)) throw new KernelError("conflict", "\u4E0A\u4E00\u8F6E\u8FD8\u6CA1\u505A\u5B8C", "\u7B49\u5B83\u505A\u5B8C\uFF1B\u6216\u8005\u5148\u505C\u4E0B\u8FD9\u4E00\u8F6E");
         const input3 = typeof envelope.payload.input === "string" ? envelope.payload.input.trim() : "";
@@ -21957,6 +22012,8 @@ var Kernel = class {
         const startedAt = this.clock.now();
         const prompt = this.runPrompt(sheet, input3);
         let promptMessageId;
+        const toolsIncompleteOf = () => this.agents.status(refOf(captain)).toolsIncomplete;
+        let incomplete = void 0;
         return {
           kind: "run.started",
           by,
@@ -21966,12 +22023,21 @@ var Kernel = class {
           // 真正要写的在话送到之后才定（带上那句“开始一轮”的消息编号），见 writesAfterCheck。
           writesAfterCheck: () => [{ table: "sheets", key: sheetId, value: { ...sheet, run: { id: runId, startedAt, input: input3, ...promptMessageId ? { promptMessageId } : {} } } }],
           echo: () => ({ id: promptMessageId ?? newId("m"), by: "user", text: prompt, at: startedAt }),
+          // 办成才发提示（commit 里、beforeCommit 跑完之后才读它）：读到的是叫醒之后那一次的。
+          get toast() {
+            return incomplete?.message;
+          },
           // 话先送到队长那里，才算开始；送不到就一个字不记——不然图上显示在跑、实际没人动。
           beforeCommit: async () => {
             promptMessageId = (await this.agents.send(refOf(captain), `${markerText({ kind: "notice" })} ${prompt}`, { kind: "notice" })).messageId;
+            incomplete = toolsIncompleteOf();
           },
           after: async () => {
             this.activity.set(captain.id, "\u6B63\u5728\u8BFB\u4F60\u7684\u8981\u6C42\uFF0C\u60F3\u600E\u4E48\u6D3E\u6D3B");
+            if (incomplete !== void 0) {
+              this.log.warn(`kernel: captain "${captain.name}" (${captain.id} on ${sheetId}) started a run with its tools incomplete; nothing can be handed out in this run: ${incomplete.message}`);
+              await this.commitFlowInQueue(sheet, { kind: "system" }, "flow.problem", say(named(captain.name), "\u6D3E\u4E0D\u4E86\u6D3B", named(sheet.name), `\u5F00\u59CB\u4E86\u4E00\u8F6E\uFF0C\u53EF\u662F${incomplete.message}`), []);
+            }
             await this.pushConversation(captain);
           }
         };
@@ -22005,6 +22071,7 @@ var Kernel = class {
         const to = this.store.nodes.get(envelope.payload.to);
         if (to === void 0 || to.sheetId !== sheetId) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
         if (to.departedAt !== void 0) throw new KernelError("node-busy", `${named(to.name)}\u4E0D\u5728\u4E86`, "\u6362\u4E2A\u4EBA");
+        this.requireReachable(to);
         if (to.sessionId === void 0) throw new KernelError("assembling", `${named(to.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
         const from = this.store.nodes.get(task.assignee);
         return () => ({
@@ -22253,11 +22320,13 @@ var Kernel = class {
   // 队员那边的动静
   // ================================================================
   onAgentStatus(sessionId, status) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     if (node3 === void 0) return;
     if (!status.running) this.activity.delete(node3.id);
-    if (status.running) this.markRunning(node3.sheetId, node3.id);
-    else {
+    if (status.running) {
+      this.standing.delete(node3.id);
+      this.markRunning(node3.sheetId, node3.id);
+    } else {
       this.lastTurnEndAt.set(node3.id, Date.parse(this.clock.now()));
       this.turnEndedIn.set(node3.id, this.store.sheets.get(node3.sheetId)?.run?.id ?? "");
     }
@@ -22269,10 +22338,11 @@ var Kernel = class {
     });
   }
   onAgentMessage(sessionId, message) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     if (node3 === void 0) return;
     if (message.seq !== void 0 && message.seq > (this.lastSeq.get(node3.id) ?? 0)) this.lastSeq.set(node3.id, message.seq);
     if (message.by !== "node") return;
+    this.standing.delete(node3.id);
     const sheet = this.store.sheets.get(node3.sheetId);
     if (sheet === void 0) return;
     void this.onNegotiationReply(node3, message).catch((error123) => {
@@ -22281,15 +22351,34 @@ var Kernel = class {
     void this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.node-said", say(named(node3.name), "\u8BF4\u4E86\u4E00\u53E5\u8BDD", "", `${named(node3.name)}\u56DE\u4E86\u4E00\u53E5\u8BDD`), []);
     void this.pushConversation(node3);
   }
-  onAgentError(sessionId, problem) {
-    const node3 = this.nodeBySession.get(sessionId);
+  /**
+   * 一位队员出错了。除了对话里的系统说明、过程记录、提示条（以前就有的），先在它身上立一个标记（W284 的 C）：
+   * 图纸说“需要你”、底栏换那一句、页头下留一条不自己消失的说明，都从这个标记推。
+   * `refusal` 有 = 宿主里没有可用的 AI：两句是定稿的整句，照原样给界面；这一路不另发提示条（“试一次”不因此暗掉，理由写在 canRunOf 那里）。
+   * 按会话认人走 nodeOf（下面）：接上来的 Bot 换了一段对话，出错的那一段也认得出是它。
+   */
+  onAgentError(sessionId, problem, refusal2) {
+    const node3 = this.nodeOf(sessionId);
     if (node3 === void 0) return;
+    const text = refusal2 === void 0 ? `${named(node3.name)}\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF1A${problem}` : refusal2.message;
+    const isRefusal = refusal2 !== void 0;
+    const known = this.standing.get(node3.id);
+    const fresh = known === void 0 || known.notice.message !== text || known.refusal !== isRefusal;
+    if (fresh) {
+      this.standing.set(node3.id, {
+        notice: refusal2 === void 0 ? { reason: "node-problem", message: text, whatYouCanDo: PROBLEM_HINT } : { reason: "node-problem", message: refusal2.message, ...refusal2.whatYouCanDo === void 0 ? {} : { whatYouCanDo: refusal2.whatYouCanDo } },
+        note: refusal2 === void 0 ? `\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF1A${problem}` : problem,
+        refusal: isRefusal
+      });
+    }
+    this.pushChange(node3.sheetId);
+    if (!fresh) return;
     const said = say(named(node3.name), "\u9047\u5230\u4E00\u4E2A\u95EE\u9898", "", `${named(node3.name)}\u9047\u5230\u4E00\u4E2A\u95EE\u9898\uFF1A${problem}`);
     void this.noteSeqFor(node3).then((seq) => {
       const notes = this.systemNotes.get(node3.id) ?? [];
       notes.push({ id: newId("s"), by: "system", text: said.text, at: this.clock.now(), seq });
       this.systemNotes.set(node3.id, notes);
-      this.emit({ kind: "error", sheetId: node3.sheetId, error: { code: "unknown", message: said.text, whatYouCanDo: "\u8FC7\u4E00\u4F1A\u513F\u518D\u770B\uFF1B\u8FD8\u5728\u7684\u8BDD\uFF0C\u770B\u770B\u8FC7\u7A0B\u8BB0\u5F55" } });
+      if (!isRefusal) this.emit({ kind: "error", sheetId: node3.sheetId, error: { code: "unknown", message: said.text, whatYouCanDo: PROBLEM_HINT } });
       const sheet = this.store.sheets.get(node3.sheetId);
       if (sheet !== void 0) {
         void this.commitFlow(sheet, { kind: "system" }, "flow.problem", said, []);
@@ -22301,6 +22390,12 @@ var Kernel = class {
     }).catch((error123) => {
       this.log.error(`kernel: could not note a problem for ${node3.id}: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
     });
+  }
+  /** 这位队员从冷着被叫活了（适配层叫的）：叫得活，身上那件没解决的事就不是真的了。清掉，告诉界面。 */
+  onAgentReady(sessionId) {
+    const node3 = this.nodeOf(sessionId);
+    if (node3 === void 0) return;
+    if (this.standing.delete(node3.id)) this.pushChange(node3.sheetId);
   }
   /**
    * 有新话了，把这位队员的对话推给界面。目标一律是它实际的 node 编号（对账 §1.2）；
@@ -22402,10 +22497,60 @@ var Kernel = class {
   birthRefusalOf(sheet) {
     return sheet.birthRefused === void 0 ? void 0 : { message: sheet.birthRefused.message, ...sheet.birthRefused.whatYouCanDo === void 0 ? {} : { whatYouCanDo: sheet.birthRefused.whatYouCanDo } };
   }
+  /**
+   * 这位队员此刻够不着时，口子说的那两句（适配层给的人话，原样回给界面）；够得着、或者口子不说这回事，是 undefined。
+   *
+   * 「还没出生，稍等」那道闸前先问它（「七位接上图纸」步 2 · A3）：接上来的 Bot 找不到时，等多久都不会自己出生，
+   * 说“稍等”是骗人——和出生被拒同理（上面 birthRefusalOf）。只加判断、不改那道闸：口子不说 unreachable
+   * （没装 DS Bot、出生出来的队员）＝ 以前，一个字不变。每次都现问、不存：名单后来对上了，它自己就好。
+   */
+  lostOf(node3) {
+    return this.agents.status(refOf(node3)).unreachable;
+  }
+  /**
+   * 这位队员此刻够不着：按口子那两句拒（needs-you）。够得着就不抛。
+   * 内核自己的拒绝在命令那条路上不记日志（原样回给界面）——真话先写进过程记录：谁、因为什么。
+   * 只有人来撞闸才走到这里（说话、开始、派活……），画图纸时不算，所以不会刷屏。
+   */
+  requireReachable(node3) {
+    const lost = this.lostOf(node3);
+    if (lost === void 0) return;
+    this.log.warn(`kernel: ${node3.kind} "${node3.name}" (${node3.id} on ${node3.sheetId}) is unreachable now; refused: ${lost.message}`);
+    throw new KernelError("needs-you", lost.message, lost.whatYouCanDo);
+  }
+  /**
+   * 这个会话是哪位队员的。所有按会话认人的地方都从这儿走（以前各处直接查 nodeBySession）。
+   *
+   * 先按会话编号查（出生出来的队员、以及档案上记着的“上次住在哪”）；查不到、而且适配层填了口子，就把会话编号翻成
+   * Bot 编号再查。带 botId 的队员换了一段之后，新段的编号档案上没有——只有现问才知道这一段是谁的。
+   *
+   * 两个口子不填 ＝ 只查第一步 ＝ 和以前一模一样。翻过来的结果不存：会话编号随时会换，存下来就是按旧编号认人。
+   */
+  nodeOf(sessionId) {
+    const bySession = this.nodeBySession.get(sessionId);
+    if (bySession !== void 0) return bySession;
+    if (this.sessionBot === void 0) return void 0;
+    const botId = this.sessionBot(sessionId);
+    if (botId === void 0) return void 0;
+    return this.nodeByBot.get(botId);
+  }
   /** 这个会话是哪位队员的（适配层挂工具、认消息时用）。 */
   nodeOfSession(sessionId) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     return node3 === void 0 ? void 0 : { ...refOf(node3), duty: node3.duty };
+  }
+  /**
+   * 每张图纸里此刻冷着的队长（有会话编号、还在、图纸没停着），给适配层在启动时核一遍还叫不叫得醒（W284 的 B）。
+   * 要不要真叫由适配层定——宿主里有路线可用就不用核。母体那张空壳图纸没有队长，不会有。
+   */
+  coldCaptains() {
+    const captains = [];
+    for (const sheet of this.ctx.allSheets()) {
+      if (sheet.id === MOTHER_ID || sheet.paused) continue;
+      const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === "captain" && n.departedAt === void 0 && n.sessionId !== void 0);
+      if (captain !== void 0 && !this.agents.status(refOf(captain)).live) captains.push(refOf(captain));
+    }
+    return captains;
   }
   /** 这位队员是什么种类（适配层在它刚出生、会话还没记进档案时，按编号问它该挂哪套工具）。 */
   nodeKind(nodeId) {
@@ -22423,7 +22568,7 @@ var Kernel = class {
   }
   /** 给队员写“你是谁、管什么、连线通到谁”的底稿（适配层放进它的系统提示里）。 */
   briefing(sessionId) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     if (node3 === void 0) return void 0;
     return {
       name: node3.name,
@@ -22456,13 +22601,13 @@ var Kernel = class {
       const id2 = `${spec.id}_${seq}`;
       const sheet = { id: spec.id, name: spec.name, purpose: spec.purpose, createdAt: now, updatedAt: now, version: 1, order: spec.order ?? this.ctx.allSheets().filter((s) => s.id !== MOTHER_ID).length, paused: false, assembling: true };
       const captainId = `${spec.id}-lead`;
-      const captain = { id: captainId, sheetId: spec.id, kind: "captain", name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: { x: frame.x + frame.w / 2 - 80, y: 36 }, ...spec.captain.cwd === void 0 ? {} : { cwd: spec.captain.cwd } };
+      const captain = { id: captainId, sheetId: spec.id, kind: "captain", name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: { x: frame.x + frame.w / 2 - 80, y: 36 }, ...spec.captain.cwd === void 0 ? {} : { cwd: spec.captain.cwd }, ...spec.captain.botId === void 0 ? {} : { botId: spec.captain.botId } };
       const writes = [{ table: "sheets", key: sheet.id, value: sheet }, { table: "nodes", key: captain.id, value: captain }];
       const members3 = [];
       spec.members.forEach((member, i) => {
         const nodeId = `${spec.id}-m${i + 1}`;
         members3.push({ nodeId, since: now, changeId: id2 });
-        const node3 = { id: nodeId, sheetId: spec.id, kind: "worker", name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? i % 4 + 1, layout: { x: frame.x + 24 + i % columns * 280, y: frame.y + 30 + Math.floor(i / columns) * 180 }, ...member.cwd === void 0 ? {} : { cwd: member.cwd } };
+        const node3 = { id: nodeId, sheetId: spec.id, kind: "worker", name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? i % 4 + 1, layout: { x: frame.x + 24 + i % columns * 280, y: frame.y + 30 + Math.floor(i / columns) * 180 }, ...member.cwd === void 0 ? {} : { cwd: member.cwd }, ...member.botId === void 0 ? {} : { botId: member.botId } };
         writes.push({ table: "nodes", key: nodeId, value: node3 });
       });
       writes.push(
@@ -22501,7 +22646,7 @@ var Kernel = class {
   // ================================================================
   /** 队员交来一件活。线断着就攒着，一样不丢；接着就送到下游手里。 */
   handOver(sessionId, edgeId, thing) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     const edge = this.store.edges.get(edgeId);
     if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
     if (edge === void 0 || edge.from !== node3.id) return Promise.reject(new KernelError("edge-missing", "\u8FD9\u6839\u7EBF\u4E0D\u662F\u4ECE\u4F60\u8FD9\u513F\u51FA\u53BB\u7684", "\u770B\u770B\u8FDE\u5230\u54EA\u4E86"));
@@ -22513,6 +22658,7 @@ var Kernel = class {
       const said2 = say(named(node3.name), "\u628A\u4E00\u4EF6\u6D3B\u6512\u5728\u7EBF\u4E0A", named(to?.name ?? "\u4E0B\u6E38"), `\u7EBF\u5148\u65AD\u5F00\u7740\uFF0C${named(node3.name)}\u4EA4\u6765\u7684\u4E00\u4EF6\u6D3B\u6512\u5728\u7EBF\u4E0A\u4E86`);
       return this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.hoarded", said2, [{ table: "edges", key: edge.id, value: { ...edge, hoarded: [...edge.hoarded, full] } }]).then(() => ({ hoarded: true }));
     }
+    if (to !== void 0) this.requireReachable(to);
     if (to?.sessionId === void 0) return Promise.reject(new KernelError("assembling", "\u4E0B\u6E38\u8FD9\u4F4D\u8FD8\u6CA1\u51FA\u751F", "\u7A0D\u7B49"));
     const said = say(named(node3.name), "\u628A\u4E00\u4EF6\u6D3B\u4EA4\u4E86\u8FC7\u53BB", named(to.name), `${named(node3.name)}\u628A${excerpt(full.what)}\u4EA4\u7ED9\u4E86${named(to.name)}`);
     return this.agents.send(refOf(to), `${markerText({ kind: "handover" })} ${this.handoverText(edge, full)}`, { kind: "handover" }).then(() => this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.handed-over", said, [])).then(async () => {
@@ -22550,7 +22696,7 @@ var Kernel = class {
     return this.store.annotations.get(record3.id);
   }
   requireLiveNode(sessionId) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     if (node3 === void 0) throw new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4");
     return node3;
   }
@@ -22569,12 +22715,13 @@ var Kernel = class {
   }
   /** 队员接不了，开始一场商量（raise_issue 工具调它）。第 1 轮的上半句当场发给对方。 */
   raiseIssue(sessionId, edgeId, topic, want, promptMessageId) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     const edge = this.store.edges.get(edgeId);
     if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
     if (edge === void 0 || edge.to !== node3.id) return Promise.reject(new KernelError("edge-missing", "\u8FD9\u6839\u7EBF\u4E0D\u662F\u4EA4\u5230\u4F60\u624B\u4E0A\u7684", "\u770B\u770B\u8FDE\u5230\u54EA\u4E86"));
     const from = this.store.nodes.get(edge.from);
     if (from === void 0 || from.departedAt !== void 0) return Promise.reject(new KernelError("node-busy", "\u4E0A\u6E38\u90A3\u4F4D\u4E0D\u5728\u4E86", "\u8DDF\u961F\u957F\u8BF4"));
+    this.requireReachable(from);
     if (from.sessionId === void 0) return Promise.reject(new KernelError("assembling", `${named(from.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49"));
     const sheet = this.store.sheets.get(edge.sheetId);
     const id2 = newId("n");
@@ -22603,7 +22750,7 @@ var Kernel = class {
    * 记账要确定信号，所以只认工具调用，不认话里的"行/好"（negotiation-runtime §3.4）。
    */
   agree(sessionId, negotiationId, proposal = {}) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     const negotiation = this.store.negotiations.get(negotiationId);
     if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
     if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId) return Promise.reject(new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21"));
@@ -22632,7 +22779,7 @@ var Kernel = class {
   }
   /** 队长（树根）能处理的仲裁直接写回连线；只有用户知道的事由队长调用 DSH 的 ask_user_question。 */
   decideNegotiation(sessionId, negotiationId, decision, reason) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     if (node3 === void 0 || node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u5B9A\u8FD9\u573A\u5546\u91CF", "\u628A\u4E24\u8FB9\u7684\u4E3B\u610F\u4EA4\u7ED9\u961F\u957F"));
     const negotiation = this.store.negotiations.get(negotiationId);
     if (negotiation === void 0 || negotiation.sheetId !== node3.sheetId) return Promise.reject(new KernelError("unknown", "\u8FD9\u573A\u5546\u91CF\u4E0D\u5728\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21"));
@@ -22748,7 +22895,7 @@ var Kernel = class {
   }
   /** 队长（仲裁）用：全队进行中的商量，谁跟谁、第几轮、上限、双方最后一句（negotiation.status 工具的数据）。 */
   negotiationStatus(sessionId, negotiationId) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
     const sheet = this.store.sheets.get(node3.sheetId);
     if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
@@ -22781,7 +22928,7 @@ var Kernel = class {
    * 拿锁和记账都在图纸的队里做——队外读锁的状态再进队写，会把别人刚拿的锁覆盖掉。
    */
   assignTask(sessionId, input3) {
-    const by = this.nodeBySession.get(sessionId);
+    const by = this.nodeOf(sessionId);
     if (by === void 0 || by.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u6D3E\u6D3B", "\u8BA9\u961F\u957F\u6765\u6D3E"));
     const sheet = this.store.sheets.get(by.sheetId);
     if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
@@ -22789,6 +22936,7 @@ var Kernel = class {
       const assignee = this.store.nodes.get(input3.nodeId);
       if (assignee === void 0 || assignee.sheetId !== sheet.id) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
       if (assignee.departedAt !== void 0) throw new KernelError("node-busy", `${named(assignee.name)}\u4E0D\u5728\u4E86`, "\u6362\u4E2A\u4EBA");
+      this.requireReachable(assignee);
       if (assignee.sessionId === void 0) throw new KernelError("assembling", `${named(assignee.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
       const now = this.clock.now();
       const taskId = newId("t");
@@ -22916,7 +23064,7 @@ var Kernel = class {
   }
   /** 队长用：这张图纸的锁和队——谁占着什么、谁在等、排第几（task.status 工具的数据）。 */
   taskStatus(sessionId) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
     const sheet = this.store.sheets.get(node3.sheetId);
     if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
@@ -22999,7 +23147,7 @@ var Kernel = class {
    * 喊的人自己就是母体队长时没有人可送（§3.9 第 284 行）：账照记，回 sent: false 并说清原因，让工具如实回话。
    */
   async escalateLoad(sessionId, reason) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     if (node3 === void 0 || node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u558A\u538B\u4E0D\u4F4F\u4E86", "\u8DDF\u961F\u957F\u8BF4"));
     const sheet = this.store.sheets.get(node3.sheetId);
     if (sheet === void 0) return Promise.reject(new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u6253\u4E0D\u5F00\u4E86", "\u56DE\u5230\u603B\u76EE\u5F55\u518D\u70B9\u4E00\u6B21"));
@@ -23020,7 +23168,7 @@ var Kernel = class {
   }
   /** 母体队长用：每张图纸队长的三个数（captain.load 工具的数据）。督察靠它，不靠转述。 */
   async captainLoadSheet(sessionId, sheetId) {
-    const node3 = this.nodeBySession.get(sessionId);
+    const node3 = this.nodeOf(sessionId);
     if (node3 === void 0) return Promise.reject(new KernelError("unknown", "\u4F60\u4E0D\u662F\u8FD9\u5F20\u56FE\u7EB8\u4E0A\u7684\u961F\u5458", "\u8DDF\u961F\u957F\u8BF4"));
     const isMotherCaptain = this.tryMotherCaptain()?.id === node3.id;
     if (!isMotherCaptain && node3.kind !== "captain") return Promise.reject(new KernelError("unknown", "\u53EA\u6709\u961F\u957F\u80FD\u770B\u8D1F\u8377", "\u8DDF\u961F\u957F\u8BF4"));
@@ -23065,6 +23213,8 @@ var Kernel = class {
   /** 现在能不能点“试一次”。不能的时候界面要暗掉，而且暗的理由要和内核拒绝的理由是同一个。 */
   canRunOf(sheet) {
     if (sheet.id === MOTHER_ID || sheet.assembling || sheet.paused) return false;
+    const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === "captain" && n.departedAt === void 0);
+    if (captain !== void 0 && this.lostOf(captain) !== void 0) return false;
     if (sheet.run === void 0) return true;
     return !this.runInProgress(sheet);
   }
@@ -42865,6 +43015,13 @@ var DeliveryViewSchema = external_exports2.object({
   note: external_exports2.string(),
   howToOpen: external_exports2.string()
 });
+var StandingNoticeSchema = external_exports2.object({
+  reason: external_exports2.enum(["birth-refused", "node-problem"]),
+  /** 第一行：现在怎么了。和底栏那一句（statusLine）是同一句。 */
+  message: external_exports2.string(),
+  /** 第二行：能照着做的一句。 */
+  whatYouCanDo: external_exports2.string().optional()
+});
 var SheetViewSchema = external_exports2.object({
   apiVersion: external_exports2.literal(API_VERSION),
   sheet: external_exports2.object({
@@ -42878,6 +43035,8 @@ var SheetViewSchema = external_exports2.object({
   }),
   /** 底部状态栏那一句。后台生成的人话，界面不拼。 */
   statusLine: external_exports2.string(),
+  /** 页头下那条常驻说明；没有就整个没有（不是空串）。 */
+  standingNotice: StandingNoticeSchema.optional(),
   header: external_exports2.object({ name: external_exports2.string(), index: external_exports2.number().int(), total: external_exports2.number().int() }),
   /** 继承自母体的圈：最底层，实线带锁。 */
   inherited: external_exports2.array(external_exports2.lazy(() => DomainViewSchema)),
@@ -43512,9 +43671,51 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 // ../dsh-adapter/src/phrases.ts
 var BIRTH_REFUSED = {
   /** 句 2：现在怎么了。 */
-  message: "\u73B0\u5728\u7528\u4E0D\u4E86 AI\uFF1A\u8FD9\u652F\u961F\u4F0D\u8FD8\u6CA1\u914D AI",
+  message: "\u8FD9\u652F\u961F\u4F0D\u8FD8\u6CA1\u914D AI\uFF0C\u73B0\u5728\u5E72\u4E0D\u4E86\u6D3B",
   /** 句 3：你能做什么。 */
-  whatYouCanDo: "\u53BB DeepSeek Harness \u7684\u300C\u8BBE\u7F6E \u2192 \u6A21\u578B\u300D\u91CC\u9009\u4E00\u4E2A\uFF1B\u9009\u597D\u4E86\uFF0C\u5728\u300C\u63D2\u4EF6\u300D\u91CC\u628A\u4E07\u795E\u6BBF\u5173\u6389\u518D\u6253\u5F00"
+  whatYouCanDo: "\u53BB\u300C\u8BBE\u7F6E \u2192 \u6A21\u578B\u300D\u91CC\u914D\u597D AI\uFF1B\u518D\u70B9\u5DE6\u8FB9\u4E00\u680F\u7684\u300C\u63D2\u4EF6\u300D\uFF0C\u628A\u4E07\u795E\u6BBF\u5173\u6389\uFF0C\u518D\u6253\u5F00"
+};
+var ATTACHED_UNREACHABLE = {
+  /** 句 3：你能做什么。队员、队长同一句。 */
+  whatYouCanDo: "\u53BB\u5DE6\u8FB9\u4E00\u680F\u7684\u5BF9\u8BDD\u5217\u8868\u91CC\uFF0C\u70B9\u5F00\u5B83\u4E00\u6B21\uFF1B\u8FD8\u4E0D\u884C\uFF0C\u5148\u8DDF\u522B\u7684\u961F\u5458\u8BF4"
+};
+var attachedUnreachable = (name2) => ({
+  message: `\u627E\u4E0D\u5230\u300C${name2}\u300D\u73B0\u5728\u7684\u5BF9\u8BDD\uFF0C\u8BDD\u9001\u4E0D\u8FC7\u53BB`,
+  whatYouCanDo: ATTACHED_UNREACHABLE.whatYouCanDo
+});
+var ATTACHED_CAPTAIN_UNREACHABLE = {
+  /** 句 2：现在怎么了。 */
+  message: "\u627E\u4E0D\u5230\u961F\u957F\u73B0\u5728\u7684\u5BF9\u8BDD\uFF0C\u8BDD\u9001\u4E0D\u8FC7\u53BB",
+  /** 句 3：你能做什么。 */
+  whatYouCanDo: ATTACHED_UNREACHABLE.whatYouCanDo
+};
+var BIRTH_HELD = {
+  /** 队长此刻也够不着（多半是这样）：先把队长找回来（它那两句在它的卡角标和底栏上，名牌不写长句）。 */
+  captainLost: {
+    /** 句 2：现在怎么了。 */
+    message: "\u8FD8\u6CA1\u51FA\u751F\uFF1A\u961F\u957F\u627E\u4E0D\u5230\uFF0C\u6CA1\u4EBA\u6D3E\u5B83\u51FA\u6765",
+    /** 句 3：你能做什么。字是 Athena 07 号 H 节逐字定的（她去掉了“照队长的名牌”：名牌不写长句，所以把做法写全）。 */
+    whatYouCanDo: "\u5148\u53BB\u5DE6\u8FB9\u4E00\u680F\u7684\u5BF9\u8BDD\u5217\u8868\u91CC\uFF0C\u70B9\u5F00\u961F\u957F\u4E00\u6B21\uFF1B\u518D\u70B9\u5DE6\u8FB9\u4E00\u680F\u7684\u300C\u63D2\u4EF6\u300D\uFF0C\u628A\u4E07\u795E\u6BBF\u5173\u6389\uFF0C\u518D\u6253\u5F00"
+  },
+  /** 队长够得着了，它还没出生：要再启动一次插件才会再试。 */
+  captainBack: {
+    /** 句 2：现在怎么了。 */
+    message: "\u8FD8\u6CA1\u51FA\u751F\uFF1A\u8981\u628A\u4E07\u795E\u6BBF\u5173\u6389\u518D\u6253\u5F00\uFF0C\u5B83\u624D\u518D\u8BD5\u4E00\u6B21\u51FA\u751F",
+    /** 句 3：你能做什么。 */
+    whatYouCanDo: "\u5230\u300C\u63D2\u4EF6\u300D\u91CC\u628A\u4E07\u795E\u6BBF\u5173\u6389\u518D\u6253\u5F00"
+  }
+};
+var ATTACHED_TOOLS_INCOMPLETE = {
+  /** 句 2：现在怎么了（带着要做什么，理由见上）。 */
+  message: "\u8FD9\u4F4D\u961F\u5458\u63A5\u4E0D\u4E86\u56FE\u4E0A\u7684\u6D3B\uFF1A\u4E07\u795E\u6BBF\u7ED9\u5B83\u7684\u672C\u4E8B\u6CA1\u7ED9\u5230\u5B83\u624B\u91CC\uFF1B\u8981\u628A\u4E07\u795E\u6BBF\u5173\u6389\u518D\u6253\u5F00\uFF0C\u624D\u518D\u7ED9\u5B83\u8865\u4E00\u6B21",
+  /** 句 3：你能做什么。 */
+  whatYouCanDo: "\u5B83\u672C\u4EBA\u7167\u5E38\u80FD\u8BF4\u8BDD\uFF1B\u5230\u300C\u63D2\u4EF6\u300D\u91CC\u628A\u4E07\u795E\u6BBF\u5173\u6389\u518D\u6253\u5F00\uFF0C\u4F1A\u7ED9\u5B83\u518D\u8865\u4E00\u6B21"
+};
+var ATTACHED_CAPTAIN_TOOLS_INCOMPLETE = {
+  /** 句 2：现在怎么了（带着要做什么）。 */
+  message: "\u961F\u957F\u6D3E\u4E0D\u4E86\u6D3B\uFF1A\u4E07\u795E\u6BBF\u7ED9\u5B83\u7684\u672C\u4E8B\u6CA1\u7ED9\u5230\u5B83\u624B\u91CC\uFF1B\u8981\u628A\u4E07\u795E\u6BBF\u5173\u6389\u518D\u6253\u5F00\uFF0C\u624D\u518D\u7ED9\u5B83\u8865\u4E00\u6B21",
+  /** 句 3：你能做什么。 */
+  whatYouCanDo: ATTACHED_TOOLS_INCOMPLETE.whatYouCanDo
 };
 
 // ../dsh-adapter/src/agents.ts
@@ -43528,9 +43729,12 @@ var LOGICAL_TOOLS = {
 };
 var textOf = (content) => content.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text ?? "").join("\n").trim();
 var isoOf = (time5) => new Date(time5 < 1e12 ? time5 * 1e3 : time5).toISOString();
+var rawOf = (error123) => error123 instanceof Error ? `${error123.message} ${String(error123.code ?? "")}` : String(error123);
+var hasNoModel = (raw) => /has no provider\/model/i.test(raw);
+var MEMBER_ASLEEP = { message: "\u8FD9\u4F4D\u961F\u5458\u73B0\u5728\u53EB\u4E0D\u9192\uFF0C\u8FD9\u53E5\u8BDD\u6CA1\u9001\u5230", whatYouCanDo: "\u8FC7\u4E00\u4F1A\u513F\u518D\u8BF4\u4E00\u6B21\uFF1B\u8FD8\u4E0D\u884C\u5C31\u5148\u8DDF\u961F\u957F\u8BF4" };
 function humanProblem(error123) {
-  const raw = error123 instanceof Error ? `${error123.message} ${String(error123.code ?? "")}` : String(error123);
-  if (/has no provider\/model/i.test(raw)) return BIRTH_REFUSED.message;
+  const raw = rawOf(error123);
+  if (hasNoModel(raw)) return BIRTH_REFUSED.message;
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|network/i.test(raw)) return "\u8FDE\u4E0D\u4E0A AI";
   if (/\b(401|403)\b|unauthorized|api.?key|credential/i.test(raw)) return "AI \u7684\u6388\u6743\u8FD8\u6CA1\u914D\u597D";
   if (/quota|rate limit|429/i.test(raw)) return "AI \u90A3\u8FB9\u5FD9\uFF0C\u7B49\u4E00\u4F1A\u513F";
@@ -43551,6 +43755,13 @@ function toMessage(event) {
   }
   return void 0;
 }
+var UNREACHABLE_CODE = {
+  /** 名单不知道这位 Bot 此刻住在哪。 */
+  unlocated: "pantheon/attached-unlocated",
+  /** 名单知道它住在哪段，宿主却叫不醒那段。 */
+  unreachable: "pantheon/attached-unreachable"
+};
+var isUnreachableCode = (code) => typeof code === "string" && Object.values(UNREACHABLE_CODE).includes(code);
 function createDshAgents(options) {
   const { ctx, log } = options;
   const never3 = new AbortController();
@@ -43603,25 +43814,83 @@ function createDshAgents(options) {
     if (previous !== void 0 && (previous.provider !== route.provider || previous.model !== route.model)) return;
     agent.model.select({ provider: route.provider, model: route.model, ...previous?.reasoningEffort === void 0 ? {} : { reasoningEffort: previous.reasoningEffort } });
   };
+  const whereLives = (node3) => node3.botId === void 0 ? void 0 : options.botSession?.(node3.botId);
+  const unreachableOf = (node3) => node3.kind === "captain" ? ATTACHED_CAPTAIN_UNREACHABLE : attachedUnreachable(node3.name);
+  const noting = /* @__PURE__ */ new Set();
+  const noteLocated = (node3, now) => {
+    if (node3.sessionId !== void 0 || options.noteLocated === void 0 || noting.has(node3.nodeId)) return;
+    noting.add(node3.nodeId);
+    void options.noteLocated(node3.nodeId, now).catch(() => {
+    }).finally(() => {
+      noting.delete(node3.nodeId);
+    });
+  };
+  const captainLostOf = (child) => {
+    const captain = options.rootOfChild?.(child);
+    return captain !== void 0 && captain.botId !== void 0 && whereLives(captain) === void 0;
+  };
+  const wakeAttached = async (sessionId, who) => {
+    const controller = ctx.get("sessionController");
+    if (controller === void 0) {
+      throw Object.assign(new Error("this host has no session controller (dsh-api-session-controller); cannot reach an attached bot"), { code: "pantheon/no-session-controller", who });
+    }
+    const found = await controller.resolveAgent(sessionId);
+    if ("agent" in found) return found.agent;
+    const error123 = found.error;
+    throw Object.assign(new Error(`attached bot session ${sessionId} (${who}) could not be reached [${String(error123.code)}]: ${String(error123.message)}`), { code: UNREACHABLE_CODE.unreachable, hostCode: error123.code });
+  };
   const waking = /* @__PURE__ */ new Map();
-  const ensureRootLive = (sessionId, why) => {
+  let errorListener;
+  let readyListener;
+  const refusedRoots = /* @__PURE__ */ new Set();
+  const refuseRoot = (sessionId, why) => {
+    refusedRoots.add(sessionId);
+    errorListener?.(sessionId, BIRTH_REFUSED.message, { message: BIRTH_REFUSED.message, whatYouCanDo: BIRTH_REFUSED.whatYouCanDo });
+    log.warn(`pantheon: root agent ${sessionId} has no usable AI; not woken (for ${why})`);
+    return new KernelError("needs-you", BIRTH_REFUSED.message, BIRTH_REFUSED.whatYouCanDo);
+  };
+  const ensureRootLive = (node3, why) => {
+    if (node3.botId !== void 0) {
+      const now = whereLives(node3);
+      if (now === void 0) {
+        return Promise.reject(Object.assign(new Error(`could not tell where attached bot ${node3.botId} (${node3.name} on ${node3.sheetId}) lives now`), { code: UNREACHABLE_CODE.unlocated }));
+      }
+      noteLocated(node3, now);
+      const cold = registry3().get(now) === void 0;
+      return wakeAttached(now, node3.name).then((agent) => {
+        if (cold) log.info(`pantheon: woke attached root agent ${now} (for ${why})`);
+        return agent;
+      });
+    }
+    const sessionId = node3.sessionId;
     if (sessionId === void 0) return Promise.reject(new Error("root agent has no session yet"));
     const agents = registry3();
     const live = agents.get(sessionId);
     if (live !== void 0) return Promise.resolve(live);
     const inflight = waking.get(sessionId);
     if (inflight !== void 0) return inflight;
+    if (refusedRoots.has(sessionId) && routeOf() === void 0) return Promise.reject(refuseRoot(sessionId, why));
+    let refused = false;
     const started = (async () => {
       try {
         if (ctx.get("sessionPersistence") === void 0) throw new Error("session persistence is not ready");
         const route = routeOf();
         const handle = await agents.resume({
           resumeSessionId: sessionId,
-          ...route === void 0 ? {} : { agentOptions: route, setup: recordRoute }
+          ...route === void 0 ? {} : { agentOptions: route },
+          setup: (agentCtx, agent) => {
+            recordRoute(agentCtx, agent);
+            if (agent.model === void 0 || agent.model.current() !== void 0) return;
+            refused = true;
+            throw new KernelError("needs-you", BIRTH_REFUSED.message, BIRTH_REFUSED.whatYouCanDo);
+          }
         });
+        refusedRoots.delete(sessionId);
+        readyListener?.(sessionId);
         log.info(`pantheon: woke root agent ${sessionId} (for ${why})`);
         return handle.agent;
       } catch (error123) {
+        if (refused) throw refuseRoot(sessionId, why);
         log.error(`pantheon: could not wake root agent ${sessionId} (for ${why}): ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
         throw error123;
       }
@@ -43658,20 +43927,52 @@ function createDshAgents(options) {
     }
     return messages.slice(-limit);
   };
+  const stackOf = (error123) => error123 instanceof Error ? error123.stack ?? error123.message : String(error123);
   return {
     async send(node3, text) {
       const blocks = [{ type: "text", text }];
       const agents = registry3();
+      if (node3.botId !== void 0) {
+        const now = whereLives(node3);
+        if (now === void 0) {
+          log.warn(`pantheon: could not tell where attached bot ${node3.botId} (${node3.name} on ${node3.sheetId}) lives now; a message for it was not delivered`);
+          throw new KernelError("needs-you", unreachableOf(node3).message, unreachableOf(node3).whatYouCanDo);
+        }
+        noteLocated(node3, now);
+        try {
+          const live2 = agents.get(now);
+          let agent = live2;
+          if (agent === void 0) {
+            agent = await wakeAttached(now, node3.name);
+            log.info(`pantheon: woke attached root agent ${now} (for a message for it)`);
+          }
+          const message = createUserMessage({ content: blocks, source: { kind: "user" } });
+          agent.followup(message);
+          return { messageId: message.id };
+        } catch (error123) {
+          const code = error123?.code;
+          log.warn(`pantheon: attached bot session ${now} (${node3.name} on ${node3.sheetId}) could not take a message [${String(code)}]: ${stackOf(error123)}`);
+          throw new KernelError("unknown", MEMBER_ASLEEP.message, MEMBER_ASLEEP.whatYouCanDo);
+        }
+      }
       const live = node3.sessionId === void 0 ? void 0 : agents.get(node3.sessionId);
       if (node3.kind === "captain" || live !== void 0) {
-        const agent = live ?? await ensureRootLive(node3.sessionId, "a message for it");
+        const agent = live ?? await ensureRootLive(node3, "a message for it");
         const message = createUserMessage({ content: blocks, source: { kind: "user" } });
         agent.followup(message);
         return { messageId: message.id };
       }
       if (node3.sessionId === void 0) throw new Error("this member has no session yet");
       const root = options.rootOfChild?.(node3);
-      if (root?.sessionId !== void 0) await ensureRootLive(root.sessionId, `a message for member ${node3.sessionId}`);
+      if (root !== void 0 && (root.sessionId !== void 0 || root.botId !== void 0)) {
+        try {
+          await ensureRootLive(root, `a message for member ${node3.sessionId}`);
+        } catch (error123) {
+          if (error123?.code !== UNREACHABLE_CODE.unlocated) throw error123;
+          log.warn(`pantheon: a message for member ${node3.sessionId} (${node3.name} on ${node3.sheetId}) was not delivered: its captain is an attached bot that cannot be located now`);
+          throw new KernelError("needs-you", ATTACHED_CAPTAIN_UNREACHABLE.message, ATTACHED_CAPTAIN_UNREACHABLE.whatYouCanDo);
+        }
+      }
       try {
         const receipt = await subagents().prompt({
           requestId: globalThis.crypto.randomUUID(),
@@ -43684,23 +43985,37 @@ function createDshAgents(options) {
         const code = error123?.code;
         if (code !== "subagent/delivery-unavailable") throw error123;
         log.warn(`pantheon: member ${node3.sessionId} could not take a message [${String(code)}]: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
-        throw new KernelError("unknown", "\u8FD9\u4F4D\u961F\u5458\u73B0\u5728\u53EB\u4E0D\u9192\uFF0C\u8FD9\u53E5\u8BDD\u6CA1\u9001\u5230", "\u8FC7\u4E00\u4F1A\u513F\u518D\u8BF4\u4E00\u6B21\uFF1B\u8FD8\u4E0D\u884C\u5C31\u5148\u8DDF\u961F\u957F\u8BF4");
+        throw new KernelError("unknown", MEMBER_ASLEEP.message, MEMBER_ASLEEP.whatYouCanDo);
       }
     },
     status(node3) {
+      if (node3.botId !== void 0) {
+        const now = whereLives(node3);
+        if (now === void 0) return { live: false, running: false, unreachable: { ...unreachableOf(node3) } };
+        noteLocated(node3, now);
+        const attached = registry3().get(now);
+        const live = { live: attached !== void 0, running: attached?.status === "running" };
+        const toolsIncomplete = options.toolFailures?.get(node3.nodeId);
+        return toolsIncomplete === void 0 ? live : { ...live, toolsIncomplete: { ...toolsIncomplete } };
+      }
+      if (node3.sessionId === void 0 && options.heldBirths?.has(node3.nodeId)) {
+        return { live: false, running: false, unreachable: { ...captainLostOf(node3) ? BIRTH_HELD.captainLost : BIRTH_HELD.captainBack }, held: true };
+      }
       if (node3.sessionId === void 0) return { live: false, running: false };
       const agent = registry3().get(node3.sessionId);
       return { live: agent !== void 0, running: agent?.status === "running" };
     },
     // 没读走的回报 = 收件箱里此刻躺着的（dsh-agent Inbox：nextTurn + nextStep）。读活的，不另存。
     inboxSize(node3) {
-      if (node3.sessionId === void 0) return void 0;
-      const agent = registry3().get(node3.sessionId);
+      const sessionId = node3.botId === void 0 ? node3.sessionId : whereLives(node3);
+      if (sessionId === void 0) return void 0;
+      const agent = registry3().get(sessionId);
       if (agent?.inbox === void 0) return void 0;
       return agent.inbox.nextTurn.length + agent.inbox.nextStep.length;
     },
     async conversation(node3, opts) {
-      return last(await eventsOf(node3.sessionId), opts);
+      const sessionId = node3.botId === void 0 ? node3.sessionId : whereLives(node3);
+      return last(await eventsOf(sessionId), opts);
     },
     events: {
       onMessage(listener) {
@@ -43715,10 +44030,32 @@ function createDshAgents(options) {
         });
       },
       onError(listener) {
+        errorListener = listener;
         return ctx.on("agent/error", (payload) => {
           if (options.debug) console.error("pantheon agent error", payload.error);
           log.warn(`pantheon: agent ${payload.agent.id} errored: ${payload.error instanceof Error ? payload.error.stack ?? payload.error.message : String(payload.error)}`);
-          listener(payload.agent.id, humanProblem(payload.error));
+          const problem = humanProblem(payload.error);
+          listener(payload.agent.id, problem, hasNoModel(rawOf(payload.error)) ? { message: problem, whatYouCanDo: BIRTH_REFUSED.whatYouCanDo } : void 0);
+        });
+      },
+      onReady(listener) {
+        readyListener = listener;
+        return () => {
+          if (readyListener === listener) readyListener = void 0;
+        };
+      }
+    },
+    /**
+     * 启动时核一遍冷着的队长还叫不叫得醒（W284 的 B）。宿主里有路线可用（显式 modelRoute，或者宿主默认没空）就不核：那时要用才叫。
+     * 两样都没有才一位一位试叫：会话里记着路线的叫得活（它跑过一步），没记过的拒——拒了的事经错误监听器交给内核，
+     * 记在那位队长身上。没人碰图纸，页头下也已经说了。
+     * `closing` 说插件在收了：不再叫下一位（叫醒了却没人在它身上挂工具，就是“起来了但没工具、没人知道”）。
+     */
+    async checkColdCaptains(captains, closing = () => false) {
+      if (routeOf() !== void 0) return;
+      for (const captain of captains) {
+        if (captain.sessionId === void 0 || captain.botId !== void 0 || closing()) continue;
+        await ensureRootLive(captain, "the startup check").catch(() => {
         });
       }
     },
@@ -43755,7 +44092,10 @@ function createDshAgents(options) {
         });
         return { sessionId: handle.agent.id };
       }
-      const captain = await ensureRootLive(parent.sessionId, "spawning a member");
+      const captain = await ensureRootLive(parent, "spawning a member").catch((error123) => {
+        options.pending?.delete(sessionId);
+        throw error123;
+      });
       const activation = await subagents().startActivation({
         provider: "spawn",
         label: node3.name,
@@ -43813,6 +44153,71 @@ async function openPantheonStore(ctx) {
     meta: domain3.table("meta")
   };
   return { store, close: () => domain3.close() };
+}
+
+// ../dsh-adapter/src/roster.ts
+var ROSTER_SERVICE = "dsBotRoster";
+var isRoster = (value) => typeof value === "object" && value !== null && typeof value.sessionBot === "function" && typeof value.botSession === "function";
+var answerOf = (value) => typeof value === "string" && value.trim() !== "" ? value : void 0;
+var detail = (error123) => error123 instanceof Error ? error123.stack ?? error123.message : String(error123);
+function readRoster(ctx, log) {
+  const failing = /* @__PURE__ */ new Set();
+  const flag = (kind, now2, problem, recovered) => {
+    if (now2 === failing.has(kind)) return;
+    if (now2) {
+      failing.add(kind);
+      log.warn(problem());
+    } else {
+      failing.delete(kind);
+      log.info(recovered);
+    }
+  };
+  const now = () => {
+    let value;
+    try {
+      value = ctx.get(ROSTER_SERVICE);
+    } catch (error123) {
+      flag("throws", true, () => `pantheon: could not read "${ROSTER_SERVICE}": ${detail(error123)}`, `pantheon: "${ROSTER_SERVICE}" can be read again`);
+      return void 0;
+    }
+    if (value === void 0) {
+      failing.delete("shape");
+      failing.delete("throws");
+      failing.delete("self");
+      return void 0;
+    }
+    if (!isRoster(value)) {
+      flag("shape", true, () => `pantheon: "${ROSTER_SERVICE}" is provided but not in the shape pantheon reads (it needs sessionBot(sessionId) and botSession(botId) as functions); members attached to bots stay unreachable until DS Bot provides them`, `pantheon: "${ROSTER_SERVICE}" is provided in the shape pantheon reads`);
+      return void 0;
+    }
+    flag("shape", false, () => "", `pantheon: "${ROSTER_SERVICE}" is provided in the shape pantheon reads`);
+    return value;
+  };
+  const ask = (which, id2) => {
+    const roster = now();
+    if (roster === void 0) return void 0;
+    let raw;
+    try {
+      raw = roster[which](id2);
+    } catch (error123) {
+      flag("throws", true, () => `pantheon: "${ROSTER_SERVICE}.${which}" threw for ${which === "sessionBot" ? "session" : "bot"} ${id2}: ${detail(error123)}`, `pantheon: "${ROSTER_SERVICE}" answers again`);
+      return void 0;
+    }
+    flag("throws", false, () => "", `pantheon: "${ROSTER_SERVICE}" answers again`);
+    const answer = answerOf(raw);
+    if (answer === void 0) return void 0;
+    if (which === "botSession" && answer === id2) {
+      flag("self", true, () => `pantheon: "${ROSTER_SERVICE}.botSession" says bot ${id2} lives in a session named like the bot itself (that is how DS Bot 0.4.3's chatOf answers when it cannot tell); treated as not found`, `pantheon: "${ROSTER_SERVICE}.botSession" tells where a bot lives again`);
+      return void 0;
+    }
+    flag("self", false, () => "", `pantheon: "${ROSTER_SERVICE}.botSession" tells where a bot lives again`);
+    return answer;
+  };
+  return {
+    sessionBot: (sessionId) => ask("sessionBot", sessionId),
+    botSession: (botId) => ask("botSession", botId),
+    present: () => now() !== void 0
+  };
 }
 
 // ../dsh-adapter/src/tools.ts
@@ -44178,6 +44583,18 @@ var MemberMounts = class {
     if (problems.length > 0) throw new Error(`pantheon: could not unmount tools from ${problems.length} agent(s): ${problems.map((problem) => String(problem)).join(" | ")}`);
   }
 };
+var MemberToolFailures = class {
+  failed = /* @__PURE__ */ new Map();
+  note(nodeId, phrases) {
+    this.failed.set(nodeId, phrases);
+  }
+  clear(nodeId) {
+    this.failed.delete(nodeId);
+  }
+  get(nodeId) {
+    return this.failed.get(nodeId);
+  }
+};
 function unloadPantheon(parts) {
   try {
     parts.ledger?.disposeAll();
@@ -44193,6 +44610,21 @@ function mountMember(options, agent) {
   const kind = node3?.kind ?? (pendingId === void 0 ? void 0 : options.kernel.nodeKind(pendingId));
   if (node3 === void 0 && pendingId === void 0) return;
   options.pending.delete(agent.id);
+  if (node3?.botId === void 0) {
+    mountTools(options, agent, kind);
+    return;
+  }
+  try {
+    mountTools(options, agent, kind);
+  } catch (error123) {
+    const detail2 = error123 instanceof Error ? error123.stack ?? error123.message : String(error123);
+    options.log.error(`pantheon: could not mount tools on attached teammate ${node3.nodeId} (bot ${node3.botId}) in session ${agent.id} (${kind}); left as it is so the bot stays usable, the blueprint shows it as needing you: ${detail2}`);
+    options.failures?.note(node3.nodeId, kind === "captain" ? ATTACHED_CAPTAIN_TOOLS_INCOMPLETE : ATTACHED_TOOLS_INCOMPLETE);
+    return;
+  }
+  options.failures?.clear(node3.nodeId);
+}
+function mountTools(options, agent, kind) {
   options.mounts?.unmount(agent.id);
   const toolkits = options.toolkits ?? buildMemberToolkits(options.kernel, options.log);
   const wanted = kind === "captain" ? [...toolkits.member, ...toolkits.captain] : toolkits.member;
@@ -44201,7 +44633,15 @@ function mountMember(options, agent) {
   if (tools === void 0) throw new Error(`pantheon: cannot mount tools on ${agent.id} (${kind}): this agent's ctx has no tools service`);
   const disposers = [];
   try {
-    for (const tool of wanted) disposers.push(tools.register(tool));
+    for (const tool of wanted) {
+      let dispose;
+      try {
+        dispose = tools.register(tool);
+      } catch (error123) {
+        throw new Error(`pantheon: could not register tool "${tool.name}" on ${agent.id} (${kind}): ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+      }
+      disposers.push(dispose);
+    }
     const visible = new Set(tools.definitions(agent).map((definition) => definition.name));
     const missing = checklist.filter((name2) => !visible.has(name2));
     if (missing.length > 0) {
@@ -44253,7 +44693,19 @@ async function bootstrapTeam(deps, spec) {
   const team = kernel.teamOf(spec.id);
   const captain = team?.captain;
   if (team === void 0 || captain === void 0) throw new KernelError("unknown", "\u8FD9\u5F20\u56FE\u7EB8\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
-  if (captain.sessionId === void 0) {
+  const attachBot = async (nodeId, name2, botId) => {
+    const now = deps.botSession?.(botId);
+    if (now === void 0) {
+      log.warn(`pantheon: could not tell where attached bot ${botId} (${name2} on ${spec.id}) lives now; it is not on the team until the roster knows`);
+      return false;
+    }
+    await kernel.attachSession(nodeId, now);
+    log.info(`pantheon: attached bot ${name2} of "${spec.id}" to the session it lives in now`);
+    return true;
+  };
+  if (captain.sessionId === void 0 && captain.botId !== void 0) {
+    await attachBot(captain.id, captain.name, captain.botId);
+  } else if (captain.sessionId === void 0) {
     let born;
     try {
       born = await agents.spawn(refOf(captain), void 0, captain.charter);
@@ -44271,7 +44723,24 @@ async function bootstrapTeam(deps, spec) {
   if (liveCaptain === void 0) throw new KernelError("unknown", "\u961F\u957F\u51FA\u751F\u540E\u6CA1\u6709\u7559\u4E0B\u6863\u6848", "\u7A0D\u7B49");
   for (const member of live?.members ?? []) {
     if (member.sessionId !== void 0) continue;
-    const born = await agents.spawn(refOf(member), refOf(liveCaptain), member.charter);
+    if (member.botId !== void 0) {
+      await attachBot(member.id, member.name, member.botId);
+      continue;
+    }
+    let born;
+    try {
+      born = await agents.spawn(refOf(member), refOf(liveCaptain), member.charter);
+    } catch (error123) {
+      if (isUnreachableCode(error123?.code) && deps.heldBirths !== void 0) {
+        deps.heldBirths.add(member.id);
+        log.warn(`pantheon: member "${member.name}" of "${spec.id}" was not born: its captain is an attached bot that cannot be reached now; pantheon will try again next time it starts`);
+        continue;
+      }
+      if (!(error123 instanceof KernelError) || error123.code !== "needs-you") throw error123;
+      await kernel.noteBirthRefused(spec.id, { message: error123.message, ...error123.whatYouCanDo === void 0 ? {} : { whatYouCanDo: error123.whatYouCanDo } });
+      log.warn(`pantheon: team "${spec.id}" was not born: member "${member.name}" was refused: ${error123.message}${error123.whatYouCanDo === void 0 ? "" : ` \xB7 ${error123.whatYouCanDo}`}`);
+      return;
+    }
     await kernel.attachSession(member.id, born.sessionId);
     log.info(`pantheon: member "${member.name}" of "${spec.id}" was born`);
   }
@@ -44317,28 +44786,52 @@ function apply(ctx, rawConfig) {
   const pending = /* @__PURE__ */ new Map();
   const listeners = /* @__PURE__ */ new Set();
   let kernel;
+  let agents;
   let ledger;
   let closeStore;
+  let closing = false;
   const ready = (async () => {
     const opened = await openPantheonStore(ctx);
     closeStore = () => opened.close();
-    const agents = createDshAgents({
+    const roster = readRoster(ctx, log);
+    const heldBirths = /* @__PURE__ */ new Set();
+    const toolFailures = new MemberToolFailures();
+    const created = createDshAgents({
       ctx,
       log,
       pending,
+      heldBirths,
+      toolFailures,
       ...config3.modelRoute === void 0 ? {} : { agentOptions: config3.modelRoute },
       ...config3.debug === true ? { debug: true } : {},
+      botSession: (botId) => roster.botSession(botId),
+      // 适配层查到一位接上来的队员此刻住在哪、档案上还没记会话：让内核记上（它从此算「出生了」，不用重启插件）。
+      // 内核这时一定已经造好——status 只在内核起来之后才会被问。记上了、没记上，都写一行：事后查得到它是怎么回来的。
+      noteLocated: (nodeId, sessionId) => {
+        const noting = kernel?.attachSession(nodeId, sessionId);
+        if (noting === void 0) return Promise.reject(new Error("the kernel is not up yet"));
+        return noting.then(
+          () => {
+            log.info(`pantheon: attached teammate ${nodeId} lives in session ${sessionId} now; recorded on its record`);
+          },
+          (error123) => {
+            log.warn(`pantheon: could not record where attached teammate ${nodeId} lives now: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
+            throw error123;
+          }
+        );
+      },
       rootOfChild: (child) => {
         const captain = kernel?.teamOf(child.sheetId)?.captain;
         return captain === void 0 ? void 0 : refOf(captain);
       }
     });
-    const started = new Kernel({ store: opened.store, agents, log });
+    agents = created;
+    const started = new Kernel({ store: opened.store, agents: created, log, sessionBot: (sessionId) => roster.sessionBot(sessionId) });
     kernel = started;
     const toolkits = buildMemberToolkits(started, log);
     const mounts = new MemberMounts(log);
     ledger = mounts;
-    const mountOptions = { ctx, kernel: started, log, pending, toolkits, mounts };
+    const mountOptions = { ctx, kernel: started, log, pending, toolkits, mounts, failures: toolFailures };
     installMemberSupport(mountOptions);
     await started.load();
     const agentsService = ctx.get("agents");
@@ -44349,7 +44842,7 @@ function apply(ctx, rawConfig) {
     await started.start();
     for (const listener of listeners) started.subscribe(listener);
     if (config3.team !== void 0) {
-      await bootstrapTeam({ kernel: started, agents, log }, readTeamSpec(config3.team));
+      await bootstrapTeam({ kernel: started, agents: created, log, heldBirths, botSession: (botId) => roster.botSession(botId) }, readTeamSpec(config3.team));
     }
     log.info("pantheon: kernel ready");
     return started;
@@ -44357,7 +44850,18 @@ function apply(ctx, rawConfig) {
   ready.catch((error123) => {
     log.error(`pantheon: could not start: ${error123 instanceof Error ? error123.stack ?? error123.message : String(error123)}`);
   });
+  ctx.inject(["sessionPersistence"], function checkColdCaptains() {
+    void ready.then(async (started) => {
+      const port = agents;
+      if (port === void 0) return;
+      await port.checkColdCaptains(started.coldCaptains(), () => closing);
+    }, () => {
+    }).catch((error123) => {
+      log.warn(`pantheon: could not check the cold captains: ${error123 instanceof Error ? error123.message : String(error123)}`);
+    });
+  });
   ctx.effect(() => () => {
+    closing = true;
     unloadPantheon({ ledger, kernel, closeStore, log });
   }, "pantheon: lifetime");
   const backend = {

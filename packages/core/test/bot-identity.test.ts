@@ -17,7 +17,7 @@
  * 步 2（A3）内核这一侧，在文件最后：
  *   ⑧ 口子说“够不着”的那一位，撞上「还没出生，稍等」那八道闸（说话、跟圈说、加人、开始、换人、交活、提异议、派活）——
  *      改回口子那两句，不再说“稍等”（等多久都不会自己出生）；口子不说 ＝ 以前，原句一个字不变；
- *   ⑨ 队长找不到那一相：图纸“需要你”、队长名牌写那一句、底栏点名队长、开始的按钮暗着；找回来了全复原；
+ *   ⑨ 队长找不到那一相：图纸“需要你”、队长名牌照旧写圈名、底栏点名队长、开始的按钮暗着；找回来了全复原；
  *   ⑩ 出生被搁下的队员（口子说 held）：名牌照旧“需要你”，底栏另数一句“还没出生”，不和“找不到”混在一起；
  *   ⑪ 内核每一处送话都经 refOf（Theseus 步 1 清单②那 21 处）。
  * 工具挂不上时出声但放行（Hermes 12-04 定），内核这一侧，在文件最后：
@@ -456,7 +456,7 @@ for (const [index, gate] of GATES.entries()) {
   })
 }
 
-test('⑨ A3 队长找不到那一相：图纸“需要你”、队长名牌写那一句、底栏点名队长、开始的按钮暗着（和内核拒绝开始是同一个判断）；真去开始，一个字不记；找回来了全复原', async () => {
+test('⑨ A3 队长找不到那一相：图纸“需要你”、队长名牌照旧写圈名、底栏点名队长、开始的按钮暗着（和内核拒绝开始是同一个判断）；真去开始，一个字不记；找回来了全复原', async () => {
   const agents = reachAgents()
   const { kernel, store, yi } = await sealedTeam(agents)
   try {
@@ -469,7 +469,10 @@ test('⑨ A3 队长找不到那一相：图纸“需要你”、队长名牌写�
     view = await viewOf(kernel)
     assert.equal(view.sheet.status, 'needs-you')
     assert.equal((await rowOf(kernel))?.statusLabel, '需要你', '总目录卡片上写“需要你”')
-    assert.equal(view.captain.name, CAPTAIN_LOST.message, '队长名牌不写圈名，写那句“现在怎么了”')
+    // 名牌不换字，照旧写圈名（Athena 07 号的 H 节：长句进名牌会被卡片压住；合主线时把主线的做法带进来，队长挂不上工具那一支早就这样了）。
+    // 那句“现在怎么了”在底栏里。
+    assert.equal(view.captain.name, '领袖', '队长名牌照旧写圈名')
+    assert.notEqual(view.captain.name, CAPTAIN_LOST.message, '那句长话不进名牌')
     assert.deepEqual(view.nodes.find((n) => n.id === yi.id)?.badge, { state: 'idle', label: '空闲', note: '等着接活' }, '够得着的队员照旧')
     assert.equal(view.statusLine, '队长找不到，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈', '底栏点名队长')
     assert.equal(view.canRun, false, '开始的话送不到：按钮暗着')

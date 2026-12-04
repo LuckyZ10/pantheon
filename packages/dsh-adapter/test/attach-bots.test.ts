@@ -9,7 +9,7 @@
  *
  * 后半（A3）验接上来的**队长**：它不出生；名单查不到时不挡别人（Hermes 定的“乙”）；名单后来对上、不用重启就自己恢复；
  * 队长找不到时图纸、名牌、底栏各写什么原句、开始不了一个字不记；混合队里队长找不到时队员的出生被搁下、重载一次才生；
- * 出生出来、此刻冷着的队员，队长找不到时跟它说话也回队长那两句。
+ * 出生出来、此刻冷着的队员，队长找不到时跟它说话也回队长那两句；主线加的「启动时核冷队长」不碰接上来的队长（A3⑧）。
  * 走出生那条真路的几条用 bootstrapped（账上先只搬进档案，再带着 team 配置装插件）。
  * 最后八条（挂不上①–⑧）：接上来的队员身上万神殿的工具挂不上时，出声但放行（Hermes 12-04 定）——它照常活着、照常说话，
  * 真话进过程记录，图上记成“需要你”；旧队伍（不带 botId）照旧抛。出事的三种造法是假宿主的 host.unmountable。
@@ -486,7 +486,7 @@ test('A3① 队长是接上来的 Bot（走出生那条真路）：队长不出�
   }
 })
 
-test('A3② 三位都是接上来的 Bot、名单不知道队长住在哪：谁都不出生、插件起得来、队伍照样合上；队长档案上不记任何编号（不退回 Bot 编号本身）；图纸“需要你”、队长名牌写那一句；够得着的甲照常说话', async () => {
+test('A3② 三位都是接上来的 Bot、名单不知道队长住在哪：谁都不出生、插件起得来、队伍照样合上；队长档案上不记任何编号（不退回 Bot 编号本身）；图纸“需要你”、队长名牌照旧写圈名；够得着的甲照常说话', async () => {
   const spec = specWithBots()
   spec.members[1] = { ...spec.members[1], botId: YI_BOT }
   const roster = fakeRoster({ [JIA]: 'sess-jia-now', [YI_BOT]: 'sess-yi-now' })
@@ -502,7 +502,9 @@ test('A3② 三位都是接上来的 Bot、名单不知道队长住在哪：谁�
     const view = await viewOf(host)
     assert.equal(view.sheet.assembling, false, '队伍照样合上：队长找不到不挡别人')
     assert.equal(view.sheet.status, 'needs-you')
-    assert.equal(view.captain.name, ATTACHED_CAPTAIN_UNREACHABLE.message, '队长名牌写那句“现在怎么了”')
+    // 名牌不换字，照旧写圈名（Athena 07 号的 H 节：长句进名牌会被卡片压住；合主线时把主线的做法带进来）。那句“现在怎么了”在队长的角标上（下面）和底栏里。
+    assert.equal(view.captain.name, '领袖', '队长名牌照旧写圈名')
+    assert.notEqual(view.captain.name, ATTACHED_CAPTAIN_UNREACHABLE.message, '那句长话不进名牌')
     assert.equal(view.statusLine, '队长找不到，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
     assert.equal(view.canRun, false)
     assert.deepEqual(await badgeOf(host, '队长'), { state: 'needs-you', label: '需要你', note: ATTACHED_CAPTAIN_UNREACHABLE.message })
@@ -565,7 +567,7 @@ test('A3③ 名单后来对上了、没重启插件：装插件那天找不到�
   }
 })
 
-test('A3④⑤ 队长找不到那一相（原句从真跑里取）：图纸状态「需要你」、总目录写「需要你」、队长名牌不写圈名、写那句“现在怎么了”、底栏点名队长、开始的按钮暗着；真去开始，回队长那两句，话不交、一个字不记，也不退回档案上的旧段', async () => {
+test('A3④⑤ 队长找不到那一相（原句从真跑里取）：图纸状态「需要你」、总目录写「需要你」、队长名牌照旧写圈名、那两句在它的卡角标上、底栏点名队长、开始的按钮暗着；真去开始，回队长那两句，话不交、一个字不记，也不退回档案上的旧段', async () => {
   const roster = fakeRoster({ [JIA]: 'sess-jia-now' })
   const { host, store } = await attached({ roster })
   try {
@@ -574,7 +576,7 @@ test('A3④⑤ 队长找不到那一相（原句从真跑里取）：图纸状�
     host.cold('sess-jia-now')
     const view = await viewOf(host)
     assert.equal(view.sheet.status, 'needs-you', '图纸状态')
-    assert.equal(view.captain.name, ATTACHED_CAPTAIN_UNREACHABLE.message, '队长名牌')
+    assert.equal(view.captain.name, '领袖', '队长名牌照旧写圈名，不写那句长话')
     assert.equal(view.statusLine, '队长找不到，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈', '底栏')
     assert.equal(view.canRun, false, '开始的按钮暗着')
     assert.deepEqual(view.nodes.find((node) => node.name === '队长')?.badge, { state: 'needs-you', label: '需要你', note: ATTACHED_CAPTAIN_UNREACHABLE.message })
@@ -599,7 +601,7 @@ test('A3④⑤ 队长找不到那一相（原句从真跑里取）：图纸状�
   }
 })
 
-test('A3⑥ 混合队、队长找不到：队里还有一位要队长派出来的乙——插件起得来（不硬生）、队伍照样合上、乙画成“需要你”写“队长找不到，没人派它出来”、一位都没生；队长找回来后名牌改成“把万神殿关掉再打开”；重载一次，乙才出生', async () => {
+test('A3⑥ 混合队、队长找不到：队里还有一位要队长派出来的乙——插件起得来（不硬生）、队伍照样合上、乙画成“需要你”写“队长找不到，没人派它出来”、一位都没生；队长找回来后乙的角标改成“要把万神殿关掉再打开”；重载一次，乙才出生', async () => {
   const roster = fakeRoster({ [JIA]: 'sess-jia-now' })
   const { host, store, file } = await bootstrapped({ roster, cold: ['sess-jia-now'] })
   try {
@@ -609,7 +611,8 @@ test('A3⑥ 混合队、队长找不到：队里还有一位要队长派出来�
     let view = await viewOf(host)
     assert.equal(view.sheet.assembling, false, '队伍照样合上——不卡“正在组队”')
     assert.equal(view.sheet.status, 'needs-you')
-    assert.equal(view.captain.name, ATTACHED_CAPTAIN_UNREACHABLE.message)
+    // 队长的名牌前后都是圈名（07 号的 H 节）；那两句在它的卡角标上和底栏里
+    assert.equal(view.captain.name, '领袖', '队长名牌照旧写圈名，不写那句长话')
     // 底栏把两种分开数：找不到的是队长；乙不是“找不到”，是还没出生（照着“找不到”去对话列表里找它，是找不到的）
     assert.equal(view.statusLine, '队长找不到，需要你看一眼 · 1 位队员还没出生 · 1 位队员等着接活 · 继承 3 个圈')
     assert.deepEqual(view.nodes.find((node) => node.name === '乙')?.badge, { state: 'needs-you', label: '需要你', note: BIRTH_HELD.captainLost.message })
@@ -628,7 +631,7 @@ test('A3⑥ 混合队、队长找不到：队里还有一位要队长派出来�
     assert.match(log, /warn pantheon: could not tell where attached bot session-captain-0000 \(队长 on demo\) lives now; it is not on the team until the roster knows/)
     assert.match(log, /warn pantheon: member "乙" of "demo" was not born: its captain is an attached bot that cannot be reached now; pantheon will try again next time it starts/)
     assert.doesNotMatch(log, /pantheon: could not start|team "demo" was not born/, '没走“出生被拒”，插件起得来')
-    // 队长找回来了（名单知道它在哪了）：名牌照实改成“把万神殿关掉再打开”——乙这一回不会自己出生
+    // 队长找回来了（名单知道它在哪了）：队长的名牌还是圈名；乙的角标照实改成“要把万神殿关掉再打开”——乙这一回不会自己出生
     roster.bots.set(CAPTAIN, 'sess-captain-now')
     roster.sessions.set('sess-captain-now', CAPTAIN)
     host.cold('sess-captain-now')
@@ -682,6 +685,56 @@ test('A3⑦ 出生出来、此刻冷着的队员，队长是接上来的 Bot、�
     assert.deepEqual(host.prompts, [{ childSessionId: YI_SESSION, text: '[对话] 再试一次' }], '这一回话交给了乙')
     assert.ok(host.resolved.some((id) => id === 'sess-captain-now'), `该请控制器找队长的当前段；实际 ${JSON.stringify(host.resolved)}`)
     assert.equal(saidChanges(store).length, 1, '只有送到的那句记了账')
+  } finally {
+    await host.unload()
+  }
+})
+
+/** 一支旧队伍（不带 botId）：它的冷队长是主线「启动时核一遍」本来的对象。 */
+const OLD_TEAM: TeamSpec = {
+  id: 'old',
+  name: '旧队伍',
+  purpose: '队长和队员都是万神殿自己生的',
+  captain: { name: '旧队长', duty: '带队伍', charter: '你是旧队长。', bounds: '' },
+  members: [{ name: '旧队员', duty: '搭把手', charter: '你是旧队员。', bounds: '' }],
+}
+
+test('A3⑧ 主线加的「启动时核冷队长还叫不叫得醒」（宿主里没有路线可用时才核）不碰接上来的队长：名单知道它此刻住在哪、它冷着——装完插件没人叫它（它用自己的模型，没有“没有可用的 AI”那回事；要跟它说话时再叫，A2⑤）；同一宿主里旧队伍的冷队长照旧核', async () => {
+  const store = createMemoryStore()
+  const seeder = new Kernel({ store, agents: silentAgents() })
+  await seeder.start()
+  await seeder.importTeam(specWithBots())
+  const attachedTeam = seeder.teamOf('demo')!
+  await seeder.attachSession(attachedTeam.captain!.id, CAPTAIN_OLD)
+  await seeder.attachSession(attachedTeam.members[0]!.id, JIA_OLD)
+  await seeder.attachSession(attachedTeam.members[1]!.id, YI_SESSION)
+  await seeder.sealCaptain('demo')
+  // 同一账上再放一支旧队伍：它的冷队长这一步照旧要核，也当“核查跑到了”的记号
+  await seeder.importTeam(OLD_TEAM)
+  const oldTeam = seeder.teamOf(OLD_TEAM.id)!
+  await seeder.attachSession(oldTeam.captain!.id, 'sess-old-captain')
+  await seeder.attachSession(oldTeam.members[0]!.id, 'sess-old-member')
+  await seeder.sealCaptain(OLD_TEAM.id)
+  seeder.dispose()
+  const host = await fakeHost(store)
+  host.provideRoster(fakeRoster({ [CAPTAIN]: 'sess-captain-now' }))
+  for (const id of ['sess-captain-now', CAPTAIN_OLD, 'sess-old-captain', 'sess-old-member']) host.cold(id)
+  try {
+    await host.load()
+    // 这个假宿主没配默认模型、配置里也没有 modelRoute：宿主里没有路线可用，主线上这一步只在这样的时候才核
+    assert.equal(host.defaults.selection, undefined)
+    assert.equal(host.live.has('sess-captain-now'), false, '接上来的队长冷着')
+    assert.deepEqual(host.resolved, [], '装插件本身不叫它')
+    // 会话存储到了，核查跑起来。旧队伍的队长被试叫（这个假宿主的 registry.resume 一调就抛，留一行错误日志）：等这一行
+    host.providePersistence()
+    const tried = () => host.lines.some((line) => /error pantheon: could not wake root agent sess-old-captain \(for the startup check\)/.test(line))
+    await settled(tried, `旧队伍的队长该在启动时被试叫一回；插件日志：\n${host.lines.join('\n')}`)
+    // 核查那一圈循环后面全是微任务：过一个宏任务它一定跑完了
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(host.resolved, [], '接上来的队长没被请控制器叫')
+    assert.deepEqual(host.woke, [], '也没被叫活')
+    assert.equal(host.live.has('sess-captain-now'), false, '它还冷着')
+    assert.doesNotMatch(host.lines.join('\n'), /woke attached root agent[^\n]*the startup check/, '日志里也没有“启动核查叫醒了它”')
   } finally {
     await host.unload()
   }

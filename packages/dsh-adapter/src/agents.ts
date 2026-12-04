@@ -4,7 +4,7 @@
  * 队员在宿主里是两种 agent：队长是树根（`ctx.agents.create`，一个持久会话）；队员是队长派出来的孩子
  * （`ctx.subagents.startActivation`，provider `spawn`）。发消息：
  *   - 活着的：直接 `agent.followup(一条用户说的话)`——会话日志里记一条 UserMessage（ADR-012）；
- *   - 冷的队长：先 `ctx.agents.resume`（带着路线兜底）再发；
+ *   - 冷的队长：先 `ctx.agents.resume`（带着路线兜底）再发。它现在没有可用的 AI 就不叫醒，回那两句，事情记在它身上（W284 的 B）；
  *   - 冷的队员：先把它的队长叫活——宿主的规矩，子代理树根不活着就不收给孩子的话——再 `ctx.subagents.prompt`
  *     捎话（以用户的身份，原文和回执编号由宿主落进子会话）。
  * 队员做完一轮就冷下来，是 DSH 的规矩；要用时再叫。
@@ -18,7 +18,7 @@
  * 队长一步模型都没跑过就关了宿主，落盘的状态里就没有路线，下次恢复永远跑不起来，还会把送到的话吃掉。
  */
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { KernelError, type AgentPort, type AgentStatus, type ConversationMessage, type LoggerPort, type NodeRef } from '../../core/src/index.ts'
+import { KernelError, type AgentPort, type AgentRefusal, type AgentStatus, type ConversationMessage, type LoggerPort, type NodeRef } from '../../core/src/index.ts'
 import type { DshAgent, DshContentBlock, DshContext, DshMessage, DshSessionEvent } from './dsh.ts'
 import { ATTACHED_CAPTAIN_UNREACHABLE, BIRTH_HELD, BIRTH_REFUSED, attachedUnreachable } from './phrases.ts'
 import type { ToolsIncomplete } from './tools.ts'
@@ -38,6 +38,12 @@ const textOf = (content: readonly DshContentBlock[]): string =>
 
 const isoOf = (time: number): string => new Date(time < 1e12 ? time * 1000 : time).toISOString()
 
+/** 宿主扔出来的错，连它的 code 一起写成一行（宿主的 RemoteError 把 code 单独放一个字段，message 里没有）。 */
+const rawOf = (error: unknown): string => error instanceof Error ? `${error.message} ${String((error as { code?: unknown }).code ?? '')}` : String(error)
+
+/** 宿主在真要发请求时才说“没有模型”（provider 或 model 是空的）。这是一类能照着做的错：第二句有定稿的。 */
+const hasNoModel = (raw: string): boolean => /has no provider\/model/i.test(raw)
+
 /**
  * 冷着的队员叫不醒时对用户说的两句（宿主拒收给孩子的话：树根叫不活、这棵树正在收拢、在场名额满了、会话读不了）。
  * 接上来的 Bot「名单说住在这段、宿主却叫不醒」时也说这两句（步 2 · A2：叫不醒照冷队员那两句翻）。
@@ -46,10 +52,10 @@ const MEMBER_ASLEEP = { message: '这位队员现在叫不醒，这句话没送�
 
 /** 宿主的真话（英文、错误码）不给用户看；这里只挑认得的几种说成人话，真话进过程记录。 */
 export function humanProblem(error: unknown): string {
-  const raw = error instanceof Error ? `${error.message} ${String((error as { code?: unknown }).code ?? '')}` : String(error)
-  // 宿主在真要发请求时才说“没有模型”（provider 或 model 是空的）。这条排在最前面：它下面那条“授权”是给真 401/403、没填 API key 的，
+  const raw = rawOf(error)
+  // “没有模型”这条排在最前面：它下面那条“授权”是给真 401/403、没填 API key 的，
   // “没配模型”和“授权没配好”不是一回事，用户照着“授权”那句去找是找不到的。
-  if (/has no provider\/model/i.test(raw)) return BIRTH_REFUSED.message
+  if (hasNoModel(raw)) return BIRTH_REFUSED.message
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|network/i.test(raw)) return '连不上 AI'
   if (/\b(401|403)\b|unauthorized|api.?key|credential/i.test(raw)) return 'AI 的授权还没配好'
   if (/quota|rate limit|429/i.test(raw)) return 'AI 那边忙，等一会儿'
@@ -126,7 +132,13 @@ export const UNREACHABLE_CODE = {
 /** 这个错是不是适配层说的「这位接上来的 Bot 此刻够不着」（code 是上面两个之一）。 */
 export const isUnreachableCode = (code: unknown): boolean => typeof code === 'string' && (Object.values(UNREACHABLE_CODE) as string[]).includes(code)
 
-export function createDshAgents(options: DshAgentsOptions): AgentPort {
+/** createDshAgents 回的东西：队员口子，外加一件只给适配层入口用的事。 */
+export interface DshAgents extends AgentPort {
+  /** 启动时核一遍冷着的队长还叫不叫得醒（W284 的 B，见 createDshAgents 里的说明）。 */
+  checkColdCaptains(captains: readonly NodeRef[], closing?: () => boolean): Promise<void>
+}
+
+export function createDshAgents(options: DshAgentsOptions): DshAgents {
   const { ctx, log } = options
   const never = new AbortController()
   const timeout = (ms: number): AbortSignal => AbortSignal.timeout(ms)
@@ -276,11 +288,33 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
   /** 正在叫醒的树根：会话编号 → 那一次恢复。同一队长同时在叫的共用这一回（宿主对同一会话恢复两回会打架）。 */
   const waking = new Map<string, Promise<DshAgent>>()
 
+  /** 内核挂上来的监听器（start() 时经 events.onError / onReady 挂的）。冷队长叫不醒时也走出错那一条：让内核把这件事记在它身上。 */
+  let errorListener: ((sessionId: string, problem: string, refusal?: AgentRefusal) => void) | undefined
+  let readyListener: ((sessionId: string) => void) | undefined
+
+  /**
+   * 刚因为“没有可用的 AI”拒过的队长（会话编号）。宿主默认还是空的、它的会话也动不了——再叫是同一个结果：
+   * 直接回那两句，不再去宿主里走一遍恢复（每走一遍都从盘上读一回会话）。宿主默认有了，或者它叫活了，就从这里拿掉。
+   */
+  const refusedRoots = new Set<string>()
+
+  /** 冷队长现在没有可用的 AI：告诉内核（走“队员出错”那条路）、留一行日志、抛那两句。 */
+  const refuseRoot = (sessionId: string, why: string): KernelError => {
+    refusedRoots.add(sessionId)
+    errorListener?.(sessionId, BIRTH_REFUSED.message, { message: BIRTH_REFUSED.message, whatYouCanDo: BIRTH_REFUSED.whatYouCanDo })
+    log.warn(`pantheon: root agent ${sessionId} has no usable AI; not woken (for ${why})`)
+    return new KernelError('needs-you', BIRTH_REFUSED.message, BIRTH_REFUSED.whatYouCanDo)
+  }
+
   /**
    * 把一位树根（队长）叫活：活着就原样给，冷着就恢复——带着路线兜底，和出生时那条记路线的 setup。`why` 只进日志。
+   * 叫不醒分两种，出声的地方不一样：
+   *   - 没有可用的 AI（会话里没记过路线、宿主默认也空）：不叫醒，回那两句，事情经错误监听器记在这位队长身上（W284 的 B）；
+   *   - 别的错（会话读不了……）：照旧写错误日志、原样往上抛。
    *
-   * 队长是接上来的 Bot 时（NodeRef 带 botId）另走一条：它此刻住在哪要现问名单，叫活交给宿主的会话控制器。
+   * 队长是接上来的 Bot 时（NodeRef 带 botId）另走一条，上面那两步都不经过：它此刻住在哪要现问名单，叫活交给宿主的会话控制器。
    * 不能走下面的 agents.resume——那会拿档案上的旧编号，把一段已经翻篇的对话叫成树根，之后给队员捎的话全挂在旧段上。
+   * 这一条里也没有“没有可用的 AI 就拒”：接上来的 Bot 用它自己的模型，不走这儿配的路线。够不着照旧抛带 code 的错（调用方按 code 说话）。
    */
   const ensureRootLive = (node: NodeRef, why: string): Promise<DshAgent> => {
     if (node.botId !== undefined) {
@@ -302,18 +336,36 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
     if (live !== undefined) return Promise.resolve(live)
     const inflight = waking.get(sessionId)
     if (inflight !== undefined) return inflight
+    // 刚拒过、宿主默认还是空的：同一个结果，不再叫。
+    if (refusedRoots.has(sessionId) && routeOf() === undefined) return Promise.reject(refuseRoot(sessionId, why))
+    // 这一回是不是我拒的（setup 里判的）。是：换成能照着做的两句往上抛，不记成内部错误。
+    let refused = false
     const started = (async () => {
       try {
         if (ctx.get('sessionPersistence') === undefined) throw new Error('session persistence is not ready')
-        // 路线兜底和出生时同一条规矩出（routeOf：显式 modelRoute ＞ 宿主默认）；此刻两样都没有，就照旧不带。
+        // 路线和出生时同一条规矩出（routeOf：显式 modelRoute ＞ 宿主默认）。此刻两样都没有也照旧恢复：
+        // 会话里可能记着路线（它跑过一步，宿主把用过的那条记下了），叫得醒就叫。有没有可用的 AI，setup 里按它真拿到的那条判。
         const route = routeOf()
         const handle = await agents.resume({
           resumeSessionId: sessionId,
-          ...(route === undefined ? {} : { agentOptions: route, setup: recordRoute }),
+          ...(route === undefined ? {} : { agentOptions: route }),
+          setup: (agentCtx, agent) => {
+            recordRoute(agentCtx, agent)
+            // 会话里没记过路线、宿主默认也是空的：这位队长现在没有可用的 AI，一开口就撞「没有模型」。在登记之前拒——
+            // 宿主的规矩（agent-loop index.ts:631–638）：setup 抛了就不登记、不跑收件箱、攒着的话留着，错原样往上抛。
+            // 以前这里照样叫醒：图纸写着“一切正常”，跟它说话回“成功”，它在宿主里一路出错，用户只看到一条几秒就没了的提示条（W280 的 C4）。
+            // 没有 model 的（测试的占位）不拒。
+            if (agent.model === undefined || agent.model.current() !== undefined) return
+            refused = true
+            throw new KernelError('needs-you', BIRTH_REFUSED.message, BIRTH_REFUSED.whatYouCanDo)
+          },
         })
+        refusedRoots.delete(sessionId)
+        readyListener?.(sessionId)
         log.info(`pantheon: woke root agent ${sessionId} (for ${why})`)
         return handle.agent
       } catch (error) {
+        if (refused) throw refuseRoot(sessionId, why)
         log.error(`pantheon: could not wake root agent ${sessionId} (for ${why}): ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
         throw error
       }
@@ -445,7 +497,7 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
         return toolsIncomplete === undefined ? live : { ...live, toolsIncomplete: { ...toolsIncomplete } }
       }
       // 出生被搁下的队员（队长是接上来的 Bot、出生那一刻够不着，没人派它出来）：够不着，照实说——不说“还没出生，稍等”，
-      // 等多久都不会自己出生。队长够不够得着分两句说：够不着，先照队长名牌上说的找队长；够得着了，重启一次插件它才再试。
+      // 等多久都不会自己出生。队长够不够得着分两句说：够不着，先去对话列表里点开队长一次（它那两句在它的卡角标和底栏上，名牌不写长句）；够得着了，重启一次插件它才再试。
       if (node.sessionId === undefined && options.heldBirths?.has(node.nodeId)) {
         return { live: false, running: false, unreachable: { ...(captainLostOf(node) ? BIRTH_HELD.captainLost : BIRTH_HELD.captainBack) }, held: true }
       }
@@ -483,12 +535,36 @@ export function createDshAgents(options: DshAgentsOptions): AgentPort {
         })
       },
       onError(listener) {
+        errorListener = listener
         return ctx.on('agent/error', (payload: { agent: DshAgent; error: unknown }) => {
           if (options.debug) console.error('pantheon agent error', payload.error)
           log.warn(`pantheon: agent ${payload.agent.id} errored: ${payload.error instanceof Error ? (payload.error.stack ?? payload.error.message) : String(payload.error)}`)
-          listener(payload.agent.id, humanProblem(payload.error))
+          const problem = humanProblem(payload.error)
+          // “没有模型”是能照着做的一类：把定稿的第二句一起交给内核——页头下的说明才不会对它说“过一会儿再看”。
+          listener(payload.agent.id, problem, hasNoModel(rawOf(payload.error)) ? { message: problem, whatYouCanDo: BIRTH_REFUSED.whatYouCanDo } : undefined)
         })
       },
+      onReady(listener) {
+        readyListener = listener
+        return () => { if (readyListener === listener) readyListener = undefined }
+      },
+    },
+
+    /**
+     * 启动时核一遍冷着的队长还叫不叫得醒（W284 的 B）。宿主里有路线可用（显式 modelRoute，或者宿主默认没空）就不核：那时要用才叫。
+     * 两样都没有才一位一位试叫：会话里记着路线的叫得活（它跑过一步），没记过的拒——拒了的事经错误监听器交给内核，
+     * 记在那位队长身上。没人碰图纸，页头下也已经说了。
+     * `closing` 说插件在收了：不再叫下一位（叫醒了却没人在它身上挂工具，就是“起来了但没工具、没人知道”）。
+     */
+    async checkColdCaptains(captains: readonly NodeRef[], closing: () => boolean = () => false) {
+      if (routeOf() !== undefined) return
+      for (const captain of captains) {
+        // 接上来的队长（带 botId）不核：这一步是为主线上「没有可用的 AI」的队长加的，它用自己的模型，没有那回事；
+        // 要跟它说话时再叫（ensureRootLive 里带 botId 的那一条）。合主线时定的：两边各自的做法都留着，不多出第三种。
+        if (captain.sessionId === undefined || captain.botId !== undefined || closing()) continue
+        // 不往上抛：一位叫不醒，不该拦着核下一位。拒了的那件事内核已经记在它身上（refuseRoot 也写了日志）；别的错 ensureRootLive 自己写了错误日志。
+        await ensureRootLive(captain, 'the startup check').catch(() => {})
+      }
     },
 
     async availableTools() {

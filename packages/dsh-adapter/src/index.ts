@@ -15,7 +15,7 @@ import { Kernel, refOf, type LoggerPort, type TeamSpec } from '../../core/src/in
 import type { Push } from '../../contract/src/index.ts'
 import type { PantheonBackend } from '../../contract/src/host.ts'
 import { createPantheonRoutes } from '../../contract/src/host.ts'
-import { createDshAgents } from './agents.ts'
+import { createDshAgents, type DshAgents } from './agents.ts'
 import type { DshAgentRegistry, DshContext } from './dsh.ts'
 import { openPantheonStore } from './storage.ts'
 import { readRoster } from './roster.ts'
@@ -82,9 +82,13 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
   /** 通道先挂、内核后起：先来订推送的先记着，内核起来再接上。 */
   const listeners = new Set<(push: Push) => void>()
   let kernel: Kernel | undefined
+  /** 队员口子。启动时核冷队长那件事要用它，所以提到外面来（和 kernel 一样：ready 链上才造出来）。 */
+  let agents: DshAgents | undefined
   /** 我们在哪些 agent 身上挂过工具的账（启动后才有；卸载时照它全卸）。 */
   let ledger: MemberMounts | undefined
   let closeStore: (() => Promise<void>) | undefined
+  /** 插件在收了：启动时核冷队长的那件事，别在这时候再去叫醒谁。 */
+  let closing = false
 
   const ready: Promise<Kernel> = (async () => {
     const opened = await openPantheonStore(ctx)
@@ -97,7 +101,7 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     const heldBirths = new Set<string>()
     // 接上来的队员身上工具没挂全的账：挂工具的往里记、挂上了划掉（tools.ts），status 读它、报给内核（agents.ts）。同一个，两边共用；只在内存里。
     const toolFailures = new MemberToolFailures()
-    const agents = createDshAgents({
+    const created = createDshAgents({
       ctx,
       log,
       pending,
@@ -124,7 +128,8 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
         return captain === undefined ? undefined : refOf(captain)
       },
     })
-    const started = new Kernel({ store: opened.store, agents, log, sessionBot: (sessionId) => roster.sessionBot(sessionId) })
+    agents = created
+    const started = new Kernel({ store: opened.store, agents: created, log, sessionBot: (sessionId) => roster.sessionBot(sessionId) })
     kernel = started
     // 两套工具在这里构造一次。参数写得不合宿主的规矩，这一步就抛——进了下面 ready.catch，
     // 宿主日志里是完整的栈，插件如实起不来；而不是每位 agent 出生时各吞一行日志、队长拿不到派活的工具。
@@ -155,7 +160,7 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     await started.start()
     for (const listener of listeners) started.subscribe(listener)
     if (config.team !== undefined) {
-      await bootstrapTeam({ kernel: started, agents, log, heldBirths, botSession: (botId) => roster.botSession(botId) }, readTeamSpec(config.team))
+      await bootstrapTeam({ kernel: started, agents: created, log, heldBirths, botSession: (botId) => roster.botSession(botId) }, readTeamSpec(config.team))
     }
     log.info('pantheon: kernel ready')
     return started
@@ -164,8 +169,24 @@ export function apply(ctx: DshContext, rawConfig: unknown): void {
     log.error(`pantheon: could not start: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
   })
 
+  // 冷着的队长还叫不叫得醒，启动时核一遍（W284 的 B）。以前不核：宿主默认被清掉后一重启，图纸写着“一切正常”，
+  // 要到用户开口才撞出来，还只撞成一条几秒就没了的提示条。现在内核一起来就核，叫不醒的记在它身上、推给界面。
+  // 会话存储可能比插件晚到（宿主里它读不了就恢复不了会话）：不进 inject——没有它插件照样装得上——等它到了再核。
+  // 这一步不挡着 ready：内核该起来就起来，核的结果自己推给界面。
+  ctx.inject(['sessionPersistence'], function checkColdCaptains() {
+    void ready.then(async (started) => {
+      // 内核起来了，口子一定在：同一条链上先造的它。
+      const port = agents
+      if (port === undefined) return
+      await port.checkColdCaptains(started.coldCaptains(), () => closing)
+    }, () => {}).catch((error: unknown) => {
+      log.warn(`pantheon: could not check the cold captains: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  })
+
   // 卸载：先卸工具、再关内核、最后关储物柜，次序和理由写在 unloadPantheon 里（tools.ts），那边有测试管着。
   ctx.effect(() => () => {
+    closing = true
     unloadPantheon({ ledger, kernel, closeStore, log })
   }, 'pantheon: lifetime')
 
