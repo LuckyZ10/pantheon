@@ -46,6 +46,12 @@ type SheetView = {
   sheet: { id: SheetId; name: string; purpose: string; version: number; status: SheetStatus
          ; isMother: boolean; assembling: boolean }
   statusLine: string                  // The sentence in the bottom status bar
+  standingNotice?: StandingNotice     // The standing notice right under the page header (added 2026-12-03, W284). When nothing needs to stay on screen, this field is absent
+  //   StandingNotice = { reason: 'birth-refused' | 'node-problem'; message: string; whatYouCanDo?: string }
+  //   Both lines are whole sentences from the backend; the interface shows them as given and composes nothing: message is line 1 (bold), whatYouCanDo is line 2 when present; there is no close button, it goes away when the backend clears it
+  //   birth-refused: the blueprint's record carries birthRefused (§3.1); cleared when the team is born successfully
+  //   node-problem: a teammate has just errored and has not recovered; cleared when it works again, speaks, or is woken (kept in memory only; after a restart the startup check sets it again)
+  //   The interface only checks whether this field is present; it never infers the reason from status, “needs you” or wording. When present, statusLine is the same sentence as line 1. For several teammates at once, see §14
   header: { name: string; index: number; total: number }   // “Blueprint: Make a PPT · 3 of 12”
   inherited: DomainView[]             // Circles inherited from the Mother (bottom layer, solid line with a lock)
   own: DomainView[]                   // The project's own circles
@@ -714,3 +720,22 @@ This section is only an index; the definitions are in the sections above. It is 
 | Spelling of tool names | Tool names always use underscores, matching the code (`captain_load`, `task_assign`, `negotiation_status`, …); command names and change names are unchanged | negotiation-runtime §9; throughout | Nobody; documentation only |
 
 Acceptance (only a real run counts): ① when the host does not report the inbox size, the collection card says “we don't know how many it is sitting on”, not “all fine”, and no overload is reported; ② while a run is going, pressing “Try it” answers “The previous run is still going …”, the button is not enabled with a visible reason, and talking to the captain directly still works; after “Stop for now” the reason becomes “stopped for now”, and “Continue” restores it; ③ a captain goes idle with unread inbox items and stays silent for 10 minutes while the whole team is quiet, and the Mother's captain still receives one message; with nothing pending, nothing is said.
+
+---
+
+## 14. W284 seam: the standing notice under the page header (2026-12-03)
+
+The definition is `SheetView.standingNotice` in §1; this section only aligns everyone on it. **The code is done** (`packages/contract/src/schema.ts` carries the field, and the kernel and the adapter have tests pinning it); the ADR and the final wording are still owed, see the last two rows.
+
+Why: a team was born on the host's default model; the host was closed, the host default was empty, and it was opened again — the blueprint still said “all fine”, yet the captain could not be woken, and the only trace was a toast that vanished after a few seconds (this needs an empty host default, which normal use does not produce: a host with `dsh-base` installed has its default model written into the bundle; it was reproduced by hand-editing the host config). Now the error is recorded on the teammate it happened to; the blueprint says “needs you” on that basis and a notice that does not go away on its own stays under the page header.
+
+| Matter | What was decided | Where | Who does it |
+|---|---|---|---|
+| The field | `SheetView.standingNotice?: { reason: 'birth-refused' \| 'node-problem'; message: string; whatYouCanDo?: string }`: top level, right after `statusLine`. Whole sentences shown as given, nothing composed; when the field is absent, nothing is drawn | §1; `packages/contract/src/schema.ts` | Atlas projects it (done); Iris draws it the way Athena's final design No. 07 specifies |
+| Correspondence with `birthRefused` | `reason: 'birth-refused'` ⟺ the blueprint's record carries `birthRefused` (cleared when the team is born successfully, and the notice goes with it); `reason: 'node-problem'` ⟺ some teammate carries the error mark (cleared when it works again, speaks, or is woken) | kernel `project.ts` (`standingNoticeOf`) | Nobody; explanatory |
+| Several teammates at once | For now it is honestly the one that comes first; a better rule is to be decided | §1 | Athena |
+| Wording | The no-AI case reuses the two sentences Athena already finalized (No. 07); the two sentences for an ordinary error are placeholders, to be decided | `packages/dsh-adapter/src/phrases.ts`, the kernel | Athena |
+| “Try it” | It is not disabled because a teammate carries the mark (that is the backend's rule; the on-screen button cannot be pressed in this version, as on main): press it, and if the message cannot be delivered the answer is the same sentences as on the notice; once an AI is configured, that very press wakes the captain and clears the notice | §3.1 | Nobody on the backend; making the on-screen button pressable is front-end work, not in this change |
+| Version | One optional field added: a minor version, `apiVersion` unchanged | §9 | Daedalus records the ADR |
+
+Acceptance (only a real run counts; the two lines under the page header and a pressable “Try it” are not built on the front end yet, so for now this is checked against the blueprint the channel returns): ① the host default is cleared and the host restarts; nobody touches the blueprint, and the two lines are already under the page header with the blueprint saying “needs you”; ② an AI is configured and “Try it” is pressed: the notice disappears on the spot and the run starts; ③ a live teammate errors once and the notice appears; it works again and the notice disappears, with nobody having to read in between.

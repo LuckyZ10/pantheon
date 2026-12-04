@@ -46,6 +46,12 @@ type SheetView = {
   sheet: { id: SheetId; name: string; purpose: string; version: number; status: SheetStatus
          ; isMother: boolean; assembling: boolean }
   statusLine: string                  // 底部状态栏那句
+  standingNotice?: StandingNotice     // 页头正下方那条常驻说明（2026-12-03 加，W284）。没有要常驻说的事，这一位整个不在
+  //   StandingNotice = { reason: 'birth-refused' | 'node-problem'; message: string; whatYouCanDo?: string }
+  //   两行都是后台给的整句，界面照抄、不拼：message 画第一行（加粗），whatYouCanDo 有才画第二行；没有关闭按钮，后台清掉它自己消失
+  //   birth-refused 出生被拒：图纸档案上记着 birthRefused（§3.1），队伍出生成功时清
+  //   node-problem 有队员身上刚出过错、还没好：它再动起来、说话，或者被叫活时清（只记在内存里；重启后由启动时的核查重新立）
+  //   界面只认这一位有没有，不从 status、“需要你”或文案猜原因。有它时 statusLine 和第一行是同一句。多位队员同时带着时给谁，见 §14
   header: { name: string; index: number; total: number }   // 「图纸：做 PPT · 第 3 张 · 共 12 张」
   inherited: DomainView[]             // 继承自母体的圈（最底层，实线带锁）
   own: DomainView[]                   // 项目自己的圈
@@ -714,3 +720,22 @@ type VersionedPush = Push & { apiVersion: ApiVersion }
 | 工具名的写法 | 工具名一律下划线，和代码一致（`captain_load`、`task_assign`、`negotiation_status`……）；命令名、改动名不变 | negotiation-runtime §9；各处 | 无，只是文档 |
 
 验收（真实跑才算）：① 宿主不报收件箱大小时，总目录卡片写“不知道它压着几条”，不写“一切正常”，也不报过载；② 一轮在跑时按「试一次」，回「上一轮还在跑……」，按钮亮不了、原因看得见，直接对队长说话照常；按“先停下”后原因变成“先停着”，点“继续”后恢复；③ 队长闲下来、带着没读的收件静默满 10 分钟，中间全队没有任何动静，母体队长仍收到一条；没有未决时不出声。
+
+---
+
+## 14. W284 接缝：页头下那条常驻说明（2026-12-03）
+
+定义在 §1 的 `SheetView.standingNotice`，这一节只是对口径。**代码已做**（`packages/contract/src/schema.ts` 带着这一位，内核和适配层有测试钉着）；ADR 和定稿的字还欠着，见最后两行。
+
+起因：队伍是用宿主默认模型生的，宿主关掉、宿主默认空着了、再开——图纸写着“一切正常”，可队长其实叫不醒，这件事只走了一条几秒就没了的提示条（要宿主默认空着才碰得到，正常使用碰不到：装了 `dsh-base` 的宿主把默认模型写死了；复现是手改宿主配置做的）。现在这类事记在出错的队员身上，图纸据此说“需要你”，页头下留一条不自己消失的说明。
+
+| 事 | 定成了什么 | 在哪 | 谁要做 |
+|---|---|---|---|
+| 字段 | `SheetView.standingNotice?: { reason: 'birth-refused' \| 'node-problem'; message: string; whatYouCanDo?: string }`：顶层，紧挨 `statusLine`。整句照抄、不拼；这一位不在就不画 | §1；`packages/contract/src/schema.ts` | Atlas 投影（已做）；Iris 画成 Athena 07 号定稿的样子 |
+| 和 `birthRefused` 的对应 | `reason: 'birth-refused'` ⟺ 图纸档案上 `birthRefused` 在（队伍出生成功时清，说明跟着消失）；`reason: 'node-problem'` ⟺ 有队员身上带着出错的标记（它再动起来、说话，或者被叫活时清） | 内核 `project.ts`（`standingNoticeOf`） | 无，只是说明 |
+| 多位队员同时带着 | 现在如实给排在前面的那一位；怎么说更好待定 | §1 | Athena |
+| 字 | 没配 AI 那一类照抄 Athena 已定稿的两句（07 号）；一般出错的两句是占位，待定 | `packages/dsh-adapter/src/phrases.ts`、内核 | Athena |
+| “试一次” | 不因为队员带着标记而暗掉（这是后台的规矩；界面上那颗按钮这一版还点不了，主线原有）：按下去，话送不到回的就是说明上那两句；配好 AI 之后，这一下正好把队长叫活、说明清掉 | §3.1 | 后台无；界面那颗按钮要能点归前端，不在这份里 |
+| 版本 | 加一个可选字段，算小版本，`apiVersion` 不动 | §9 | Daedalus 记 ADR |
+
+验收（真实跑才算；页头下那两行和能点的“试一次”前端还没做，眼下只能照通道返回的图纸来核）：① 宿主默认被清掉后重启，没人碰图纸，页头下就有那两行，图纸说“需要你”；② 配好 AI，再按“试一次”，说明当场消失、这一轮开始；③ 活着的队员出一次错，说明出现；它再动起来，说明消失，中间不需要有人来读。
