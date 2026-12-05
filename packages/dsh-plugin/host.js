@@ -21684,7 +21684,7 @@ var Kernel = class {
         const refused = this.birthRefusalOf(sheet);
         if (refused !== void 0) throw new KernelError("needs-you", refused.message, refused.whatYouCanDo);
         this.requireReachable(node3);
-        if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+        if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u4E0A\u5C97`, "\u7A0D\u7B49");
         const text = envelope.payload.text;
         let messageId;
         return {
@@ -21740,7 +21740,7 @@ var Kernel = class {
         if (this.agents.spawn === void 0) throw notDone();
         const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain");
         if (captain !== void 0) this.requireReachable(captain);
-        if (captain === void 0 || captain.sessionId === void 0) throw new KernelError("assembling", "\u961F\u957F\u8FD8\u6CA1\u51FA\u751F\uFF0C\u52A0\u4E0D\u4E86\u4EBA", "\u7A0D\u7B49");
+        if (captain === void 0 || captain.sessionId === void 0) throw new KernelError("assembling", "\u961F\u957F\u8FD8\u6CA1\u4E0A\u5C97\uFF0C\u52A0\u4E0D\u4E86\u4EBA", "\u7A0D\u7B49");
         if (sheet.assembling) throw new KernelError("assembling", "\u6B63\u5728\u7EC4\u961F\uFF0C\u8FD8\u6CA1\u597D", "\u7A0D\u7B49");
         const { name: name2, duty, at: at2 } = envelope.payload;
         const role = envelope.payload.fromRole === void 0 ? void 0 : allOf(this.store.roles).find((r) => r.id === envelope.payload.fromRole);
@@ -21875,7 +21875,7 @@ var Kernel = class {
         const refused = this.birthRefusalOf(sheet);
         if (refused !== void 0) throw new KernelError("needs-you", refused.message, refused.whatYouCanDo);
         this.requireReachable(node3);
-        if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+        if (node3.sessionId === void 0) throw new KernelError("assembling", `${named(node3.name)}\u8FD8\u6CA1\u4E0A\u5C97`, "\u7A0D\u7B49");
         const text = envelope.payload.text;
         let messageId;
         return {
@@ -22005,7 +22005,7 @@ var Kernel = class {
         const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === "captain" && n.departedAt === void 0);
         if (captain === void 0) throw new KernelError("assembling", "\u8FD9\u652F\u961F\u4F0D\u8FD8\u6CA1\u6709\u961F\u957F", "\u7A0D\u7B49");
         this.requireReachable(captain);
-        if (captain.sessionId === void 0) throw new KernelError("assembling", `${named(captain.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+        if (captain.sessionId === void 0) throw new KernelError("assembling", `${named(captain.name)}\u8FD8\u6CA1\u4E0A\u5C97`, "\u7A0D\u7B49");
         if (this.runInProgress(sheet)) throw new KernelError("conflict", "\u4E0A\u4E00\u8F6E\u8FD8\u6CA1\u505A\u5B8C", "\u7B49\u5B83\u505A\u5B8C\uFF1B\u6216\u8005\u5148\u505C\u4E0B\u8FD9\u4E00\u8F6E");
         const input3 = typeof envelope.payload.input === "string" ? envelope.payload.input.trim() : "";
         const runId = newId("run");
@@ -22072,7 +22072,7 @@ var Kernel = class {
         if (to === void 0 || to.sheetId !== sheetId) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
         if (to.departedAt !== void 0) throw new KernelError("node-busy", `${named(to.name)}\u4E0D\u5728\u4E86`, "\u6362\u4E2A\u4EBA");
         this.requireReachable(to);
-        if (to.sessionId === void 0) throw new KernelError("assembling", `${named(to.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+        if (to.sessionId === void 0) throw new KernelError("assembling", `${named(to.name)}\u8FD8\u6CA1\u4E0A\u5C97`, "\u7A0D\u7B49");
         const from = this.store.nodes.get(task.assignee);
         return () => ({
           kind: "task.reassigned",
@@ -22659,7 +22659,7 @@ var Kernel = class {
       return this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.hoarded", said2, [{ table: "edges", key: edge.id, value: { ...edge, hoarded: [...edge.hoarded, full] } }]).then(() => ({ hoarded: true }));
     }
     if (to !== void 0) this.requireReachable(to);
-    if (to?.sessionId === void 0) return Promise.reject(new KernelError("assembling", "\u4E0B\u6E38\u8FD9\u4F4D\u8FD8\u6CA1\u51FA\u751F", "\u7A0D\u7B49"));
+    if (to?.sessionId === void 0) return Promise.reject(new KernelError("assembling", "\u4E0B\u6E38\u8FD9\u4F4D\u8FD8\u6CA1\u4E0A\u5C97", "\u7A0D\u7B49"));
     const said = say(named(node3.name), "\u628A\u4E00\u4EF6\u6D3B\u4EA4\u4E86\u8FC7\u53BB", named(to.name), `${named(node3.name)}\u628A${excerpt(full.what)}\u4EA4\u7ED9\u4E86${named(to.name)}`);
     return this.agents.send(refOf(to), `${markerText({ kind: "handover" })} ${this.handoverText(edge, full)}`, { kind: "handover" }).then(() => this.commitFlow(sheet, { kind: "node", id: node3.id }, "flow.handed-over", said, [])).then(async () => {
       await this.enqueue(sheet.id, async () => {
@@ -22722,7 +22722,7 @@ var Kernel = class {
     const from = this.store.nodes.get(edge.from);
     if (from === void 0 || from.departedAt !== void 0) return Promise.reject(new KernelError("node-busy", "\u4E0A\u6E38\u90A3\u4F4D\u4E0D\u5728\u4E86", "\u8DDF\u961F\u957F\u8BF4"));
     this.requireReachable(from);
-    if (from.sessionId === void 0) return Promise.reject(new KernelError("assembling", `${named(from.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49"));
+    if (from.sessionId === void 0) return Promise.reject(new KernelError("assembling", `${named(from.name)}\u8FD8\u6CA1\u4E0A\u5C97`, "\u7A0D\u7B49"));
     const sheet = this.store.sheets.get(edge.sheetId);
     const id2 = newId("n");
     const short = this.edgeShort(edge);
@@ -22937,7 +22937,7 @@ var Kernel = class {
       if (assignee === void 0 || assignee.sheetId !== sheet.id) throw new KernelError("unknown", "\u627E\u4E0D\u5230\u8FD9\u4F4D\u961F\u5458\u4E86", "\u56DE\u5230\u56FE\u7EB8\u518D\u70B9\u4E00\u6B21");
       if (assignee.departedAt !== void 0) throw new KernelError("node-busy", `${named(assignee.name)}\u4E0D\u5728\u4E86`, "\u6362\u4E2A\u4EBA");
       this.requireReachable(assignee);
-      if (assignee.sessionId === void 0) throw new KernelError("assembling", `${named(assignee.name)}\u8FD8\u6CA1\u51FA\u751F`, "\u7A0D\u7B49");
+      if (assignee.sessionId === void 0) throw new KernelError("assembling", `${named(assignee.name)}\u8FD8\u6CA1\u4E0A\u5C97`, "\u7A0D\u7B49");
       const now = this.clock.now();
       const taskId = newId("t");
       const task = {
@@ -44688,7 +44688,7 @@ function installMemberSupport(options) {
 // ../dsh-adapter/src/team.ts
 async function bootstrapTeam(deps, spec) {
   const { kernel, agents, log } = deps;
-  if (agents.spawn === void 0) throw new KernelError("assembling", "\u8FD9\u4E2A\u5BBF\u4E3B\u73B0\u5728\u751F\u4E0D\u51FA\u961F\u5458", "\u7A0D\u7B49");
+  if (agents.spawn === void 0) throw new KernelError("assembling", "\u8FD9\u4E2A\u5BBF\u4E3B\u73B0\u5728\u6CA1\u6CD5\u8BA9\u961F\u5458\u4E0A\u5C97", "\u7A0D\u7B49");
   await kernel.importTeam(spec);
   const team = kernel.teamOf(spec.id);
   const captain = team?.captain;
@@ -44720,7 +44720,7 @@ async function bootstrapTeam(deps, spec) {
   }
   const live = kernel.teamOf(spec.id);
   const liveCaptain = live?.captain;
-  if (liveCaptain === void 0) throw new KernelError("unknown", "\u961F\u957F\u51FA\u751F\u540E\u6CA1\u6709\u7559\u4E0B\u6863\u6848", "\u7A0D\u7B49");
+  if (liveCaptain === void 0) throw new KernelError("unknown", "\u961F\u957F\u4E0A\u5C97\u540E\u6CA1\u6709\u7559\u4E0B\u6863\u6848", "\u7A0D\u7B49");
   for (const member of live?.members ?? []) {
     if (member.sessionId !== void 0) continue;
     if (member.botId !== void 0) {

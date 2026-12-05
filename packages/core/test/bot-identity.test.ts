@@ -375,28 +375,28 @@ const GATES: Gate[] = [
     lost: JIA_BOT,
     words: LOST,
     hit: ({ kernel, jia }) => say(kernel, jia.id, '在吗'),
-    before: { code: 'assembling', message: '「甲」还没出生', whatYouCanDo: WAIT },
+    before: { code: 'assembling', message: '「甲」还没上岗', whatYouCanDo: WAIT },
   },
   {
     title: '加一位队员（node.add）——新队员得由队长派出来',
     lost: CAPTAIN_BOT,
     words: CAPTAIN_LOST,
     hit: ({ kernel }) => kernel.command({ commandId: 'add', sheetId: SPEC.id, type: 'node.add', payload: { name: '丙', duty: '搭把手', at: { x: 10, y: 10 } } }),
-    before: { code: 'assembling', message: '队长还没出生，加不了人', whatYouCanDo: WAIT },
+    before: { code: 'assembling', message: '队长还没上岗，加不了人', whatYouCanDo: WAIT },
   },
   {
     title: '跟队长那个圈说话（domain.talk）',
     lost: CAPTAIN_BOT,
     words: CAPTAIN_LOST,
     hit: ({ kernel }) => kernel.command({ commandId: 'talk-domain', sheetId: SPEC.id, type: 'domain.talk', payload: { domainId: `${SPEC.id}-captain`, text: '队长在吗' } }),
-    before: { code: 'assembling', message: '「队长」还没出生', whatYouCanDo: WAIT },
+    before: { code: 'assembling', message: '「队长」还没上岗', whatYouCanDo: WAIT },
   },
   {
     title: '开始一轮（run.start）',
     lost: CAPTAIN_BOT,
     words: CAPTAIN_LOST,
     hit: ({ kernel }) => kernel.command({ commandId: 'run', sheetId: SPEC.id, type: 'run.start', payload: { id: SPEC.id, input: '出个图' } }),
-    before: { code: 'assembling', message: '「队长」还没出生', whatYouCanDo: WAIT },
+    before: { code: 'assembling', message: '「队长」还没上岗', whatYouCanDo: WAIT },
   },
   {
     title: '把一件活换给甲（task.reassign）',
@@ -407,7 +407,7 @@ const GATES: Gate[] = [
       const held = await kernel.assignTask(CAPTAIN_OLD_SESSION, { nodeId: yi.id, title: '乙的活', brief: { what: '出图', forWhom: '队长', caresMost: '别拖' } })
       return kernel.command({ commandId: 'move', sheetId: SPEC.id, type: 'task.reassign', payload: { taskId: held.taskId, to: jia.id } })
     },
-    before: { code: 'assembling', message: '「甲」还没出生', whatYouCanDo: WAIT },
+    before: { code: 'assembling', message: '「甲」还没上岗', whatYouCanDo: WAIT },
   },
   {
     title: '队长把一件活交给甲（handOver）',
@@ -415,7 +415,7 @@ const GATES: Gate[] = [
     lost: JIA_BOT,
     words: LOST,
     hit: ({ kernel }) => kernel.handOver(CAPTAIN_OLD_SESSION, `${SPEC.id}-task-1`, { key: 'page-1', what: '第 1 页的图' }),
-    before: { code: 'assembling', message: '下游这位还没出生', whatYouCanDo: WAIT },
+    before: { code: 'assembling', message: '下游这位还没上岗', whatYouCanDo: WAIT },
   },
   {
     title: '乙在线上提异议，上游是队长（raiseIssue）',
@@ -423,7 +423,7 @@ const GATES: Gate[] = [
     lost: CAPTAIN_BOT,
     words: CAPTAIN_LOST,
     hit: ({ kernel }) => kernel.raiseIssue(YI_SESSION, `${SPEC.id}-task-2`, '缺一份数据', '请补数据', 'call-raise'),
-    before: { code: 'assembling', message: '「队长」还没出生', whatYouCanDo: WAIT },
+    before: { code: 'assembling', message: '「队长」还没上岗', whatYouCanDo: WAIT },
   },
   {
     title: '队长派活给甲（assignTask）',
@@ -431,7 +431,7 @@ const GATES: Gate[] = [
     lost: JIA_BOT,
     words: LOST,
     hit: ({ kernel, jia }) => kernel.assignTask(CAPTAIN_OLD_SESSION, { nodeId: jia.id, title: '甲的活', brief: { what: '整理资料', forWhom: '队长', caresMost: '别漏' } }),
-    before: { code: 'assembling', message: '「甲」还没出生', whatYouCanDo: WAIT },
+    before: { code: 'assembling', message: '「甲」还没上岗', whatYouCanDo: WAIT },
   },
 ]
 

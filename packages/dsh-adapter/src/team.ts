@@ -43,7 +43,7 @@ export interface BootstrapDeps {
 
 export async function bootstrapTeam(deps: BootstrapDeps, spec: TeamSpec): Promise<void> {
   const { kernel, agents, log } = deps
-  if (agents.spawn === undefined) throw new KernelError('assembling', '这个宿主现在生不出队员', '稍等')
+  if (agents.spawn === undefined) throw new KernelError('assembling', '这个宿主现在没法让队员上岗', '稍等')
   await kernel.importTeam(spec)
   const team = kernel.teamOf(spec.id)
   const captain = team?.captain
@@ -82,7 +82,7 @@ export async function bootstrapTeam(deps: BootstrapDeps, spec: TeamSpec): Promis
   }
   const live = kernel.teamOf(spec.id)
   const liveCaptain = live?.captain
-  if (liveCaptain === undefined) throw new KernelError('unknown', '队长出生后没有留下档案', '稍等')
+  if (liveCaptain === undefined) throw new KernelError('unknown', '队长上岗后没有留下档案', '稍等')
   for (const member of live?.members ?? []) {
     if (member.sessionId !== undefined) continue
     // 接上来的队员不生。
