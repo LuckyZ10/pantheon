@@ -189,7 +189,7 @@ const LOST = { message: '找不到「甲」现在的聊天', whatYouCanDo: '去�
 /** 队长够不着那两句（同上，A3 用）。 */
 const CAPTAIN_LOST = { message: '找不到「队长」现在的聊天', whatYouCanDo: '去对话列表里点开队长一次' } as const
 /** 出生被搁下的队员那一句（适配层 BIRTH_HELD 的测试版）。 */
-const HELD = '还没出生：队长找不到，没人派它出来'
+const HELD = '还没上岗：队长找不到，没人派它出来'
 /** 接上来的队员身上工具没挂全那两句（适配层 ATTACHED_TOOLS_INCOMPLETE 的测试版）；队长那两句同上。 */
 const SHORT = { message: '这位队员接不了图上的活', whatYouCanDo: '把插件关掉再打开' } as const
 const CAPTAIN_SHORT = { message: '队长派不了活', whatYouCanDo: '把插件关掉再打开' } as const
@@ -503,12 +503,12 @@ test('⑩ A3 出生被搁下的队员（口子说 held）：名牌照旧“需�
     let view = await viewOf(kernel)
     assert.deepEqual(view.nodes.find((n) => n.id === yi.id)?.badge, { state: 'needs-you', label: '需要你', note: HELD })
     assert.equal(view.sheet.status, 'needs-you')
-    assert.equal(view.statusLine, '1 位队员还没出生 · 2 位队员等着接活 · 继承 3 个圈')
+    assert.equal(view.statusLine, '1 位队员还没上岗，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈')
     assert.equal((await rowOf(kernel))?.counts.needsYou, 1)
     // 和“找不到”同在一张图上：两截分开说，各数各的
     agents.lost.set(JIA_BOT, LOST)
     view = await viewOf(kernel)
-    assert.equal(view.statusLine, '1 位队员找不到，需要你看一眼 · 1 位队员还没出生 · 1 位队员等着接活 · 继承 3 个圈')
+    assert.equal(view.statusLine, '1 位队员找不到，需要你看一眼 · 1 位队员还没上岗，需要你看一眼 · 1 位队员等着接活 · 继承 3 个圈')
     assert.equal((await rowOf(kernel))?.counts.needsYou, 2)
   } finally {
     kernel.dispose()
@@ -557,7 +557,7 @@ test('⑫ 接上来的队员身上工具没挂全（口子说 toolsIncomplete）
     agents.lost.set(JIA_BOT, LOST)
     agents.held.add(yi.id)
     view = await viewOf(kernel)
-    assert.equal(view.statusLine, '1 位队员找不到，需要你看一眼 · 1 位队员还没出生 · 队长派不了活，需要你看一眼 · 继承 3 个圈')
+    assert.equal(view.statusLine, '1 位队员找不到，需要你看一眼 · 1 位队员还没上岗，需要你看一眼 · 队长派不了活，需要你看一眼 · 继承 3 个圈')
     assert.equal((await rowOf(kernel))?.counts.needsYou, 3)
     // 补上了：回到原样，一句不多
     agents.short.clear()

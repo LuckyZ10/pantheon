@@ -317,7 +317,7 @@ export function statusLineOf(ctx: ViewContext, sheet: SheetRecord): string {
   const parts: string[] = []
   if (lostOnes.some((n) => n.kind === 'captain')) parts.push(lost > 1 ? `队长和另 ${lost - 1} 位队员找不到，需要你看一眼` : '队长找不到，需要你看一眼')
   else if (lost > 0) parts.push(`${lost} 位队员找不到，需要你看一眼`)
-  if (held > 0) parts.push(`${held} 位队员还没出生`)
+  if (held > 0) parts.push(`${held} 位队员还没上岗，需要你看一眼`)
   if (untooledOnes.some((n) => n.kind === 'captain')) parts.push(untooled > 1 ? `队长和另 ${untooled - 1} 位队员接不了图上的活，需要你看一眼` : '队长派不了活，需要你看一眼')
   else if (untooled > 0) parts.push(`${untooled} 位队员接不了图上的活，需要你看一眼`)
   if (needs > 0) parts.push(`需要你定 ${needs} 件事`)
