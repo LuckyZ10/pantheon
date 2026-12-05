@@ -215,11 +215,19 @@ body[data-ds-dark-theme] .pt-zone.own{background:color-mix(in srgb,var(--h) 14%,
 .pt-pop input{width:100%;height:34px;border:1px solid var(--dsw-alias-border-l4);border-radius:8px;padding:0 10px;font-size:13.5px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-family:inherit}
 .pt-pop input:focus{outline:none;border-color:var(--dsw-alias-state-business-primary);box-shadow:0 0 0 3px color-mix(in srgb,var(--dsw-alias-state-business-primary) 22%,transparent)}
 
-/* 点开的圈（ADR-017 ②）：浮层按屏幕坐标钉在名牌下面，不跟画布缩放——字要能读。
-   它挂在 pt-center 上（不在 React Flow 里），坐标是相对 pt-center 的，要减去它的位置 */
-.pt-domain-anchor{position:absolute;z-index:20;pointer-events:auto}
-.pt-pop.pt-domain-pop{position:relative;width:320px;padding:14px 16px 16px}
-.pt-domain-pop header{display:flex;align-items:center;justify-content:space-between;gap:8px}
+/* 圈设置浮层按图纸区域限高。名牌靠近下沿时向上挪，给标题和设置留出滚动空间。 */
+.pt-domain-anchor{
+  position:absolute;top:clamp(0px,var(--pt-domain-y,0px),max(0px,100% - 160px));bottom:8px;z-index:20;pointer-events:none;
+  display:flex;flex-direction:column
+}
+.pt-pop.pt-domain-pop{
+  position:relative;width:320px;min-height:0;padding:14px 16px 16px;pointer-events:auto;
+  overflow-y:auto;overscroll-behavior-y:contain;scroll-padding-top:32px
+}
+.pt-domain-pop header{
+  position:sticky;top:0;z-index:1;background:var(--dsw-alias-bg-layer-1);box-shadow:0 -14px var(--dsw-alias-bg-layer-1);
+  display:flex;align-items:center;justify-content:space-between;gap:8px
+}
 .pt-domain-pop header h4{margin:0;min-width:0;overflow-wrap:anywhere}
 .pt-domain-pop header .pt-btn{flex:none;height:24px;padding:0 6px;font-size:12px}
 .pt-domain-pop>p{margin:6px 0 12px;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-secondary)}

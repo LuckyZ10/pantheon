@@ -122,7 +122,7 @@ function SheetView({ store }: { store: SheetStore }) {
     if (!tag) return
     const page = host.getBoundingClientRect()
     anchor.style.left = `${tag.left - page.left}px`
-    anchor.style.top = `${tag.bottom + 6 - page.top}px`
+    anchor.style.setProperty('--pt-domain-y', `${tag.bottom + 6 - page.top}px`)
   }, [zoneOpen, view, x, y, zoom])
 
   return (
