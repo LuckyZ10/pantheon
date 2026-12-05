@@ -156,7 +156,7 @@ export function createSilentAgents(): AgentPort {
     events: { onMessage: () => noop, onStatus: () => noop, onError: () => noop },
     async availableTools() { return [] },
     async listSkills() { return [] },
-    async spawn() { throw new KernelError('assembling', '现在生不出队员', '过一会儿再试') },
+    async spawn() { throw new KernelError('assembling', '现在没法让队员上岗', '过一会儿再试') },
   }
 }
 

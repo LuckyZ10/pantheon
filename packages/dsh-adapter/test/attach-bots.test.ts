@@ -614,7 +614,7 @@ test('A3⑥ 混合队、队长找不到：队里还有一位要队长派出来�
     // 队长的名牌前后都是圈名（07 号的 H 节）；那两句在它的卡角标上和底栏里
     assert.equal(view.captain.name, '领袖', '队长名牌照旧写圈名，不写那句长话')
     // 底栏把两种分开数：找不到的是队长；乙不是“找不到”，是还没出生（照着“找不到”去对话列表里找它，是找不到的）
-    assert.equal(view.statusLine, '队长找不到，需要你看一眼 · 1 位队员还没出生 · 1 位队员等着接活 · 继承 3 个圈')
+    assert.equal(view.statusLine, '队长找不到，需要你看一眼 · 1 位队员还没上岗，需要你看一眼 · 1 位队员等着接活 · 继承 3 个圈')
     assert.deepEqual(view.nodes.find((node) => node.name === '乙')?.badge, { state: 'needs-you', label: '需要你', note: BIRTH_HELD.captainLost.message })
     assert.deepEqual(await badgeOf(host, '甲'), { state: 'idle', label: '空闲', note: '等着接活' }, '够得着的队员照旧')
     // 跟乙说话、开始一轮：都如实拒，不说“稍等”
@@ -638,7 +638,7 @@ test('A3⑥ 混合队、队长找不到：队里还有一位要队长派出来�
     view = await viewOf(host)
     assert.equal(view.captain.name, '领袖', '队长名牌回到圈名')
     assert.deepEqual(view.nodes.find((node) => node.name === '乙')?.badge, { state: 'needs-you', label: '需要你', note: BIRTH_HELD.captainBack.message })
-    assert.equal(view.statusLine, '1 位队员还没出生 · 2 位队员等着接活 · 继承 3 个圈', '不写“一切正常”：还有一位等用户把插件关掉再打开')
+    assert.equal(view.statusLine, '1 位队员还没上岗，需要你看一眼 · 2 位队员等着接活 · 继承 3 个圈', '不写“一切正常”：还有一位等用户把插件关掉再打开')
     assert.deepEqual(host.activated, [], '队长回来了，乙还没生')
     // 把插件关掉再打开：这一回队长够得着，乙出生
     await host.unload()
@@ -952,6 +952,18 @@ test('定稿两句（Athena 07 的 H 节）：够不着的——队员那句点�
   // 界面上没有的词（「聊天窗口」）、「DeepSeek Harness 的」：这四句里都不出现
   for (const said of [attachedUnreachable('甲'), ATTACHED_CAPTAIN_UNREACHABLE, ATTACHED_TOOLS_INCOMPLETE, ATTACHED_CAPTAIN_TOOLS_INCOMPLETE]) {
     assert.doesNotMatch(`${said.message} ${said.whatYouCanDo}`, /聊天窗口|DeepSeek Harness/)
+  }
+})
+
+test('出生被搁下那几句（Athena 07 的 H 节）：四句逐字照定稿，界面上不再说「出生」。最底下那一行那一句在内核 test/bot-identity.test.ts ⑩ 逐字验', () => {
+  // 字归 Athena，是她 07 号清单 H 节的定稿（领袖 2026-12-04 定：界面上「出生」换成「上岗」）。以前是占位。
+  assert.equal(BIRTH_HELD.captainLost.message, '还没上岗：队长找不到，没人派它出来')
+  assert.equal(BIRTH_HELD.captainLost.whatYouCanDo, '先去左边一栏的对话列表里，点开队长一次；再点左边一栏的「插件」，把万神殿关掉，再打开')
+  assert.equal(BIRTH_HELD.captainBack.message, '还没上岗：要把万神殿关掉再打开，它才上岗')
+  assert.equal(BIRTH_HELD.captainBack.whatYouCanDo, '点左边一栏的「插件」，把万神殿关掉，再打开')
+  // 这四句里「出生」一次都不出现
+  for (const said of [BIRTH_HELD.captainLost, BIRTH_HELD.captainBack]) {
+    assert.doesNotMatch(`${said.message} ${said.whatYouCanDo}`, /出生/)
   }
 })
 

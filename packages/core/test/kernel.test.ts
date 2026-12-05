@@ -1595,7 +1595,7 @@ test('试一次：队伍还在组、队长还没出生、图纸先停着——�
   await kernel.sealCaptain('demo')
   const unborn = await kernel.command({ commandId: 'r7', sheetId: 'demo', type: 'run.start', payload: { id: 'demo' } })
   assert.equal(unborn.ok, false)
-  if (!unborn.ok) assert.match(unborn.error.message, /还没出生/)
+  if (!unborn.ok) assert.match(unborn.error.message, /还没上岗/)
 
   // 就位了：能点。
   await kernel.attachSession(team.captain!.id, 's-captain')
