@@ -207,7 +207,7 @@ async function runTheme(theme, chrome, down = '') {
     await click(nav.x, nav.y)
 
     if (down) {
-      // 正式界面包 + 后台读不到。钉住：没读到就说没读到，不报正常、不编数字（W147 指出的疑点）。
+      // 正式界面包 + 后台读不到。钉住：没读到就说没读到，不报正常、不编数字。
       /** @param {string} sel */
       const text = async (sel) => ev(`return (document.querySelector(${JSON.stringify(sel)})||{}).textContent||''`)
       if (down === 'hang') {
@@ -309,7 +309,7 @@ async function runTheme(theme, chrome, down = '') {
       check('浮层写着本事（后台给的 gives，照抄）', await ev(`return (document.querySelector('.pt-domain-pop>p')?.textContent||'').includes('用哪档 AI、最多商量几轮')`), await ev(`return document.querySelector('.pt-domain-pop>p')?.textContent`))
       check('浮层里有能调的两项：一个数字、一个选择', await ev(`const s=document.querySelector('.pt-domain-pop');return s&&s.querySelectorAll('input[type=number]').length===1 && s.querySelectorAll('select').length===1`), await ev(`const s=document.querySelector('.pt-domain-pop');return s?s.querySelectorAll('.pt-domain-setting').length+' 项':'无'`))
       check('数字那项带着单位“轮”，范围 1–10，现值 5', await ev(`const i=document.querySelector('.pt-domain-pop input[type=number]');return i&&i.value==='5'&&i.min==='1'&&i.max==='10'&&document.getElementById(i.getAttribute('aria-describedby'))?.textContent==='轮'`))
-      check('两项各有一个“应用”，没改的时候都灰着（06 §5.5、Athena W244）', await ev(`const b=[...document.querySelectorAll('.pt-domain-pop button')].filter(b=>b.textContent==='应用');return b.length===2 && b.every(x=>x.disabled)`), await ev(`return [...document.querySelectorAll('.pt-domain-pop button')].map(b=>b.textContent+(b.disabled?'(灰)':'')).join('|')`))
+      check('两项各有一个“应用”，没改的时候都灰着（06 §5.5）', await ev(`const b=[...document.querySelectorAll('.pt-domain-pop button')].filter(b=>b.textContent==='应用');return b.length===2 && b.every(x=>x.disabled)`), await ev(`return [...document.querySelectorAll('.pt-domain-pop button')].map(b=>b.textContent+(b.disabled?'(灰)':'')).join('|')`))
       check('选择那项有后台给的两个选项', await ev(`const s=document.querySelector('.pt-domain-pop select');return s&&s.options.length===2&&s.options[0].textContent==='聪明款'&&s.options[1].textContent==='更聪明的'`), await ev(`const s=document.querySelector('.pt-domain-pop select');return s?[...s.options].map(o=>o.textContent).join('|'):'无'`))
       check('点开的名牌带着“已展开”', await ev(`return document.querySelector('.pt-zone-tags .pt-tag.inherited[aria-expanded="true"]')?.textContent.includes('大模型管理')`))
       // 拖动和缩放后分别量浮层。每项验完都回到原处，让后面的卡片检查沿用同一视口。
@@ -371,7 +371,7 @@ async function runTheme(theme, chrome, down = '') {
       if (apply) {
         await click(apply.x, apply.y)
         check('应用：发的是 domain.setSetting，图纸、圈、键、值都对', await wait(`return (window.__sent||[]).length===1 && window.__sent[0].type==='domain.setSetting' && JSON.stringify(window.__sent[0].payload)===JSON.stringify({domainId:'pantheon-llm',key:'maxRounds',value:7})`, 3000), await ev(`return JSON.stringify(window.__sent||[])`))
-        // 假后台今天不认这条命令（回“这一步还没做好”）→ 没办成的样子（06 §5.5、Athena W244）
+        // 假后台今天不认这条命令（回“这一步还没做好”）→ 没办成的样子（06 §5.5）
         check('没办成：框里的数回到后台认的 5，不像改成了', await wait(`const i=document.querySelector('.pt-domain-pop input[type=number]');return i&&i.value==='5'`, 3000), await ev(`return document.querySelector('.pt-domain-pop input[type=number]')?.value`))
         // 这段表达式写不进模板串（正则里的反斜杠），单独量
         const failedLook = await ev(`const b=[...document.querySelectorAll('.pt-domain-pop button')].find(b=>b.textContent==='再试一次');if(!b)return null;const form=b.closest('form');const a=[...form.querySelectorAll('button')].find(x=>x.textContent==='应用');const rb=b.getBoundingClientRect(),ra=a.getBoundingClientRect();const cs=getComputedStyle(b.querySelector('i'));return {beside:rb.left>=ra.right-1&&rb.left-ra.right<40&&Math.abs(rb.top-ra.top)<4,dot:cs.backgroundColor,dotPainted:cs.backgroundColor!=='rgba(0, 0, 0, 0)'&&cs.backgroundColor!=='transparent',text:b.textContent}`)
