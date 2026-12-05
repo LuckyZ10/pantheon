@@ -25,6 +25,9 @@
  *   ⑬ 图纸暂停着也照画；
  *   ⑭ 队长的工具没挂全时点“开始”：不拦——话照常送到、照常记开始了一轮；同时留话（一条提示 + 过程记录里一笔“要你看”）；
  *   ⑮ 队长还冷着、挂不上要到叫醒它那一刻才知道（宿主重启之后就是这样）：第一次点就留话——队长的工具状态在话送到之后才读。
+ * 队员的状态是叠着算的（project.ts 的 deriveNode；验证审指出这个先后没有测试守着），在文件最后：
+ *   ⑯ 同一位身上叠着两样以上时名牌写哪句：照现有的先后写死——不在了 → 够不着 → 工具没挂全 → 身上带着没解决的事 → 暂停；
+ *   ⑰ 出错和够不着／没挂全同在一张图上时底栏说哪句：只说出错那一句（这种组合口径未定——照现状写死，不是定了）。
  * 「这个 Bot 现在住哪」（botSession）内核没有读它的地方，这里不验——那是适配层的事（适配层 test/attach-bots.test.ts）。
  */
 import assert from 'node:assert/strict'
@@ -701,5 +704,185 @@ test('⑮ 队长还冷着、挂不上要到叫醒它那一刻才知道（宿主�
     assert.match(after.statusLine, /^队长派不了活，需要你看一眼/)
   } finally {
     kernel.dispose()
+  }
+})
+
+// ================================================================
+// 队员的状态是叠着算的：同一位身上两样以上都有时名牌写哪句；出错和别的毛病同在一张图上时底栏说哪句
+// ================================================================
+
+/** 一般出错时“你能做什么”那一句（内核现有的；kernel.test.ts 里也是这个）。 */
+const PROBLEM_HINT = '过一会儿再看；还在的话，看看过程记录'
+/** 内核记那条系统说明要先拿位置，晚几毫秒；等它落定再收摊。 */
+const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 20))
+/** 图纸暂停着、身上没别的毛病的队员的名牌。 */
+const PAUSED = { state: 'paused', label: '先停着', note: '你让它先停着，随时可以继续' }
+
+/**
+ * 能把好几样叠在同一位身上的队员口子（⑯⑰ 用）。reachAgents 自己就按“够不着先说”排了序，量不出内核的先后——
+ * said 里记着队员编号 → 口子对它的整份回答（原样回，几样一起给也行），没记的走 reachAgents 那套。
+ * 另外把内核登记的出错监听收下来：fail 照 kernel.test.ts 的做法挨个叫一遍
+ * （它身上那件没解决的事由内核自己立，测试不碰内核的内存）。
+ */
+function stackingAgents() {
+  const base = reachAgents()
+  /** 队员编号 → 口子的整份回答。 */
+  const said = new Map<string, AgentStatus>()
+  const errorListeners = new Set<Parameters<AgentPort['events']['onError']>[0]>()
+  const port: AgentPort = {
+    ...base,
+    status(node: NodeRef): AgentStatus { return said.get(node.nodeId) ?? base.status(node) },
+    events: { ...base.events, onError(listener) { errorListeners.add(listener); return () => errorListeners.delete(listener) } },
+  }
+  return {
+    port,
+    said,
+    lost: base.lost,
+    held: base.held,
+    short: base.short,
+    refs: base.refs,
+    /** 宿主报这位队员出错了（一般出错那一路：不带“没有可用的 AI”那两句）。 */
+    fail(sessionId: string, problem: string): void { for (const listener of errorListeners) listener(sessionId, problem) },
+  }
+}
+
+test('⑯ 同一位身上叠着两样以上时名牌写哪句——照 deriveNode 现有的先后：不在了 → 够不着 → 工具没挂全 → 身上带着没解决的事 → 暂停。排在前面的说了，后面的让位；页头下的说明、总目录“一位一件”不丢；不在了就全不算', async () => {
+  const agents = stackingAgents()
+  const { kernel, store, jia, yi } = await team(undefined, { agents: agents.port })
+  await kernel.sealCaptain(SPEC.id)
+  const PROBLEM = '连不上 AI'
+  /** 名牌后面那一句（不带名字，卡片上有）。 */
+  const NOTE = `遇到一个问题：${PROBLEM}`
+  /** 页头下的说明的第一行（带名字）。 */
+  const SAID = `「甲」遇到一个问题：${PROBLEM}`
+  /** 甲的名牌、页头下的说明、图纸状态、总目录数上它几件——一次读齐。 */
+  const look = async () => {
+    const view = await viewOf(kernel)
+    return {
+      badge: view.nodes.find((n) => n.id === jia.id)?.badge,
+      notice: view.standingNotice,
+      status: view.sheet.status,
+      needsYou: (await rowOf(kernel))?.counts.needsYou,
+    }
+  }
+  /** 甲身上带着那件没解决的事的整段时间里，这三样一直不变（名牌让不让位是另一回事）。 */
+  const stillCarrying = (seen: Awaited<ReturnType<typeof look>>): void => {
+    assert.deepEqual(seen.notice, { reason: 'node-problem', message: SAID, whatYouCanDo: PROBLEM_HINT }, '页头下的说明一直是甲那件：名牌让了位，这两句不丢')
+    assert.equal(seen.status, 'needs-you', '图纸一直是“需要你”')
+    assert.equal(seen.needsYou, 1, '总目录“一位一件”：甲身上叠着几样都只算一件')
+  }
+  try {
+    // 只暂停这一样：甲“先停着”
+    await store.sheets.update(SPEC.id, (s) => ({ ...s, paused: true }))
+    let seen = await look()
+    assert.deepEqual(seen.badge, PAUSED)
+    assert.equal((await viewOf(kernel)).statusLine, '一切正常 · 继承 3 个圈')
+    // 甲出错了：暂停让位——名牌“需要你”，写它身上那件事
+    agents.fail(JIA_OLD_SESSION, PROBLEM)
+    await settle()
+    seen = await look()
+    assert.deepEqual(seen.badge, { state: 'needs-you', label: '需要你', note: NOTE }, '“身上带着没解决的事”排在“暂停”前面')
+    assert.deepEqual((await viewOf(kernel)).nodes.find((n) => n.id === yi.id)?.badge, PAUSED, '没带标记的队员照旧“先停着”')
+    stillCarrying(seen)
+    // 甲的工具也没挂全：名牌换成那两句的第一句，“遇到一个问题”让位
+    agents.short.set(jia.id, SHORT)
+    seen = await look()
+    assert.deepEqual(seen.badge, { state: 'needs-you', label: '需要你', note: SHORT.message }, '“工具没挂全”排在“身上带着没解决的事”前面')
+    stillCarrying(seen)
+    // 甲又够不着了：名牌换成“找不到”那两句的第一句
+    agents.lost.set(JIA_BOT, LOST)
+    seen = await look()
+    assert.deepEqual(seen.badge, { state: 'needs-you', label: '需要你', note: LOST.message }, '“够不着”排在“工具没挂全”“身上带着没解决的事”“暂停”前面')
+    stillCarrying(seen)
+    // 口子把“够不着”“没挂全”一起报（口子约定不同时给，见 ports.ts；真一起给了）：内核也按“够不着”先。
+    // 上一步量不出这一条——reachAgents 自己就先报够不着。
+    agents.lost.clear()
+    agents.said.set(jia.id, { live: false, running: false, unreachable: LOST, toolsIncomplete: SHORT })
+    seen = await look()
+    assert.deepEqual(seen.badge, { state: 'needs-you', label: '需要你', note: LOST.message }, '够不着和没挂全一起报：“够不着”排在“工具没挂全”前面')
+    stillCarrying(seen)
+    // 够不着好了：回到“没挂全”那句
+    agents.said.clear()
+    seen = await look()
+    assert.deepEqual(seen.badge, { state: 'needs-you', label: '需要你', note: SHORT.message })
+    stillCarrying(seen)
+    // 工具补上了：回到“遇到一个问题”那句（图纸还暂停着，还是它先）
+    agents.short.clear()
+    seen = await look()
+    assert.deepEqual(seen.badge, { state: 'needs-you', label: '需要你', note: NOTE })
+    stillCarrying(seen)
+    // 图纸也恢复了：还是那一句；乙回到“等着接活”
+    await store.sheets.update(SPEC.id, (s) => ({ ...s, paused: false }))
+    seen = await look()
+    assert.deepEqual(seen.badge, { state: 'needs-you', label: '需要你', note: NOTE })
+    assert.deepEqual((await viewOf(kernel)).nodes.find((n) => n.id === yi.id)?.badge, { state: 'idle', label: '空闲', note: '等着接活' })
+    stillCarrying(seen)
+    // 甲不在了（那件没解决的事还带着，口子也照样报它够不着、没挂全）：全不算——名牌“空闲 / 不在了”，
+    // 页头下的说明没了，总目录不数它，底栏照少了一位算。内核今天没有让队员离队的命令（departedAt 只有档案上带来的），
+    // 这里照上面暂停那两步的做法直接改档案。
+    agents.said.set(jia.id, { live: false, running: false, unreachable: LOST, toolsIncomplete: SHORT })
+    assert.equal((await look()).badge?.note, LOST.message, '还在的时候：照旧“够不着”先')
+    await store.nodes.update(jia.id, (n) => ({ ...n, departedAt: new Date().toISOString() }))
+    const gone = await viewOf(kernel)
+    assert.deepEqual(gone.nodes.find((n) => n.id === jia.id)?.badge, { state: 'idle', label: '空闲', note: '不在了' }, '“不在了”排在最前面')
+    assert.equal(gone.nodes.find((n) => n.id === jia.id)?.departed, true)
+    assert.equal(gone.standingNotice, undefined, '走了的队员身上带没带着标记，都不是这张图纸现在的事')
+    assert.equal(gone.sheet.status, 'idle')
+    assert.equal(gone.statusLine, '一切正常 · 2 位队员等着接活 · 继承 3 个圈', '底栏照少了一位算：不数“找不到”，也不说它那件事')
+    assert.equal((await rowOf(kernel))?.counts.needsYou, 0)
+  } finally {
+    kernel.dispose()
+  }
+})
+
+test('⑰ 出错和够不着／没挂全同在一张图上：底栏只说出错那一句，“找不到”“还没上岗”“派不了活”那几截都不数了；总目录照旧一位一件（这种组合口径未定——照现状写死，不是定了怎么说）', async () => {
+  const PROBLEM = '连不上 AI'
+  // 错叠在“找不到”那一位身上
+  {
+    const agents = stackingAgents()
+    const { kernel, captain, yi } = await team(undefined, { agents: agents.port })
+    await kernel.sealCaptain(SPEC.id)
+    try {
+      // 没人出错：三截分开说，各数各的（和 ⑫ 最后那张图一样）
+      agents.lost.set(JIA_BOT, LOST)
+      agents.held.add(yi.id)
+      agents.short.set(captain.id, CAPTAIN_SHORT)
+      let view = await viewOf(kernel)
+      assert.equal(view.statusLine, '1 位队员找不到，需要你看一眼 · 1 位队员还没上岗，需要你看一眼 · 队长派不了活，需要你看一眼 · 继承 3 个圈')
+      assert.equal(view.standingNotice, undefined)
+      assert.equal((await rowOf(kernel))?.counts.needsYou, 3)
+      // 甲出错了：底栏只剩这一句
+      agents.fail(JIA_OLD_SESSION, PROBLEM)
+      await settle()
+      view = await viewOf(kernel)
+      const SAID = `「甲」遇到一个问题：${PROBLEM}`
+      assert.equal(view.statusLine, SAID, '图上有一位带着没解决的事：底栏只说这一句，别的几截不数')
+      assert.deepEqual(view.standingNotice, { reason: 'node-problem', message: SAID, whatYouCanDo: PROBLEM_HINT })
+      assert.equal(view.sheet.status, 'needs-you')
+      assert.equal((await rowOf(kernel))?.counts.needsYou, 3, '总目录不因此少数：一位一件，还是三件')
+      assert.deepEqual(view.nodes.find((n) => n.id === yi.id)?.badge, { state: 'needs-you', label: '需要你', note: HELD }, '名牌各写各的，不受底栏影响')
+    } finally {
+      kernel.dispose()
+    }
+  }
+  // 错落在没叠别的毛病的那一位身上（队长），也一样
+  {
+    const agents = stackingAgents()
+    const { kernel, captain, yi } = await team(undefined, { agents: agents.port })
+    await kernel.attachSession(captain.id, CAPTAIN_OLD_SESSION)
+    await kernel.sealCaptain(SPEC.id)
+    try {
+      agents.lost.set(JIA_BOT, LOST)
+      agents.held.add(yi.id)
+      assert.equal((await viewOf(kernel)).statusLine, '1 位队员找不到，需要你看一眼 · 1 位队员还没上岗，需要你看一眼 · 1 位队员等着接活 · 继承 3 个圈')
+      agents.fail(CAPTAIN_OLD_SESSION, PROBLEM)
+      await settle()
+      const view = await viewOf(kernel)
+      assert.equal(view.statusLine, `「队长」遇到一个问题：${PROBLEM}`, '不管错落在哪一位身上，底栏都只说出错那一句')
+      assert.equal(view.standingNotice?.message, `「队长」遇到一个问题：${PROBLEM}`)
+      assert.equal((await rowOf(kernel))?.counts.needsYou, 3)
+    } finally {
+      kernel.dispose()
+    }
   }
 })
