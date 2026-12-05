@@ -166,6 +166,8 @@ export interface TeamMemberSpec {
   cwd?: string
   accent?: Accent
   modelRequest?: ModelRequest
+  /** 这位队员接的是哪个 Bot 本人（不开新对话）。不填就是今天的样子：出生一个新对话。 */
+  botId?: string
 }
 
 /** 一位队员的底稿：它是谁、管什么、连线通到谁。 */
@@ -184,6 +186,12 @@ export interface KernelOptions {
   agents: AgentPort
   clock?: ClockPort
   log?: LoggerPort
+  /** 适配层填：这个会话是哪个 Bot 的；不是任何 Bot 的回 undefined。内核自己不知道——会话编号 → Bot 编号这一步只有
+   *  宿主/DS Bot 知道，内核不读它们的私有文件。不填 ＝ 没有队员是 Bot 本人，行为和以前一样。 */
+  sessionBot?: (sessionId: string) => string | undefined
+  /** 适配层填：这个 Bot **现在**住在哪个会话；没有回 undefined。每次都现问、内核不存结果——Bot 的对话会换段
+   *  （压缩一次换一个编号），存下来就是往旧编号送话：不报错、可聊天窗里看不到。 */
+  botSession?: (botId: string) => string | undefined
 }
 
 /** 宿主的真实闹钟。不拖住进程退出：它只在进程本来就在的时候才有意义（测试跑完该退就退）。 */
@@ -208,6 +216,7 @@ export class Kernel implements PantheonBackend {
   private readonly agents: AgentPort
   private readonly clock: ClockPort
   private readonly log: LoggerPort
+  private readonly sessionBot: ((sessionId: string) => string | undefined) | undefined
   private readonly listeners = new Set<PushListener>()
   /** 每张图纸一条串行的队。 */
   private readonly queues = new Map<string, Promise<unknown>>()
@@ -215,6 +224,8 @@ export class Kernel implements PantheonBackend {
   /** 反查：这位队员在哪些圈（persistence §1.1）。 */
   private readonly nodeDomains = new Map<string, string[]>()
   private readonly nodeBySession = new Map<string, NodeRecord>()
+  /** 接的是 Bot 本人的队员，按 Bot 编号认（Bot 编号不换；会话编号会换）。 */
+  private readonly nodeByBot = new Map<string, NodeRecord>()
   /** 队员刚才在干什么（一句话，角标后面跟着）。 */
   private readonly activity = new Map<string, string>()
   /**
@@ -249,6 +260,9 @@ export class Kernel implements PantheonBackend {
     this.agents = options.agents
     this.clock = options.clock ?? systemClock
     this.log = options.log ?? quietLog
+    // botSession（这位 Bot 现在住哪）步 1 里内核没有读它的地方——往哪送话是步 2 的事。口子先在 KernelOptions 上立着，
+    // 适配层那时填；这里不存一个没人读的字段（存了就是死代码，类型检查也会指出来）。
+    this.sessionBot = options.sessionBot
     const self = this
     this.ctx = {
       store: this.store,
@@ -422,12 +436,14 @@ export class Kernel implements PantheonBackend {
     this.indexes.clear()
     this.nodeDomains.clear()
     this.nodeBySession.clear()
+    this.nodeByBot.clear()
     const tables: IndexedTable[] = ['nodes', 'edges', 'domains', 'annotations', 'negotiations', 'tasks']
     for (const table of tables) {
-      const rows = this.store[table].entries() as unknown as IterableIterator<[string, { sheetId: string; sessionId?: string; members?: Member[] }]>
+      const rows = this.store[table].entries() as unknown as IterableIterator<[string, { sheetId: string; sessionId?: string; botId?: string; members?: Member[] }]>
       for (const [key, record] of rows) {
         this.indexesOf(record.sheetId)[table].add(key)
         if (table === 'nodes' && record.sessionId !== undefined) this.nodeBySession.set(record.sessionId, record as unknown as NodeRecord)
+        if (table === 'nodes' && record.botId !== undefined) this.nodeByBot.set(record.botId, record as unknown as NodeRecord)
         if (table === 'domains') for (const member of record.members ?? []) this.indexNodeDomain(member.nodeId, key)
       }
     }
@@ -987,6 +1003,8 @@ export class Kernel implements PantheonBackend {
         // 队伍出生被拒的，说“稍等”是在骗人：等多久都不会出生。回记在图纸上的那两句。
         const refused = this.birthRefusalOf(sheet)
         if (refused !== undefined) throw new KernelError('needs-you', refused.message, refused.whatYouCanDo)
+        // 口子说这位此刻够不着（接上来的 Bot 找不到它现在的对话）：同理，不说“还没出生，稍等”，回口子那两句（A3）。
+        this.requireReachable(node)
         if (node.sessionId === undefined) throw new KernelError('assembling', `${named(node.name)}还没出生`, '稍等')
         const text = envelope.payload.text
         let messageId: string | undefined
@@ -1041,6 +1059,8 @@ export class Kernel implements PantheonBackend {
       case 'node.add': {
         if (this.agents.spawn === undefined) throw notDone()
         const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain')
+        // 队长此刻够不着（接上来的 Bot 找不到它现在的对话）：新队员得由队长派出来，说“还没出生”是骗人，回口子那两句（A3）。
+        if (captain !== undefined) this.requireReachable(captain)
         if (captain === undefined || captain.sessionId === undefined) throw new KernelError('assembling', '队长还没出生，加不了人', '稍等')
         if (sheet.assembling) throw new KernelError('assembling', '正在组队，还没好', '稍等')
         const { name, duty, at } = envelope.payload
@@ -1169,6 +1189,8 @@ export class Kernel implements PantheonBackend {
         // 出生被拒的队伍，名牌上写的就是那两句；点名牌却回“稍等”是自相矛盾。和 node.talk 同一个判断。
         const refused = this.birthRefusalOf(sheet)
         if (refused !== undefined) throw new KernelError('needs-you', refused.message, refused.whatYouCanDo)
+        // 口子说接话的这位此刻够不着（A3）：和 node.talk 同一个判断。
+        this.requireReachable(node)
         if (node.sessionId === undefined) throw new KernelError('assembling', `${named(node.name)}还没出生`, '稍等')
         const text = envelope.payload.text
         let messageId: string | undefined
@@ -1300,6 +1322,8 @@ export class Kernel implements PantheonBackend {
         if (sheet.paused) throw new KernelError('conflict', '这张图纸先停着，要先让它继续', '点“继续”')
         const captain = this.ctx.nodesOf(sheetId).find((n) => n.kind === 'captain' && n.departedAt === undefined)
         if (captain === undefined) throw new KernelError('assembling', '这支队伍还没有队长', '稍等')
+        // 队长此刻够不着（接上来的 Bot 找不到它现在的对话）：开始的话送不到就一个字不记，也不说“还没出生，稍等”（A3）。
+        this.requireReachable(captain)
         if (captain.sessionId === undefined) throw new KernelError('assembling', `${named(captain.name)}还没出生`, '稍等')
         // 上一轮还没收尾：不开新的。一张图同时跑两轮，活和锁会串。
         // （边界由 Daedalus 定；要改成“接着上一轮再嘱咐一句”，只动这一处判断和下面 canRunOf。）
@@ -1309,6 +1333,18 @@ export class Kernel implements PantheonBackend {
         const startedAt = this.clock.now()
         const prompt = this.runPrompt(sheet, input)
         let promptMessageId: string | undefined
+        // 队长够得着，只是它身上的工具没挂全（接上来的 Bot 本人会这样；口子说 toolsIncomplete）：**不拦**（Hermes 12-04 定）——
+        // 它照常能说话，开始的话送得到；可挂工具那一步出了事就是一套都没挂上，派活的工具它一个也没有，这一轮的活派不出去。
+        // 以前这时点开始是安静地回到原样：改动记录里只有“开始了一轮”，队长读完什么也没派，没有一句话说为什么。
+        // 所以不拦、但留话：提示一条说的是口子那一句（队长派不了活、怎么办——不是笼统的“没做成”），过程记录里记一笔
+        // “要你看”（after 里，跑在图纸的队里）。队长挂全的时候这两样都没有：正常的开始照旧不弹提示。
+        // 什么时候读队长的工具状态（隔离宿主实跑出来的，Theseus 验的）：队长要是还冷着，挂不上是下面 beforeCommit 叫醒它的
+        // 那一刻才知道的——口子在叫醒那一步才挂工具、才记账。以前在这儿（叫醒之前）就读，第一次点读到的是“还没记下”，
+        // 提示和那一笔记录要到第二次点才出。所以叫醒之前不读；话送到之后（beforeCommit 的末尾）读一次，提示和那一笔记录
+        // 都用那一次读到的。不等队长读完：send 在话落到它手里时就回，它那一轮是之后的事；提示是 commit 里发的，
+        // 读 toast 的时候 beforeCommit 早就跑完了。
+        const toolsIncompleteOf = () => this.agents.status(refOf(captain)).toolsIncomplete
+        let incomplete: ReturnType<typeof toolsIncompleteOf> = undefined
         return {
           kind: 'run.started',
           by,
@@ -1318,12 +1354,20 @@ export class Kernel implements PantheonBackend {
           // 真正要写的在话送到之后才定（带上那句“开始一轮”的消息编号），见 writesAfterCheck。
           writesAfterCheck: () => [{ table: 'sheets', key: sheetId, value: { ...sheet, run: { id: runId, startedAt, input, ...(promptMessageId ? { promptMessageId } : {}) } } }],
           echo: () => ({ id: promptMessageId ?? newId('m'), by: 'user', text: prompt, at: startedAt }),
+          // 办成才发提示（commit 里、beforeCommit 跑完之后才读它）：读到的是叫醒之后那一次的。
+          get toast(): string | undefined { return incomplete?.message },
           // 话先送到队长那里，才算开始；送不到就一个字不记——不然图上显示在跑、实际没人动。
           beforeCommit: async () => {
             promptMessageId = (await this.agents.send(refOf(captain), `${markerText({ kind: 'notice' })} ${prompt}`, { kind: 'notice' })).messageId
+            // 队长刚被叫活的话，工具挂没挂上这时候才有数：送完话读一次。
+            incomplete = toolsIncompleteOf()
           },
           after: async () => {
             this.activity.set(captain.id, '正在读你的要求，想怎么派活')
+            if (incomplete !== undefined) {
+              this.log.warn(`kernel: captain "${captain.name}" (${captain.id} on ${sheetId}) started a run with its tools incomplete; nothing can be handed out in this run: ${incomplete.message}`)
+              await this.commitFlowInQueue(sheet, { kind: 'system' }, 'flow.problem', say(named(captain.name), '派不了活', named(sheet.name), `开始了一轮，可是${incomplete.message}`), [])
+            }
             await this.pushConversation(captain)
           },
         }
@@ -1359,6 +1403,8 @@ export class Kernel implements PantheonBackend {
         const to = this.store.nodes.get(envelope.payload.to)
         if (to === undefined || to.sheetId !== sheetId) throw new KernelError('unknown', '找不到这位队员了', '回到图纸再点一次')
         if (to.departedAt !== undefined) throw new KernelError('node-busy', `${named(to.name)}不在了`, '换个人')
+        // 这位此刻够不着（接上来的 Bot 找不到它现在的对话）：活交到它手里也没人收，不说“还没出生，稍等”（A3）。
+        this.requireReachable(to)
         if (to.sessionId === undefined) throw new KernelError('assembling', `${named(to.name)}还没出生`, '稍等')
         const from = this.store.nodes.get(task.assignee)
         return () => ({
@@ -1600,7 +1646,7 @@ export class Kernel implements PantheonBackend {
   // 队员那边的动静
   // ================================================================
   private onAgentStatus(sessionId: string, status: AgentStatus): void {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined) return
     if (!status.running) this.activity.delete(node.id)
     // 宿主报这位队员在干活：它身上那件没解决的事到此为止（W284 的 C），已投递的活转 running（W87）。
@@ -1626,7 +1672,7 @@ export class Kernel implements PantheonBackend {
   }
 
   private onAgentMessage(sessionId: string, message: ConversationMessage): void {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined) return
     if (message.seq !== undefined && message.seq > (this.lastSeq.get(node.id) ?? 0)) this.lastSeq.set(node.id, message.seq)
     // 用户说的由命令那一侧记；这里只记队员回话了，过程记录里看得到是谁在动。
@@ -1646,9 +1692,10 @@ export class Kernel implements PantheonBackend {
    * 一位队员出错了。除了对话里的系统说明、过程记录、提示条（以前就有的），先在它身上立一个标记（W284 的 C）：
    * 图纸说“需要你”、底栏换那一句、页头下留一条不自己消失的说明，都从这个标记推。
    * `refusal` 有 = 宿主里没有可用的 AI：两句是定稿的整句，照原样给界面；这一路不另发提示条（“试一次”不因此暗掉，理由写在 canRunOf 那里）。
+   * 按会话认人走 nodeOf（下面）：接上来的 Bot 换了一段对话，出错的那一段也认得出是它。
    */
   private onAgentError(sessionId: string, problem: string, refusal?: AgentRefusal): void {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined) return
     // 角标后面那一句不带名字（卡片上有）；对话里的系统说明、页头下的说明带名字，或者（没有可用的 AI）是定稿的整句。
     const text = refusal === undefined ? `${named(node.name)}遇到一个问题：${problem}` : refusal.message
@@ -1694,7 +1741,7 @@ export class Kernel implements PantheonBackend {
 
   /** 这位队员从冷着被叫活了（适配层叫的）：叫得活，身上那件没解决的事就不是真的了。清掉，告诉界面。 */
   private onAgentReady(sessionId: string): void {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined) return
     if (this.standing.delete(node.id)) this.pushChange(node.sheetId)
   }
@@ -1811,9 +1858,49 @@ export class Kernel implements PantheonBackend {
     return sheet.birthRefused === undefined ? undefined : { message: sheet.birthRefused.message, ...(sheet.birthRefused.whatYouCanDo === undefined ? {} : { whatYouCanDo: sheet.birthRefused.whatYouCanDo }) }
   }
 
+  /**
+   * 这位队员此刻够不着时，口子说的那两句（适配层给的人话，原样回给界面）；够得着、或者口子不说这回事，是 undefined。
+   *
+   * 「还没出生，稍等」那道闸前先问它（「七位接上图纸」步 2 · A3）：接上来的 Bot 找不到时，等多久都不会自己出生，
+   * 说“稍等”是骗人——和出生被拒同理（上面 birthRefusalOf）。只加判断、不改那道闸：口子不说 unreachable
+   * （没装 DS Bot、出生出来的队员）＝ 以前，一个字不变。每次都现问、不存：名单后来对上了，它自己就好。
+   */
+  private lostOf(node: NodeRecord): { message: string; whatYouCanDo?: string } | undefined {
+    return this.agents.status(refOf(node)).unreachable
+  }
+
+  /**
+   * 这位队员此刻够不着：按口子那两句拒（needs-you）。够得着就不抛。
+   * 内核自己的拒绝在命令那条路上不记日志（原样回给界面）——真话先写进过程记录：谁、因为什么。
+   * 只有人来撞闸才走到这里（说话、开始、派活……），画图纸时不算，所以不会刷屏。
+   */
+  private requireReachable(node: NodeRecord): void {
+    const lost = this.lostOf(node)
+    if (lost === undefined) return
+    this.log.warn(`kernel: ${node.kind} "${node.name}" (${node.id} on ${node.sheetId}) is unreachable now; refused: ${lost.message}`)
+    throw new KernelError('needs-you', lost.message, lost.whatYouCanDo)
+  }
+
+  /**
+   * 这个会话是哪位队员的。所有按会话认人的地方都从这儿走（以前各处直接查 nodeBySession）。
+   *
+   * 先按会话编号查（出生出来的队员、以及档案上记着的“上次住在哪”）；查不到、而且适配层填了口子，就把会话编号翻成
+   * Bot 编号再查。带 botId 的队员换了一段之后，新段的编号档案上没有——只有现问才知道这一段是谁的。
+   *
+   * 两个口子不填 ＝ 只查第一步 ＝ 和以前一模一样。翻过来的结果不存：会话编号随时会换，存下来就是按旧编号认人。
+   */
+  private nodeOf(sessionId: string): NodeRecord | undefined {
+    const bySession = this.nodeBySession.get(sessionId)
+    if (bySession !== undefined) return bySession
+    if (this.sessionBot === undefined) return undefined
+    const botId = this.sessionBot(sessionId)
+    if (botId === undefined) return undefined
+    return this.nodeByBot.get(botId)
+  }
+
   /** 这个会话是哪位队员的（适配层挂工具、认消息时用）。 */
   nodeOfSession(sessionId: string): NodeRef & { duty: string } | undefined {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     return node === undefined ? undefined : { ...refOf(node), duty: node.duty }
   }
 
@@ -1850,7 +1937,7 @@ export class Kernel implements PantheonBackend {
 
   /** 给队员写“你是谁、管什么、连线通到谁”的底稿（适配层放进它的系统提示里）。 */
   briefing(sessionId: string): Briefing | undefined {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined) return undefined
     return {
       name: node.name,
@@ -1884,13 +1971,13 @@ export class Kernel implements PantheonBackend {
       const id = `${spec.id}_${seq}`
       const sheet: SheetRecord = { id: spec.id, name: spec.name, purpose: spec.purpose, createdAt: now, updatedAt: now, version: 1, order: spec.order ?? this.ctx.allSheets().filter((s) => s.id !== MOTHER_ID).length, paused: false, assembling: true }
       const captainId = `${spec.id}-lead`
-      const captain: NodeRecord = { id: captainId, sheetId: spec.id, kind: 'captain', name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: layout.captain, ...(spec.captain.cwd === undefined ? {} : { cwd: spec.captain.cwd }) }
+      const captain: NodeRecord = { id: captainId, sheetId: spec.id, kind: 'captain', name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: layout.captain, ...(spec.captain.cwd === undefined ? {} : { cwd: spec.captain.cwd }), ...(spec.captain.botId === undefined ? {} : { botId: spec.captain.botId }) }
       const writes: Write[] = [{ table: 'sheets', key: sheet.id, value: sheet }, { table: 'nodes', key: captain.id, value: captain }]
       const members: Member[] = []
       spec.members.forEach((member, i) => {
         const nodeId = `${spec.id}-m${i + 1}`
         members.push({ nodeId, since: now, changeId: id })
-        const node: NodeRecord = { id: nodeId, sheetId: spec.id, kind: 'worker', name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? (((i % 4) + 1) as Accent), layout: layout.worker(i), ...(member.cwd === undefined ? {} : { cwd: member.cwd }) }
+        const node: NodeRecord = { id: nodeId, sheetId: spec.id, kind: 'worker', name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? (((i % 4) + 1) as Accent), layout: layout.worker(i), ...(member.cwd === undefined ? {} : { cwd: member.cwd }), ...(member.botId === undefined ? {} : { botId: member.botId }) }
         writes.push({ table: 'nodes', key: nodeId, value: node })
       })
       writes.push(
@@ -1926,7 +2013,7 @@ export class Kernel implements PantheonBackend {
   // ================================================================
   /** 队员交来一件活。线断着就攒着，一样不丢；接着就送到下游手里。 */
   handOver(sessionId: string, edgeId: string, thing: Omit<Thing, 'from' | 'at'>): Promise<{ hoarded: boolean }> {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     const edge = this.store.edges.get(edgeId)
     if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
     if (edge === undefined || edge.from !== node.id) return Promise.reject(new KernelError('edge-missing', '这根线不是从你这儿出去的', '看看连到哪了'))
@@ -1938,6 +2025,8 @@ export class Kernel implements PantheonBackend {
       const said = say(named(node.name), '把一件活攒在线上', named(to?.name ?? '下游'), `线先断开着，${named(node.name)}交来的一件活攒在线上了`)
       return this.commitFlow(sheet, { kind: 'node', id: node.id }, 'flow.hoarded', said, [{ table: 'edges', key: edge.id, value: { ...edge, hoarded: [...edge.hoarded, full] } }]).then(() => ({ hoarded: true }))
     }
+    // 下游这位此刻够不着（接上来的 Bot 找不到它现在的对话）：交过去没人收，不说“还没出生，稍等”（A3）。
+    if (to !== undefined) this.requireReachable(to)
     if (to?.sessionId === undefined) return Promise.reject(new KernelError('assembling', '下游这位还没出生', '稍等'))
     const said = say(named(node.name), '把一件活交了过去', named(to.name), `${named(node.name)}把${excerpt(full.what)}交给了${named(to.name)}`)
     return this.agents.send(refOf(to), `${markerText({ kind: 'handover' })} ${this.handoverText(edge, full)}`, { kind: 'handover' })
@@ -1984,7 +2073,7 @@ export class Kernel implements PantheonBackend {
   }
 
   private requireLiveNode(sessionId: string): NodeRecord {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined) throw new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说')
     return node
   }
@@ -2006,12 +2095,14 @@ export class Kernel implements PantheonBackend {
 
   /** 队员接不了，开始一场商量（raise_issue 工具调它）。第 1 轮的上半句当场发给对方。 */
   raiseIssue(sessionId: string, edgeId: string, topic: string, want: string, promptMessageId: string): Promise<{ negotiationId: string }> {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     const edge = this.store.edges.get(edgeId)
     if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
     if (edge === undefined || edge.to !== node.id) return Promise.reject(new KernelError('edge-missing', '这根线不是交到你手上的', '看看连到哪了'))
     const from = this.store.nodes.get(edge.from)
     if (from === undefined || from.departedAt !== undefined) return Promise.reject(new KernelError('node-busy', '上游那位不在了', '跟队长说'))
+    // 上游此刻够不着（接上来的 Bot 找不到它现在的对话）：商量的话递不过去，不说“还没出生，稍等”（A3）。
+    this.requireReachable(from)
     if (from.sessionId === undefined) return Promise.reject(new KernelError('assembling', `${named(from.name)}还没出生`, '稍等'))
     const sheet = this.store.sheets.get(edge.sheetId) as SheetRecord
     const id = newId('n')
@@ -2042,7 +2133,7 @@ export class Kernel implements PantheonBackend {
    * 记账要确定信号，所以只认工具调用，不认话里的"行/好"（negotiation-runtime §3.4）。
    */
   agree(sessionId: string, negotiationId: string, proposal: { what?: string; terms?: string[]; pit?: string; fix?: string } = {}): Promise<{ changeId: string }> {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     const negotiation = this.store.negotiations.get(negotiationId)
     if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
     if (negotiation === undefined || negotiation.sheetId !== node.sheetId) return Promise.reject(new KernelError('unknown', '这场商量不在了', '回到图纸再点一次'))
@@ -2073,7 +2164,7 @@ export class Kernel implements PantheonBackend {
 
   /** 队长（树根）能处理的仲裁直接写回连线；只有用户知道的事由队长调用 DSH 的 ask_user_question。 */
   decideNegotiation(sessionId: string, negotiationId: string, decision: string, reason: string): Promise<{ changeId: string }> {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined || node.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能定这场商量', '把两边的主意交给队长'))
     const negotiation = this.store.negotiations.get(negotiationId)
     if (negotiation === undefined || negotiation.sheetId !== node.sheetId) return Promise.reject(new KernelError('unknown', '这场商量不在了', '回到图纸再点一次'))
@@ -2199,7 +2290,7 @@ export class Kernel implements PantheonBackend {
 
   /** 队长（仲裁）用：全队进行中的商量，谁跟谁、第几轮、上限、双方最后一句（negotiation.status 工具的数据）。 */
   negotiationStatus(sessionId: string, negotiationId?: string): Promise<Array<Record<string, unknown>>> {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
     const sheet = this.store.sheets.get(node.sheetId)
     if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
@@ -2235,7 +2326,7 @@ export class Kernel implements PantheonBackend {
    * 拿锁和记账都在图纸的队里做——队外读锁的状态再进队写，会把别人刚拿的锁覆盖掉。
    */
   assignTask(sessionId: string, input: { nodeId: string; title: string; brief: { what: string; forWhom: string; caresMost: string }; edgeId?: string; writeScope?: { facts?: AnchorRecord[]; workspace?: 'own' | 'shared' }; deadlineMs?: number; costCap?: number }): Promise<{ taskId: string; delivery: TaskRecord['delivery'] }> {
-    const by = this.nodeBySession.get(sessionId)
+    const by = this.nodeOf(sessionId)
     if (by === undefined || by.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能派活', '让队长来派'))
     const sheet = this.store.sheets.get(by.sheetId)
     if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
@@ -2243,6 +2334,8 @@ export class Kernel implements PantheonBackend {
       const assignee = this.store.nodes.get(input.nodeId)
       if (assignee === undefined || assignee.sheetId !== sheet.id) throw new KernelError('unknown', '找不到这位队员了', '回到图纸再点一次')
       if (assignee.departedAt !== undefined) throw new KernelError('node-busy', `${named(assignee.name)}不在了`, '换个人')
+      // 这位此刻够不着（接上来的 Bot 找不到它现在的对话）：任务单送不到，不说“还没出生，稍等”（A3）。
+      this.requireReachable(assignee)
       if (assignee.sessionId === undefined) throw new KernelError('assembling', `${named(assignee.name)}还没出生`, '稍等')
       const now = this.clock.now()
       const taskId = newId('t')
@@ -2385,7 +2478,7 @@ export class Kernel implements PantheonBackend {
 
   /** 队长用：这张图纸的锁和队——谁占着什么、谁在等、排第几（task.status 工具的数据）。 */
   taskStatus(sessionId: string): Promise<Array<Record<string, unknown>>> {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
     const sheet = this.store.sheets.get(node.sheetId)
     if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
@@ -2495,7 +2588,7 @@ export class Kernel implements PantheonBackend {
    * 喊的人自己就是母体队长时没有人可送（§3.9 第 284 行）：账照记，回 sent: false 并说清原因，让工具如实回话。
    */
   async escalateLoad(sessionId: string, reason: string): Promise<{ sent: boolean; because?: string }> {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined || node.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能喊压不住了', '跟队长说'))
     const sheet = this.store.sheets.get(node.sheetId)
     if (sheet === undefined) return Promise.reject(new KernelError('unknown', '这张图纸打不开了', '回到总目录再点一次'))
@@ -2518,7 +2611,7 @@ export class Kernel implements PantheonBackend {
 
   /** 母体队长用：每张图纸队长的三个数（captain.load 工具的数据）。督察靠它，不靠转述。 */
   async captainLoadSheet(sessionId: string, sheetId?: string): Promise<Array<Record<string, unknown>>> {
-    const node = this.nodeBySession.get(sessionId)
+    const node = this.nodeOf(sessionId)
     if (node === undefined) return Promise.reject(new KernelError('unknown', '你不是这张图纸上的队员', '跟队长说'))
     const isMotherCaptain = this.tryMotherCaptain()?.id === node.id
     if (!isMotherCaptain && node.kind !== 'captain') return Promise.reject(new KernelError('unknown', '只有队长能看负荷', '跟队长说'))
@@ -2569,6 +2662,10 @@ export class Kernel implements PantheonBackend {
     // 队长身上带着“没有可用的 AI”的标记（W284）不暗掉这一位：暗了，用户照第二句配好模型之后就没法“再试一次”，
     // 标记也就没人来清（它只在队长被叫活时清）。不暗：按下去，话送不到就回标记上那两句（送不到一个字不记）；配好了，这一下正好把队长叫活。
     if (sheet.id === MOTHER_ID || sheet.assembling || sheet.paused) return false
+    // 队长此刻够不着（接上来的 Bot 找不到它现在的对话，A3）：开始的话送不到，内核会拒（run.start）——
+    // 按钮跟着暗，暗的理由和内核拒绝的理由是同一个。
+    const captain = this.ctx.nodesOf(sheet.id).find((n) => n.kind === 'captain' && n.departedAt === undefined)
+    if (captain !== undefined && this.lostOf(captain) !== undefined) return false
     if (sheet.run === undefined) return true
     return !this.runInProgress(sheet)
   }

@@ -9,6 +9,10 @@
  *     捎话（以用户的身份，原文和回执编号由宿主落进子会话）。
  * 队员做完一轮就冷下来，是 DSH 的规矩；要用时再叫。
  *
+ * 接上来的队员（NodeRef 带 botId：图纸上的这位就是一位 Bot 本人，「七位接上图纸」步 2）另算：档案上的会话编号只是
+ * 「上次见到它住在哪」。送话、读对话、看状态，都先问 DS Bot 的名单它此刻住在哪（每次现问），拿到了才动；
+ * 问不到就拒、就画成够不着——**不退回档案上的旧编号，也不退回 Bot 编号本身**。送话和叫活走宿主的会话控制器。
+ *
  * 路线（provider + model）只从 routeOf() 出：配置里的 modelRoute ＞ 宿主默认（活的取值器）；两样都没有，出生前就拒。
  * 显式配的那条两处都带：出生时在 setup 里记进会话，恢复时当兜底再带一次。只活在 agent 对象里不够——
  * 队长一步模型都没跑过就关了宿主，落盘的状态里就没有路线，下次恢复永远跑不起来，还会把送到的话吃掉。
@@ -16,7 +20,8 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { KernelError, type AgentPort, type AgentRefusal, type AgentStatus, type ConversationMessage, type LoggerPort, type NodeRef } from '../../core/src/index.ts'
 import type { DshAgent, DshContentBlock, DshContext, DshMessage, DshSessionEvent } from './dsh.ts'
-import { BIRTH_REFUSED } from './phrases.ts'
+import { ATTACHED_CAPTAIN_UNREACHABLE, BIRTH_HELD, BIRTH_REFUSED, attachedUnreachable } from './phrases.ts'
+import type { ToolsIncomplete } from './tools.ts'
 
 /** 本事的逻辑名 → 宿主里实际注册的工具名（hypergraph-model §5：逻辑名和实际名要对一遍，缺的标“缺”）。 */
 const LOGICAL_TOOLS: Record<string, readonly string[]> = {
@@ -38,6 +43,12 @@ const rawOf = (error: unknown): string => error instanceof Error ? `${error.mess
 
 /** 宿主在真要发请求时才说“没有模型”（provider 或 model 是空的）。这是一类能照着做的错：第二句有定稿的。 */
 const hasNoModel = (raw: string): boolean => /has no provider\/model/i.test(raw)
+
+/**
+ * 冷着的队员叫不醒时对用户说的两句（宿主拒收给孩子的话：树根叫不活、这棵树正在收拢、在场名额满了、会话读不了）。
+ * 接上来的 Bot「名单说住在这段、宿主却叫不醒」时也说这两句（步 2 · A2：叫不醒照冷队员那两句翻）。
+ */
+const MEMBER_ASLEEP = { message: '这位队员现在叫不醒，这句话没送到', whatYouCanDo: '过一会儿再说一次；还不行就先跟队长说' } as const
 
 /** 宿主的真话（英文、错误码）不给用户看；这里只挑认得的几种说成人话，真话进过程记录。 */
 export function humanProblem(error: unknown): string {
@@ -83,9 +94,43 @@ export interface DshAgentsOptions {
    * 两样都没有，出生前就拒。
    */
   agentOptions?: { readonly provider: string; readonly model: string }
+  /**
+   * DS Bot 的名单：「这位 Bot 此刻住在哪个会话」（「七位接上图纸」步 2 · A2）。每次用都现问，不存。
+   * 不给 ＝ 没装 DS Bot 的宿主 ＝ 带 botId 的队员一律够不着（今天没有一位队员带 botId，这条路没人走）。
+   */
+  botSession?: (botId: string) => string | undefined
+  /**
+   * 查到一位接上来的队员此刻住在哪、而档案上还没记会话（搬进来那天名单不知道它在哪）：让内核记上（A3）。
+   * 内核那些「出生了没有」的旧判断认的就是档案——记上了它才算出生了，不用重启插件。回的承诺落定＝记上了。
+   * 不给 ＝ 不记。
+   */
+  noteLocated?: (nodeId: string, sessionId: string) => Promise<void>
+  /**
+   * 出生被搁下的队员（A3；team.ts 的 bootstrapTeam 往里记，这里的 status 读）：要队长派出来，队长却是接上来的 Bot、
+   * 出生那一刻够不着。同一个集合两边共用：调用方造一个，交给这里，也交给 bootstrapTeam。不给 ＝ 没有谁被搁下。
+   */
+  heldBirths?: Set<string>
+  /**
+   * 接上来的队员身上工具没挂全的账（tools.ts 的 MemberToolFailures：挂工具的往里记、挂上了划掉）。这里只读：status 报给内核，
+   * 图上才画得出“需要你”。调用方造一个，交给这里，也交给挂工具的。不给 ＝ 不报。
+   */
+  toolFailures?: { get(nodeId: string): ToolsIncomplete | undefined }
   /** 调试时把宿主里的原始错误写到控制台（人话仍然只给界面）。 */
   debug?: boolean
 }
+
+/**
+ * 适配层说「这位接上来的 Bot 此刻够不着」时挂在错上的两个 code：名单不知道它住在哪（unlocated）、名单知道、宿主却叫不醒那段
+ * （unreachable）。调用方按 code 分辨、决定对用户怎么说；bootstrapTeam 拿它认“队长够不着、队员生不了”（team.ts）。
+ */
+export const UNREACHABLE_CODE = {
+  /** 名单不知道这位 Bot 此刻住在哪。 */
+  unlocated: 'pantheon/attached-unlocated',
+  /** 名单知道它住在哪段，宿主却叫不醒那段。 */
+  unreachable: 'pantheon/attached-unreachable',
+} as const
+/** 这个错是不是适配层说的「这位接上来的 Bot 此刻够不着」（code 是上面两个之一）。 */
+export const isUnreachableCode = (code: unknown): boolean => typeof code === 'string' && (Object.values(UNREACHABLE_CODE) as string[]).includes(code)
 
 /** createDshAgents 回的东西：队员口子，外加一件只给适配层入口用的事。 */
 export interface DshAgents extends AgentPort {
@@ -180,6 +225,66 @@ export function createDshAgents(options: DshAgentsOptions): DshAgents {
     agent.model.select({ provider: route.provider, model: route.model, ...(previous?.reasoningEffort === undefined ? {} : { reasoningEffort: previous.reasoningEffort }) })
   }
 
+  /** 宿主的会话控制器（dsh-api-session-controller，src/index.ts:179 登记的名字就是 sessionController）：按会话编号找到这位 agent，冷着的它自己叫活。可选读、不进 inject。 */
+  interface HostSessionController {
+    resolveAgent(sessionId: string): Promise<{ agent: DshAgent } | { error: { code?: string; message?: string } }>
+  }
+
+  /**
+   * 接上来的队员（带 botId：图纸上的这位就是一位 Bot 本人）此刻住在哪个会话。**每次都现问名单。**
+   *
+   * 为什么不用档案上的会话编号：Bot 的对话会换段（压缩一次换一个），档案上的只是「上次见到它住在哪」。
+   * 往旧段送话不报错、有回执、聊天窗里却什么都没有（Theseus 在真宿主上验过）——所以查不到就是查不到，
+   * 绝不退回档案上的旧编号，也绝不退回 Bot 编号本身（Hermes 定）。名单把 Bot 编号本身当答案的那种兜底，
+   * 读名单那一层已经当查不到处理了（roster.ts）。
+   *
+   * 回 undefined ＝ 不知道它此刻在哪。调用方各自出声：status 回 unreachable、send 拒并记日志、读对话回空。
+   */
+  const whereLives = (node: NodeRef): string | undefined => (node.botId === undefined ? undefined : options.botSession?.(node.botId))
+
+  /** 接上来的队员够不着时说的那两句：队长点名「队长」，别的队员点名它自己（phrases.ts；字是 Athena 07 的 H 节）。 */
+  const unreachableOf = (node: NodeRef) => (node.kind === 'captain' ? ATTACHED_CAPTAIN_UNREACHABLE : attachedUnreachable(node.name))
+
+  /**
+   * 查到了它此刻住在哪、档案上却还没记会话：让内核记上（只补空，不改已经记着的——那是“上次见到它住在哪”，不在这儿动）。
+   * 名单后来对上了（比如用户刚在对话列表里把这位 Bot 点开了一次），下一次看图纸就走到这里，它自己恢复，不用重启插件。
+   *
+   * 画一次图纸会问同一位好几下（名牌、底栏、总目录各算一遍）：记上一回还没落定时不重复递。记不成（内核那边拒了）
+   * 下一回再看图纸会再递——记不上就一直出声，不悄悄算出生了。
+   */
+  const noting = new Set<string>()
+  const noteLocated = (node: NodeRef, now: string): void => {
+    if (node.sessionId !== undefined || options.noteLocated === undefined || noting.has(node.nodeId)) return
+    noting.add(node.nodeId)
+    void options.noteLocated(node.nodeId, now).catch(() => {}).finally(() => { noting.delete(node.nodeId) })
+  }
+
+  /**
+   * 出生被搁下的队员，它的队长此刻够不够不着。只认一种够不着：队长是接上来的 Bot、名单不知道它住在哪
+   * （和下面 status 对队长的判断同一条规矩——那边改了，这边也要改）。别的情况（队长找得到、只是冷着）算够得着。
+   */
+  const captainLostOf = (child: NodeRef): boolean => {
+    const captain = options.rootOfChild?.(child)
+    return captain !== undefined && captain.botId !== undefined && whereLives(captain) === undefined
+  }
+
+  /**
+   * 让宿主按当前会话找到一位接上来的 Bot；冷着的宿主自己叫活——和用户在对话列表里点开它是同一条路
+   * （DS Bot 自己送话也走这条：src/host/delivery.js 的 resolveAgent）。
+   *
+   * 找不到不在这里翻人话：抛一个带 code 的错，宿主的真话（code、message）在里面，由调用方决定对用户怎么说、怎么记。
+   */
+  const wakeAttached = async (sessionId: string, who: string): Promise<DshAgent> => {
+    const controller = ctx.get('sessionController') as HostSessionController | undefined
+    if (controller === undefined) {
+      throw Object.assign(new Error('this host has no session controller (dsh-api-session-controller); cannot reach an attached bot'), { code: 'pantheon/no-session-controller', who })
+    }
+    const found = await controller.resolveAgent(sessionId)
+    if ('agent' in found) return found.agent
+    const error = found.error as { code?: string; message?: string }
+    throw Object.assign(new Error(`attached bot session ${sessionId} (${who}) could not be reached [${String(error.code)}]: ${String(error.message)}`), { code: UNREACHABLE_CODE.unreachable, hostCode: error.code })
+  }
+
   /** 正在叫醒的树根：会话编号 → 那一次恢复。同一队长同时在叫的共用这一回（宿主对同一会话恢复两回会打架）。 */
   const waking = new Map<string, Promise<DshAgent>>()
 
@@ -206,8 +311,25 @@ export function createDshAgents(options: DshAgentsOptions): DshAgents {
    * 叫不醒分两种，出声的地方不一样：
    *   - 没有可用的 AI（会话里没记过路线、宿主默认也空）：不叫醒，回那两句，事情经错误监听器记在这位队长身上（W284 的 B）；
    *   - 别的错（会话读不了……）：照旧写错误日志、原样往上抛。
+   *
+   * 队长是接上来的 Bot 时（NodeRef 带 botId）另走一条，上面那两步都不经过：它此刻住在哪要现问名单，叫活交给宿主的会话控制器。
+   * 不能走下面的 agents.resume——那会拿档案上的旧编号，把一段已经翻篇的对话叫成树根，之后给队员捎的话全挂在旧段上。
+   * 这一条里也没有“没有可用的 AI 就拒”：接上来的 Bot 用它自己的模型，不走这儿配的路线。够不着照旧抛带 code 的错（调用方按 code 说话）。
    */
-  const ensureRootLive = (sessionId: string | undefined, why: string): Promise<DshAgent> => {
+  const ensureRootLive = (node: NodeRef, why: string): Promise<DshAgent> => {
+    if (node.botId !== undefined) {
+      const now = whereLives(node)
+      if (now === undefined) {
+        return Promise.reject(Object.assign(new Error(`could not tell where attached bot ${node.botId} (${node.name} on ${node.sheetId}) lives now`), { code: UNREACHABLE_CODE.unlocated }))
+      }
+      noteLocated(node, now)
+      const cold = registry().get(now) === undefined
+      return wakeAttached(now, node.name).then((agent) => {
+        if (cold) log.info(`pantheon: woke attached root agent ${now} (for ${why})`)
+        return agent
+      })
+    }
+    const sessionId = node.sessionId
     if (sessionId === undefined) return Promise.reject(new Error('root agent has no session yet'))
     const agents = registry()
     const live = agents.get(sessionId)
@@ -281,14 +403,44 @@ export function createDshAgents(options: DshAgentsOptions): DshAgents {
     return messages.slice(-limit)
   }
 
+  const stackOf = (error: unknown): string => (error instanceof Error ? (error.stack ?? error.message) : String(error))
+
   return {
     async send(node, text) {
       const blocks: DshContentBlock[] = [{ type: 'text', text }]
       const agents = registry()
+      // 接上来的队员（图纸上的这位就是一位 Bot 本人）：先问名单它此刻住在哪，拿到了才送；问不到就拒。
+      // 排在最前面：它档案上那个编号是旧段，下面两条路都不该走——走了就是把话送到一个没人看的地方。
+      if (node.botId !== undefined) {
+        const now = whereLives(node)
+        if (now === undefined) {
+          // 内核收到 KernelError 就原样回、不记日志——真话先写进过程记录。
+          log.warn(`pantheon: could not tell where attached bot ${node.botId} (${node.name} on ${node.sheetId}) lives now; a message for it was not delivered`)
+          throw new KernelError('needs-you', unreachableOf(node).message, unreachableOf(node).whatYouCanDo)
+        }
+        noteLocated(node, now)
+        try {
+          // 已经活在宿主里的直接给（不惊动控制器）；冷着的才请宿主叫活——和用户在对话列表里点开它是同一条路。
+          const live = agents.get(now)
+          let agent = live
+          if (agent === undefined) {
+            agent = await wakeAttached(now, node.name)
+            log.info(`pantheon: woke attached root agent ${now} (for a message for it)`)
+          }
+          const message = createUserMessage({ content: blocks, source: { kind: 'user' } })
+          agent.followup(message)
+          return { messageId: message.id }
+        } catch (error) {
+          // 名单说它住在这段，宿主却叫不醒、读不了这段（或者这位 agent 收不下）：照今天冷队员那两句翻，真话进过程记录。
+          const code = (error as { code?: unknown } | null)?.code
+          log.warn(`pantheon: attached bot session ${now} (${node.name} on ${node.sheetId}) could not take a message [${String(code)}]: ${stackOf(error)}`)
+          throw new KernelError('unknown', MEMBER_ASLEEP.message, MEMBER_ASLEEP.whatYouCanDo)
+        }
+      }
       // 树根，或者已经活着的：一条用户说的话，直接交给它。
       const live = node.sessionId === undefined ? undefined : agents.get(node.sessionId)
       if (node.kind === 'captain' || live !== undefined) {
-        const agent = live ?? (await ensureRootLive(node.sessionId, 'a message for it'))
+        const agent = live ?? (await ensureRootLive(node, 'a message for it'))
         const message = createUserMessage({ content: blocks, source: { kind: 'user' } })
         agent.followup(message)
         return { messageId: message.id }
@@ -299,7 +451,18 @@ export function createDshAgents(options: DshAgentsOptions): DshAgents {
       // 宿主的规矩：子代理树根不活着，就不收给孩子的话（dsh-subagent manager.ts resolveCreationAncestry → delivery-unavailable）。
       // 所以先把它的队长叫活，再捎话。账上找不到队长就照旧直接捎——树根本来就活着的话宿主自己认得。
       const root = options.rootOfChild?.(node)
-      if (root?.sessionId !== undefined) await ensureRootLive(root.sessionId, `a message for member ${node.sessionId}`)
+      // 队长是接上来的 Bot 时（refOf 带 botId）：ensureRootLive 会现问名单、走宿主的会话控制器，不拿档案上的旧编号去恢复。
+      if (root !== undefined && (root.sessionId !== undefined || root.botId !== undefined)) {
+        try {
+          await ensureRootLive(root, `a message for member ${node.sessionId}`)
+        } catch (error) {
+          // 队长是接上来的 Bot、名单不知道它此刻住在哪：树根叫不活，给孩子的这句也送不到。照队长那两句回（A3）——
+          // 不然往上走的是一句“遇到一个问题，过一会儿再看”，可等多久都不会自己好。别的错（名单知道、宿主叫不醒）照旧往上走。
+          if ((error as { code?: unknown } | null)?.code !== UNREACHABLE_CODE.unlocated) throw error
+          log.warn(`pantheon: a message for member ${node.sessionId} (${node.name} on ${node.sheetId}) was not delivered: its captain is an attached bot that cannot be located now`)
+          throw new KernelError('needs-you', ATTACHED_CAPTAIN_UNREACHABLE.message, ATTACHED_CAPTAIN_UNREACHABLE.whatYouCanDo)
+        }
+      }
       try {
         const receipt = await subagents().prompt({
           requestId: globalThis.crypto.randomUUID(),
@@ -315,11 +478,29 @@ export function createDshAgents(options: DshAgentsOptions): DshAgents {
         if (code !== 'subagent/delivery-unavailable') throw error
         // 宿主的 RemoteError 把 code 单独放一个字段，message 里没有——所以 code 要自己写进这一行。
         log.warn(`pantheon: member ${node.sessionId} could not take a message [${String(code)}]: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
-        throw new KernelError('unknown', '这位队员现在叫不醒，这句话没送到', '过一会儿再说一次；还不行就先跟队长说')
+        throw new KernelError('unknown', MEMBER_ASLEEP.message, MEMBER_ASLEEP.whatYouCanDo)
       }
     },
 
     status(node): AgentStatus {
+      // 接上来的队员：找不到它此刻住在哪，就够不着——live、running 都按 false，名牌画成“需要你”。
+      // 不问宿主的注册表：档案上那个编号是旧段，那儿查到什么都不是它现在的样子。
+      if (node.botId !== undefined) {
+        const now = whereLives(node)
+        if (now === undefined) return { live: false, running: false, unreachable: { ...unreachableOf(node) } }
+        noteLocated(node, now)
+        const attached = registry().get(now)
+        const live = { live: attached !== undefined, running: attached?.status === 'running' }
+        // 它身上万神殿的工具没挂全（挂的时候出了事、放行了，tools.ts）：照实说。活没活、忙不忙照旧按真的报——
+        // 它够得着，图上的话送得到，它本人照常能说；只是图上的活它接不了。
+        const toolsIncomplete = options.toolFailures?.get(node.nodeId)
+        return toolsIncomplete === undefined ? live : { ...live, toolsIncomplete: { ...toolsIncomplete } }
+      }
+      // 出生被搁下的队员（队长是接上来的 Bot、出生那一刻够不着，没人派它出来）：够不着，照实说——不说“还没出生，稍等”，
+      // 等多久都不会自己出生。队长够不够得着分两句说：够不着，先去对话列表里点开队长一次（它那两句在它的卡角标和底栏上，名牌不写长句）；够得着了，重启一次插件它才再试。
+      if (node.sessionId === undefined && options.heldBirths?.has(node.nodeId)) {
+        return { live: false, running: false, unreachable: { ...(captainLostOf(node) ? BIRTH_HELD.captainLost : BIRTH_HELD.captainBack) }, held: true }
+      }
       if (node.sessionId === undefined) return { live: false, running: false }
       const agent = registry().get(node.sessionId)
       return { live: agent !== undefined, running: agent?.status === 'running' }
@@ -327,14 +508,18 @@ export function createDshAgents(options: DshAgentsOptions): DshAgents {
 
     // 没读走的回报 = 收件箱里此刻躺着的（dsh-agent Inbox：nextTurn + nextStep）。读活的，不另存。
     inboxSize(node) {
-      if (node.sessionId === undefined) return undefined
-      const agent = registry().get(node.sessionId)
+      // 接上来的队员：只看它此刻住的那段；找不到就读不到（undefined＝不知道，不是 0）。
+      const sessionId = node.botId === undefined ? node.sessionId : whereLives(node)
+      if (sessionId === undefined) return undefined
+      const agent = registry().get(sessionId)
       if (agent?.inbox === undefined) return undefined
       return agent.inbox.nextTurn.length + agent.inbox.nextStep.length
     },
 
     async conversation(node, opts) {
-      return last(await eventsOf(node.sessionId), opts)
+      // 接上来的队员：读它此刻住的那段。找不到就读不到——回空的，不退回去读档案上的旧段（旧段的话看着像它的，其实已经翻篇了）。
+      const sessionId = node.botId === undefined ? node.sessionId : whereLives(node)
+      return last(await eventsOf(sessionId), opts)
     },
 
     events: {
@@ -374,9 +559,11 @@ export function createDshAgents(options: DshAgentsOptions): DshAgents {
     async checkColdCaptains(captains: readonly NodeRef[], closing: () => boolean = () => false) {
       if (routeOf() !== undefined) return
       for (const captain of captains) {
-        if (captain.sessionId === undefined || closing()) continue
+        // 接上来的队长（带 botId）不核：这一步是为主线上「没有可用的 AI」的队长加的，它用自己的模型，没有那回事；
+        // 要跟它说话时再叫（ensureRootLive 里带 botId 的那一条）。合主线时定的：两边各自的做法都留着，不多出第三种。
+        if (captain.sessionId === undefined || captain.botId !== undefined || closing()) continue
         // 不往上抛：一位叫不醒，不该拦着核下一位。拒了的那件事内核已经记在它身上（refuseRoot 也写了日志）；别的错 ensureRootLive 自己写了错误日志。
-        await ensureRootLive(captain.sessionId, 'the startup check').catch(() => {})
+        await ensureRootLive(captain, 'the startup check').catch(() => {})
       }
     },
 
@@ -417,7 +604,11 @@ export function createDshAgents(options: DshAgentsOptions): DshAgents {
         })
         return { sessionId: handle.agent.id }
       }
-      const captain = await ensureRootLive(parent.sessionId, 'spawning a member')
+      const captain = await ensureRootLive(parent, 'spawning a member').catch((error: unknown) => {
+        // 队长没叫活，这个编号在宿主里永远不会出现：别把它留在“刚保留”的账上（那儿只会等一个不会来的 agent/created）。
+        options.pending?.delete(sessionId)
+        throw error
+      })
       const activation = await subagents().startActivation({
         provider: 'spawn',
         label: node.name,

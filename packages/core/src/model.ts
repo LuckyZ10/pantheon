@@ -120,6 +120,9 @@ export const NodeRecordSchema = z.object({
   modelRequest: ModelRequestSchema.optional(),
   /** 在宿主里的会话编号。没出生时没有。 */
   sessionId: id().optional(),
+  /** 这位队员接的是哪个 Bot（接现在的 Bot 本人、不开新对话时才有）。从 Bot 出生起就不变；会话编号只是它此刻住在哪，
+   *  会换（压缩一次换一个）。有它时认人按它、不按会话编号。 */
+  botId: z.string().min(1).optional(),
   cwd: z.string().optional(),
   cognition: z.array(CognitionEntrySchema),
   departedAt: at().optional(),
