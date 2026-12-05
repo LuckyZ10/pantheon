@@ -78,6 +78,7 @@ import {
   type ViewContext,
 } from './project.ts'
 import type { StorePort, KvTablePort } from './store.ts'
+import { inheritedTeamFrame, initialTeamLayout } from './team-layout.ts'
 
 const SAFE_SHEET_ID = /^[a-z][a-z0-9]*$/
 
@@ -1963,26 +1964,25 @@ export class Kernel implements PantheonBackend {
     const existing = this.store.sheets.get(spec.id)
     if (existing !== undefined) return Promise.resolve(existing)
     const now = this.clock.now()
-    const columns = Math.max(1, Math.ceil(Math.sqrt(spec.members.length)))
-    const rows = Math.max(1, Math.ceil(spec.members.length / columns))
-    const frame = { x: 96, y: 120, w: Math.max(560, columns * 280 - 40), h: rows * 180 + 90 }
+    const layout = initialTeamLayout(spec.members.length)
+    const { frame } = layout
     return this.enqueue(spec.id, async () => {
       const seq = await this.nextSeq()
       const id = `${spec.id}_${seq}`
       const sheet: SheetRecord = { id: spec.id, name: spec.name, purpose: spec.purpose, createdAt: now, updatedAt: now, version: 1, order: spec.order ?? this.ctx.allSheets().filter((s) => s.id !== MOTHER_ID).length, paused: false, assembling: true }
       const captainId = `${spec.id}-lead`
-      const captain: NodeRecord = { id: captainId, sheetId: spec.id, kind: 'captain', name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: { x: frame.x + frame.w / 2 - 80, y: 36 }, ...(spec.captain.cwd === undefined ? {} : { cwd: spec.captain.cwd }), ...(spec.captain.botId === undefined ? {} : { botId: spec.captain.botId }) }
+      const captain: NodeRecord = { id: captainId, sheetId: spec.id, kind: 'captain', name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: layout.captain, ...(spec.captain.cwd === undefined ? {} : { cwd: spec.captain.cwd }), ...(spec.captain.botId === undefined ? {} : { botId: spec.captain.botId }) }
       const writes: Write[] = [{ table: 'sheets', key: sheet.id, value: sheet }, { table: 'nodes', key: captain.id, value: captain }]
       const members: Member[] = []
       spec.members.forEach((member, i) => {
         const nodeId = `${spec.id}-m${i + 1}`
         members.push({ nodeId, since: now, changeId: id })
-        const node: NodeRecord = { id: nodeId, sheetId: spec.id, kind: 'worker', name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? (((i % 4) + 1) as Accent), layout: { x: frame.x + 24 + (i % columns) * 280, y: frame.y + 30 + Math.floor(i / columns) * 180 }, ...(member.cwd === undefined ? {} : { cwd: member.cwd }), ...(member.botId === undefined ? {} : { botId: member.botId }) }
+        const node: NodeRecord = { id: nodeId, sheetId: spec.id, kind: 'worker', name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? (((i % 4) + 1) as Accent), layout: layout.worker(i), ...(member.cwd === undefined ? {} : { cwd: member.cwd }), ...(member.botId === undefined ? {} : { botId: member.botId }) }
         writes.push({ table: 'nodes', key: nodeId, value: node })
       })
       writes.push(
         { table: 'domains', key: `${spec.id}-captain`, value: { id: `${spec.id}-captain`, sheetId: spec.id, name: spec.name, gives: '带队伍的规矩：分派、守上限、仲裁、带回决策', accent: 0, origin: { kind: 'derived', from: 'mother/lead' }, ownerId: captainId, members, settings: { sheet: { maxRounds: 5 }, node: {} }, locked: false, shape: 'frame', layout: frame } satisfies DomainRecord },
-        ...INHERITED.map((circle): Write => ({ table: 'domains', key: `${spec.id}-${circle.key}`, value: { id: `${spec.id}-${circle.key}`, sheetId: spec.id, name: circle.name, gives: circle.gives, accent: circle.accent, origin: { kind: 'inherited', from: `mother/${circle.key}` }, members, settings: { sheet: {}, node: {} }, locked: true, shape: 'frame', layout: { x: frame.x - circle.inset, y: frame.y - circle.inset, w: frame.w + circle.inset * 2, h: frame.h + circle.inset * 2 } } satisfies DomainRecord })),
+        ...INHERITED.map((circle): Write => ({ table: 'domains', key: `${spec.id}-${circle.key}`, value: { id: `${spec.id}-${circle.key}`, sheetId: spec.id, name: circle.name, gives: circle.gives, accent: circle.accent, origin: { kind: 'inherited', from: `mother/${circle.key}` }, members, settings: { sheet: {}, node: {} }, locked: true, shape: 'frame', layout: inheritedTeamFrame(frame, circle.key) } satisfies DomainRecord })),
       )
       members.forEach((member, i) => {
         writes.push({ table: 'edges', key: `${spec.id}-task-${i + 1}`, value: { id: `${spec.id}-task-${i + 1}`, sheetId: spec.id, from: captainId, to: member.nodeId, state: 'connected', contract: { what: '任务单', terms: ['写明找谁、做什么、交回什么'], version: 1, changedBy: 'captain', changeId: id }, hoarded: [], annotations: [] } satisfies EdgeRecord })
@@ -2695,10 +2695,10 @@ export class Kernel implements PantheonBackend {
 const DEFAULT_TOOLS = ['fs.read', 'fs.write', 'web.search', 'web.fetch', 'skill.use', 'file.deliver']
 
 /** 每张图纸从母体继承的三个圈（hypergraph-model §2.8）。 */
-const INHERITED: Array<{ key: 'llm' | 'canvas' | 'toolbox'; name: string; gives: string; accent: Accent; inset: number }> = [
-  { key: 'canvas', name: '画布', gives: '活在图纸上：被看见、被点到、接批注、可撤销', accent: 1, inset: 24 },
-  { key: 'llm', name: '大模型管理', gives: '会想：用哪个 AI、用多聪明、最多商量几轮、花了多少记着账', accent: 0, inset: 12 },
-  { key: 'toolbox', name: '工具箱', gives: '会动手：读文件、写文件、上网查、读网页、用工作台自带的技能、交出一份文件', accent: 2, inset: 0 },
+const INHERITED: Array<{ key: 'llm' | 'canvas' | 'toolbox'; name: string; gives: string; accent: Accent }> = [
+  { key: 'canvas', name: '画布', gives: '活在图纸上：被看见、被点到、接批注、可撤销', accent: 1 },
+  { key: 'llm', name: '大模型管理', gives: '会想：用哪个 AI、用多聪明、最多商量几轮、花了多少记着账', accent: 0 },
+  { key: 'toolbox', name: '工具箱', gives: '会动手：读文件、写文件、上网查、读网页、用工作台自带的技能、交出一份文件', accent: 2 },
 ]
 
 export { KernelError, notDone }

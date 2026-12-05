@@ -20508,6 +20508,81 @@ var PANTHEON_TABLES = {
 };
 var PANTHEON_DOMAIN = { name: "pantheon", version: 1 };
 
+// ../core/src/team-layout.ts
+var FRAME_LEFT = 96;
+var WORKER_FRAME_TOP = 120;
+var COLUMN_WIDTH = 280;
+var ROW_HEIGHT = 180;
+var CARD_LEFT = 24;
+var CIRCLE_GAP = 12;
+var CIRCLE_INSETS = { canvas: 3 * CIRCLE_GAP, llm: 2 * CIRCLE_GAP, toolbox: CIRCLE_GAP };
+function withCaptainRow(frame) {
+  return { ...frame, y: frame.y - ROW_HEIGHT, h: frame.h + ROW_HEIGHT };
+}
+function captainPosition(frame) {
+  return { x: frame.x + CARD_LEFT, y: frame.y + 56 };
+}
+function expandFrame(frame, inset) {
+  return { x: frame.x - inset, y: frame.y - inset, w: frame.w + 2 * inset, h: frame.h + 2 * inset };
+}
+function inheritedTeamFrame(frame, circle) {
+  return expandFrame(frame, CIRCLE_INSETS[circle]);
+}
+function initialTeamLayout(memberCount) {
+  const columns = Math.max(1, Math.ceil(Math.sqrt(memberCount)));
+  const rows = Math.max(1, Math.ceil(memberCount / columns));
+  const frame = withCaptainRow({ x: FRAME_LEFT, y: WORKER_FRAME_TOP, w: Math.max(560, columns * COLUMN_WIDTH - 40), h: rows * ROW_HEIGHT + 90 });
+  return {
+    frame,
+    captain: captainPosition(frame),
+    worker: (index) => ({
+      x: frame.x + CARD_LEFT + index % columns * COLUMN_WIDTH,
+      y: WORKER_FRAME_TOP + 30 + Math.floor(index / columns) * ROW_HEIGHT
+    })
+  };
+}
+function captainWasMoved(captain, changes) {
+  const moves = [];
+  for (const [, change] of changes.entries()) {
+    if (change.sheetId === captain.sheetId && change.kind === "layout.node-moved" && change.applied !== false && change.after.some((w) => w.table === "nodes" && w.key === captain.id)) moves.push(change);
+  }
+  const before = /* @__PURE__ */ new Map();
+  const after = /* @__PURE__ */ new Map();
+  let moved = false;
+  for (const change of moves.sort((a, b) => a.seq - b.seq)) {
+    if (change.undoOf === void 0) {
+      const wasMoved = before.get(change.id) ?? moved;
+      before.set(change.id, wasMoved);
+      if (change.supersededBy !== void 0) before.set(change.supersededBy, wasMoved);
+      moved = true;
+    } else {
+      const previous = changes.get(change.undoOf);
+      moved = (previous?.undoOf === void 0 ? before.get(change.undoOf) : after.get(previous.undoOf)) ?? true;
+    }
+    after.set(change.id, moved);
+  }
+  return moved;
+}
+function legacyTeamLayout(captain, frame, domains, changes) {
+  if (!captain || captain.id !== `${captain.sheetId}-lead` || !frame || frame.id !== `${captain.sheetId}-captain` || frame.origin.kind !== "derived" || frame.origin.from !== "mother/lead" || frame.shape !== "frame" || !("w" in frame.layout)) return;
+  const { layout } = frame;
+  if (layout.x !== FRAME_LEFT || layout.y !== WORKER_FRAME_TOP) return;
+  const old = captain.layout;
+  const untouched = old.x === layout.x + layout.w / 2 - 80 && old.y === 36 && old.w === void 0 && old.h === void 0 && !captainWasMoved(captain, changes);
+  const fitted = withCaptainRow(layout);
+  const frames = /* @__PURE__ */ new Map([[frame.id, fitted]]);
+  for (const [key, inset] of Object.entries(CIRCLE_INSETS)) {
+    const circle = domains.find((d) => d.id === `${captain.sheetId}-${key}` && d.origin.kind === "inherited" && d.origin.from === `mother/${key}`);
+    if (!circle || circle.shape !== "frame" || !("w" in circle.layout)) continue;
+    const expected = expandFrame(layout, inset - CIRCLE_GAP);
+    const actual = circle.layout;
+    if (actual.x === expected.x && actual.y === expected.y && actual.w === expected.w && actual.h === expected.h) {
+      frames.set(circle.id, expandFrame(fitted, inset));
+    }
+  }
+  return { captainId: captain.id, captain: untouched ? captainPosition(fitted) : void 0, frames };
+}
+
 // ../core/src/project.ts
 var nodeNameOf = (ctx, id2) => ctx.store.nodes.get(id2)?.name ?? "\u4E00\u4F4D\u961F\u5458";
 var captainNameOf = (ctx, sheetId) => ctx.nodesOf(sheetId).find((n) => n.kind === "captain")?.name ?? "\u961F\u957F";
@@ -20731,7 +20806,7 @@ function settingViews(domain3, mother) {
   }
   return views;
 }
-function projectDomain(ctx, domain3) {
+function projectDomain(ctx, domain3, layout = domain3.layout) {
   const mother = domain3.origin.kind === "own" ? void 0 : ctx.motherDomain(domain3.origin.from);
   return {
     id: domain3.id,
@@ -20744,7 +20819,7 @@ function projectDomain(ctx, domain3) {
     shape: domain3.shape,
     ...domain3.ownerId === void 0 ? {} : { ownerId: domain3.ownerId },
     members: domain3.members.map((m) => m.nodeId),
-    layout: structuredClone(domain3.layout),
+    layout: structuredClone(layout),
     settings: settingViews(domain3, mother)
   };
 }
@@ -20853,9 +20928,10 @@ function projectSheet(ctx, sheetId) {
   const negotiations = ctx.negotiationsOf(sheet.id);
   const undo = latestUndoable(ctx.store.changes, sheet.id);
   const captainDomain = domains.find((d) => d.ownerId !== void 0 && ctx.store.nodes.get(d.ownerId)?.kind === "captain");
-  const captain = captainDomain === void 0 ? { id: `${sheet.id}/captain`, name: "", gives: "", accent: 0, origin: "own", locked: false, shape: "frame", members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] } : projectDomain(ctx, captainDomain);
-  const status = deriveSheetStatus(ctx, sheet);
   const nodes = ctx.nodesOf(sheet.id);
+  const legacy = legacyTeamLayout(nodes.find((n) => n.id === captainDomain?.ownerId), captainDomain, domains, ctx.store.changes);
+  const captain = captainDomain === void 0 ? { id: `${sheet.id}/captain`, name: "", gives: "", accent: 0, origin: "own", locked: false, shape: "frame", members: [], layout: { x: 0, y: 0, w: 0, h: 0 }, settings: [] } : projectDomain(ctx, captainDomain, legacy?.frames.get(captainDomain.id));
+  const status = deriveSheetStatus(ctx, sheet);
   const standing = standingNoticeOf(ctx, sheet);
   return {
     apiVersion: 1,
@@ -20863,10 +20939,10 @@ function projectSheet(ctx, sheetId) {
     statusLine: statusLineOf(ctx, sheet),
     ...standing === void 0 ? {} : { standingNotice: standing },
     header: { name: sheet.name, index, total: sheets.length },
-    inherited: domains.filter((d) => d.origin.kind === "inherited").map((d) => projectDomain(ctx, d)),
+    inherited: domains.filter((d) => d.origin.kind === "inherited").map((d) => projectDomain(ctx, d, legacy?.frames.get(d.id))),
     own: domains.filter((d) => d.origin.kind === "own").map((d) => projectDomain(ctx, d)),
     captain,
-    nodes: nodes.map((n) => projectNode(ctx, sheet, n)),
+    nodes: nodes.map((n) => projectNode(ctx, sheet, legacy?.captain && n.id === legacy.captainId ? { ...n, layout: legacy.captain } : n)),
     edges: ctx.edgesOf(sheet.id).map((e) => projectEdge(ctx, sheet, e)),
     annotations: ctx.annotationsOf(sheet.id).map((a) => projectAnnotation(ctx, a)),
     negotiations: negotiations.filter((n) => n.status !== "cancelled").slice(-8).map((n) => projectNegotiation(ctx, n)),
@@ -22593,26 +22669,25 @@ var Kernel = class {
     const existing = this.store.sheets.get(spec.id);
     if (existing !== void 0) return Promise.resolve(existing);
     const now = this.clock.now();
-    const columns = Math.max(1, Math.ceil(Math.sqrt(spec.members.length)));
-    const rows = Math.max(1, Math.ceil(spec.members.length / columns));
-    const frame = { x: 96, y: 120, w: Math.max(560, columns * 280 - 40), h: rows * 180 + 90 };
+    const layout = initialTeamLayout(spec.members.length);
+    const { frame } = layout;
     return this.enqueue(spec.id, async () => {
       const seq = await this.nextSeq();
       const id2 = `${spec.id}_${seq}`;
       const sheet = { id: spec.id, name: spec.name, purpose: spec.purpose, createdAt: now, updatedAt: now, version: 1, order: spec.order ?? this.ctx.allSheets().filter((s) => s.id !== MOTHER_ID).length, paused: false, assembling: true };
       const captainId = `${spec.id}-lead`;
-      const captain = { id: captainId, sheetId: spec.id, kind: "captain", name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: { x: frame.x + frame.w / 2 - 80, y: 36 }, ...spec.captain.cwd === void 0 ? {} : { cwd: spec.captain.cwd }, ...spec.captain.botId === void 0 ? {} : { botId: spec.captain.botId } };
+      const captain = { id: captainId, sheetId: spec.id, kind: "captain", name: spec.captain.name, duty: spec.captain.duty, charter: spec.captain.charter, bounds: spec.captain.bounds, requirements: [], tools: spec.captain.tools ?? DEFAULT_TOOLS, modelRequest: spec.captain.modelRequest, cognition: [], assembling: true, accent: spec.captain.accent ?? 0, layout: layout.captain, ...spec.captain.cwd === void 0 ? {} : { cwd: spec.captain.cwd }, ...spec.captain.botId === void 0 ? {} : { botId: spec.captain.botId } };
       const writes = [{ table: "sheets", key: sheet.id, value: sheet }, { table: "nodes", key: captain.id, value: captain }];
       const members3 = [];
       spec.members.forEach((member, i) => {
         const nodeId = `${spec.id}-m${i + 1}`;
         members3.push({ nodeId, since: now, changeId: id2 });
-        const node3 = { id: nodeId, sheetId: spec.id, kind: "worker", name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? i % 4 + 1, layout: { x: frame.x + 24 + i % columns * 280, y: frame.y + 30 + Math.floor(i / columns) * 180 }, ...member.cwd === void 0 ? {} : { cwd: member.cwd }, ...member.botId === void 0 ? {} : { botId: member.botId } };
+        const node3 = { id: nodeId, sheetId: spec.id, kind: "worker", name: member.name, duty: member.duty, charter: member.charter, bounds: member.bounds, requirements: [], tools: member.tools ?? DEFAULT_TOOLS, modelRequest: member.modelRequest, cognition: [], assembling: false, accent: member.accent ?? i % 4 + 1, layout: layout.worker(i), ...member.cwd === void 0 ? {} : { cwd: member.cwd }, ...member.botId === void 0 ? {} : { botId: member.botId } };
         writes.push({ table: "nodes", key: nodeId, value: node3 });
       });
       writes.push(
         { table: "domains", key: `${spec.id}-captain`, value: { id: `${spec.id}-captain`, sheetId: spec.id, name: spec.name, gives: "\u5E26\u961F\u4F0D\u7684\u89C4\u77E9\uFF1A\u5206\u6D3E\u3001\u5B88\u4E0A\u9650\u3001\u4EF2\u88C1\u3001\u5E26\u56DE\u51B3\u7B56", accent: 0, origin: { kind: "derived", from: "mother/lead" }, ownerId: captainId, members: members3, settings: { sheet: { maxRounds: 5 }, node: {} }, locked: false, shape: "frame", layout: frame } },
-        ...INHERITED.map((circle) => ({ table: "domains", key: `${spec.id}-${circle.key}`, value: { id: `${spec.id}-${circle.key}`, sheetId: spec.id, name: circle.name, gives: circle.gives, accent: circle.accent, origin: { kind: "inherited", from: `mother/${circle.key}` }, members: members3, settings: { sheet: {}, node: {} }, locked: true, shape: "frame", layout: { x: frame.x - circle.inset, y: frame.y - circle.inset, w: frame.w + circle.inset * 2, h: frame.h + circle.inset * 2 } } }))
+        ...INHERITED.map((circle) => ({ table: "domains", key: `${spec.id}-${circle.key}`, value: { id: `${spec.id}-${circle.key}`, sheetId: spec.id, name: circle.name, gives: circle.gives, accent: circle.accent, origin: { kind: "inherited", from: `mother/${circle.key}` }, members: members3, settings: { sheet: {}, node: {} }, locked: true, shape: "frame", layout: inheritedTeamFrame(frame, circle.key) } }))
       );
       members3.forEach((member, i) => {
         writes.push({ table: "edges", key: `${spec.id}-task-${i + 1}`, value: { id: `${spec.id}-task-${i + 1}`, sheetId: spec.id, from: captainId, to: member.nodeId, state: "connected", contract: { what: "\u4EFB\u52A1\u5355", terms: ["\u5199\u660E\u627E\u8C01\u3001\u505A\u4EC0\u4E48\u3001\u4EA4\u56DE\u4EC0\u4E48"], version: 1, changedBy: "captain", changeId: id2 }, hoarded: [], annotations: [] } });
@@ -23238,9 +23313,9 @@ var Kernel = class {
 };
 var DEFAULT_TOOLS = ["fs.read", "fs.write", "web.search", "web.fetch", "skill.use", "file.deliver"];
 var INHERITED = [
-  { key: "canvas", name: "\u753B\u5E03", gives: "\u6D3B\u5728\u56FE\u7EB8\u4E0A\uFF1A\u88AB\u770B\u89C1\u3001\u88AB\u70B9\u5230\u3001\u63A5\u6279\u6CE8\u3001\u53EF\u64A4\u9500", accent: 1, inset: 24 },
-  { key: "llm", name: "\u5927\u6A21\u578B\u7BA1\u7406", gives: "\u4F1A\u60F3\uFF1A\u7528\u54EA\u4E2A AI\u3001\u7528\u591A\u806A\u660E\u3001\u6700\u591A\u5546\u91CF\u51E0\u8F6E\u3001\u82B1\u4E86\u591A\u5C11\u8BB0\u7740\u8D26", accent: 0, inset: 12 },
-  { key: "toolbox", name: "\u5DE5\u5177\u7BB1", gives: "\u4F1A\u52A8\u624B\uFF1A\u8BFB\u6587\u4EF6\u3001\u5199\u6587\u4EF6\u3001\u4E0A\u7F51\u67E5\u3001\u8BFB\u7F51\u9875\u3001\u7528\u5DE5\u4F5C\u53F0\u81EA\u5E26\u7684\u6280\u80FD\u3001\u4EA4\u51FA\u4E00\u4EFD\u6587\u4EF6", accent: 2, inset: 0 }
+  { key: "canvas", name: "\u753B\u5E03", gives: "\u6D3B\u5728\u56FE\u7EB8\u4E0A\uFF1A\u88AB\u770B\u89C1\u3001\u88AB\u70B9\u5230\u3001\u63A5\u6279\u6CE8\u3001\u53EF\u64A4\u9500", accent: 1 },
+  { key: "llm", name: "\u5927\u6A21\u578B\u7BA1\u7406", gives: "\u4F1A\u60F3\uFF1A\u7528\u54EA\u4E2A AI\u3001\u7528\u591A\u806A\u660E\u3001\u6700\u591A\u5546\u91CF\u51E0\u8F6E\u3001\u82B1\u4E86\u591A\u5C11\u8BB0\u7740\u8D26", accent: 0 },
+  { key: "toolbox", name: "\u5DE5\u5177\u7BB1", gives: "\u4F1A\u52A8\u624B\uFF1A\u8BFB\u6587\u4EF6\u3001\u5199\u6587\u4EF6\u3001\u4E0A\u7F51\u67E5\u3001\u8BFB\u7F51\u9875\u3001\u7528\u5DE5\u4F5C\u53F0\u81EA\u5E26\u7684\u6280\u80FD\u3001\u4EA4\u51FA\u4E00\u4EFD\u6587\u4EF6", accent: 2 }
 ];
 
 // ../contract/node_modules/zod/v4/classic/external.js

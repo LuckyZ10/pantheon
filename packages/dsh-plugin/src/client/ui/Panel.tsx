@@ -47,6 +47,9 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
   const [loadingMore, setLoadingMore] = useState(false)
   const [sending, setSending] = useState(false)
   const bodyRef = useRef<HTMLDivElement>(null)
+  // 认推送时要拿快照的会话编号（见 samePerson）
+  const convRef = useRef(conv)
+  convRef.current = conv
   const tokenRef = useRef(token)
   tokenRef.current = token
   const alive = () => tokenRef.current === token
@@ -68,7 +71,7 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
     return store.client.subscribe((p) => {
       if (p.kind !== 'conversation' || p.sheetId !== sheetId) return
       const view = store.current
-      if (!view || !samePerson(view, target, p.target)) return
+      if (!view || !samePerson(view, target, p.target, convRef.current?.conversationId, p.conversationId)) return
       setConv((c) => (c ? { ...c, messages: mergeMessages(c.messages, p.messages), requirements: p.requirements ?? c.requirements } : c))
       setStatus((s) => {
         if (p.status === undefined) return s
@@ -121,9 +124,11 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
     }
   }
 
+  const canTalk = conv?.canSend === true && node?.can.talk !== false
+
   async function send() {
     const t = text.trim()
-    if (!t || !conv?.canSend || sending) return
+    if (!t || !canTalk || sending) return
     if (!speakerId) { setError('找不到这位队员了，回到总目录再点一次'); return }
     setSending(true); setError('')
     followRef.current = true                // 人刚说了话，视图回到最底下，让自己那句和它的回答都在眼前
@@ -175,7 +180,7 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
                 {loadingMore ? '正在读…' : '看更早的话'}
               </button>
             )}
-            {messages.length === 0 && !error && <div className="pt-empty">点一下就能跟它说话。<br />不知道说什么？下面有三句现成的。</div>}
+            {canTalk && messages.length === 0 && !error && <div className="pt-empty">点一下就能跟它说话。<br />不知道说什么？下面有三句现成的。</div>}
             {messages.map((m) => (
               m.by === 'system'
                 ? <div className="pt-msg sys" key={m.id}>{displayText(m.text)}</div>
@@ -185,24 +190,28 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
               <div className="pt-rec" key={`r${m.id}`}><span>{m.change!.note}</span><b onClick={() => store.undo(m.change!.id)}>撤销</b></div>
             ))}
           </div>
-          <div className="pt-pin">
+          {(error || canTalk) && <div className="pt-pin">
             {error && <div className="pt-perr" role="alert">{error}<button type="button" onClick={() => setError('')}>知道了</button></div>}
-            <div className="pt-chips">
-              {(conv?.quickReplies ?? []).map((q) => (
-                <button type="button" className="pt-chip" key={q} onClick={() => setText(q)}>{q}</button>
-              ))}
-            </div>
-            <div className={`box${text ? ' focus' : ''}`}>
-              <textarea
-                value={text}
-                placeholder="跟它说点什么…"
-                rows={1}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }}
-              />
-              <button type="button" className="pt-btn" disabled={!conv?.canSend || !text.trim() || sending} onClick={() => void send()}>{sending ? '发送中' : '发送'}</button>
-            </div>
-          </div>
+            {canTalk && (
+              <>
+                <div className="pt-chips">
+                  {(conv?.quickReplies ?? []).map((q) => (
+                    <button type="button" className="pt-chip" key={q} onClick={() => setText(q)}>{q}</button>
+                  ))}
+                </div>
+                <div className={`box${text ? ' focus' : ''}`}>
+                  <textarea
+                    value={text}
+                    placeholder="跟它说点什么…"
+                    rows={1}
+                    onChange={(e) => setText(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void send() } }}
+                  />
+                  <button type="button" className="pt-btn" disabled={!text.trim() || sending} onClick={() => void send()}>{sending ? '发送中' : '发送'}</button>
+                </div>
+              </>
+            )}
+          </div>}
         </>
       ) : (
         <div className="pt-pbody">
@@ -218,8 +227,21 @@ export function Panel({ store, target }: { store: SheetStore; target: Target }) 
   )
 }
 
-/** 推送的目标和面板的目标在这张图纸里是不是同一个人 */
-function samePerson(view: NonNullable<SheetStore['current']>, panel: Target, push: ConversationTarget): boolean {
+/**
+ * 推送的目标和面板的目标是不是同一个人。
+ * 两条路，任一条成立就算：
+ *   - 按队员编号：两个目标在这张图纸里指到同一位（有圈主的圈、队长、队员）；
+ *   - 按会话编号（契约 §12.5）：后台说这段推送就属于面板打开的这段真实会话。
+ *     没有圈主的圈由母体队长代答（§12.4），他不在项目图纸上，按编号认不到，只能走这条。
+ */
+function samePerson(
+  view: NonNullable<SheetStore['current']>,
+  panel: Target,
+  push: ConversationTarget,
+  panelConversationId?: string,
+  pushConversationId?: string,
+): boolean {
+  if (panelConversationId !== undefined && pushConversationId !== undefined && panelConversationId === pushConversationId) return true
   const a = resolveSpeaker(view, panel)
   const b = resolveSpeaker(view, push)
   return a !== null && a === b

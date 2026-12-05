@@ -23,6 +23,7 @@ import type {
   SheetSummary,
   SheetView,
 } from 'pantheon-contract'
+import { inheritedTeamFrame, initialTeamLayout } from '../../../core/src/team-layout.ts'
 
 const now = () => new Date().toISOString()
 let seq = 0
@@ -34,21 +35,21 @@ const PAGE = 50
 // 名字照 AGENTS.md；职责写成日常话、要短（卡片只有一行半的地方）。
 // AGENTS.md 里“协商式运行时内核”“超图模型”是给神看的内部词，不给用户看（用词表第八节）。
 // 色相槽位后台分配：队长用 0（蓝），其余轮流。
-type Seed = { id: string; name: string; duty: string; x: number; y: number; accent: 0 | 1 | 2 | 3 | 4 }
+type Seed = { id: string; name: string; duty: string; accent: 0 | 1 | 2 | 3 | 4 }
 const GODS: Seed[] = [
-  { id: 'prometheus', name: 'Prometheus', duty: '产品：让不懂代码的人也能造软件', x: 150, y: 268, accent: 2 },
-  { id: 'daedalus', name: 'Daedalus', duty: '架构：设计队伍怎么搭、谁跟谁怎么说话', x: 420, y: 268, accent: 1 },
-  { id: 'iris', name: 'Iris', duty: '前端：画布和一切看得见的交互', x: 690, y: 268, accent: 3 },
-  { id: 'atlas', name: 'Atlas', duty: '后端：让队伍真的转起来、东西存得住', x: 150, y: 420, accent: 4 },
-  { id: 'athena', name: 'Athena', duty: '设计：把计算机的复杂藏进人的直觉', x: 420, y: 420, accent: 1 },
-  { id: 'hestia', name: 'Hestia', duty: '开源管家：守着万神殿的家', x: 690, y: 420, accent: 2 },
+  { id: 'prometheus', name: 'Prometheus', duty: '产品：让不懂代码的人也能造软件', accent: 2 },
+  { id: 'daedalus', name: 'Daedalus', duty: '架构：设计队伍怎么搭、谁跟谁怎么说话', accent: 1 },
+  { id: 'iris', name: 'Iris', duty: '前端：画布和一切看得见的交互', accent: 3 },
+  { id: 'atlas', name: 'Atlas', duty: '后端：让队伍真的转起来、东西存得住', accent: 4 },
+  { id: 'athena', name: 'Athena', duty: '设计：把计算机的复杂藏进人的直觉', accent: 1 },
+  { id: 'hestia', name: 'Hestia', duty: '开源管家：守着万神殿的家', accent: 2 },
 ]
 
-const INHERITED: { id: string; name: string; gives: string; accent: 0 | 1 | 2 | 3 | 4; frame: { x: number; y: number; w: number; h: number } }[] = [
-  { id: 'pantheon-canvas', name: '画布', gives: '在图上看得见、点得开、改得回', accent: 1, frame: { x: 36, y: 170, w: 940, h: 400 } },
-  { id: 'pantheon-llm', name: '大模型管理', gives: '用哪档 AI、最多商量几轮、花了多少记着账', accent: 0, frame: { x: 60, y: 194, w: 892, h: 352 } },
-  { id: 'pantheon-toolbox', name: '工具箱', gives: '会用的工具：读文件、写文件、上网查', accent: 2, frame: { x: 84, y: 218, w: 844, h: 304 } },
-]
+const INHERITED = [
+  { key: 'canvas', name: '画布', gives: '在图上看得见、点得开、改得回', accent: 1 },
+  { key: 'llm', name: '大模型管理', gives: '用哪档 AI、最多商量几轮、花了多少记着账', accent: 0 },
+  { key: 'toolbox', name: '工具箱', gives: '会用的工具：读文件、写文件、上网查', accent: 2 },
+] as const
 
 const SETTING_LLM = [
   { key: 'maxRounds', label: '最多商量几轮', value: 5, kind: 'number' as const, unit: '轮', min: 1, max: 10, scope: 'sheet' as const, locked: false },
@@ -91,7 +92,8 @@ function badgeFor(id: string): NodeView['badge'] {
 }
 
 function buildPantheon(): SheetState {
-  const nodes: NodeView[] = GODS.map((g) => ({
+  const layout = initialTeamLayout(GODS.length)
+  const nodes: NodeView[] = GODS.map((g, index) => ({
     id: g.id,
     kind: 'worker',
     name: g.name,
@@ -100,7 +102,7 @@ function buildPantheon(): SheetState {
     badge: badgeFor(g.id),
     domains: [],
     tasks: [],
-    layout: { x: g.x, y: g.y },
+    layout: layout.worker(index),
     departed: false,
     can: { talk: true, annotate: true, depart: true, requirements: true },
   }))
@@ -113,15 +115,14 @@ function buildPantheon(): SheetState {
     badge: { state: 'idle', label: '空闲', note: '等着接活' },
     domains: [],
     tasks: [],
-    // 队长站在自己框的正上方：线从它往下扇形展开到每位神，不穿过别人的卡片
-    layout: { x: 400, y: 40 },
+    layout: layout.captain,
     departed: false,
     can: { talk: true, annotate: true, depart: false, requirements: true },
   }
 
   const memberIds = nodes.map((n) => n.id)
   const inherited: DomainView[] = INHERITED.map((d) => ({
-    id: d.id,
+    id: `pantheon-${d.key}`,
     name: d.name,
     gives: d.gives,
     accent: d.accent,
@@ -130,10 +131,10 @@ function buildPantheon(): SheetState {
     locked: true,
     shape: 'frame',
     members: [...memberIds, 'hermes'],
-    layout: { ...d.frame },
-    settings: d.id === 'pantheon-llm' ? SETTING_LLM : [],
+    layout: inheritedTeamFrame(layout.frame, d.key),
+    settings: d.key === 'llm' ? SETTING_LLM : [],
   }))
-  // 队长的框：derived ← mother/lead，成员是六位神（队长自己站框上）
+  // 队长的框：derived ← mother/lead。队长在左上，人数只数六位队员。
   const captain: DomainView = {
     id: 'pantheon-captain',
     name: '万神殿',
@@ -145,7 +146,7 @@ function buildPantheon(): SheetState {
     shape: 'frame',
     ownerId: 'hermes',
     members: memberIds,
-    layout: { x: 100, y: 242, w: 812, h: 324 },
+    layout: layout.frame,
     settings: [],
   }
 

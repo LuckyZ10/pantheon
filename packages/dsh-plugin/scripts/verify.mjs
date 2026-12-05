@@ -37,7 +37,7 @@ const THEMES = flag('--theme') === 'dark' ? ['dark'] : flag('--theme') === 'ligh
 // 截图默认写到系统临时目录，不落在仓库里（要留着看就自己 --out 指一个）
 const OUT = path.resolve(flag('--out') || path.join(process.env.TEMP || process.env.TMPDIR || '/tmp', 'pantheon-verify'))
 const KEEP = argv.includes('--keep')
-const PORT = Number(process.env.PORT || 5181)
+let port = 0
 
 function findChrome() {
   for (const c of [flag('--chrome'), process.env.CHROME]) {
@@ -66,16 +66,19 @@ if (!CHROME) { console.error('找不到 Chromium / Edge。用 --chrome <路径> 
 fs.mkdirSync(OUT, { recursive: true })
 
 // ---------- 起预览台 ----------
-const preview = spawn(process.execPath, [path.join(here, 'preview.mjs')], { env: { ...process.env, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'pipe'] })
-let previewUp = false
+const preview = spawn(process.execPath, [path.join(here, 'preview.mjs')], { env: { ...process.env, PORT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] })
 // 预览台的话留一份：它退出时说的原因（比如找不到 docs/design/设计语言-样式册.html）要原样带给跑验证的人，不能吞掉
 let previewSaid = ''
-preview.stdout.on('data', (d) => { const s = String(d); previewSaid += s; if (s.includes('preview:')) previewUp = true })
+preview.stdout.on('data', (d) => {
+  previewSaid += String(d)
+  const ready = /preview: http:\/\/127\.0\.0\.1:(\d+)\//.exec(previewSaid)
+  if (ready) port = Number(ready[1])
+})
 preview.stderr.on('data', (d) => { previewSaid += String(d) })
 /** @param {number} ms */
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-for (let i = 0; i < 50 && !previewUp; i++) await sleep(100)
-if (!previewUp) { console.error('预览台没起来' + (previewSaid ? '。预览台说：\n' + previewSaid.trim() : '')); preview.kill(); process.exit(2) }
+for (let i = 0; i < 50 && !port; i++) await sleep(100)
+if (!port) { console.error('预览台没起来' + (previewSaid ? '。预览台说：\n' + previewSaid.trim() : '')); preview.kill(); process.exit(2) }
 const stopPreview = () => { if (!KEEP) { try { preview.kill() } catch (_) { /* 已退出 */ } } }
 
 // ---------- 一个主题跑一遍 ----------
@@ -162,9 +165,34 @@ async function runTheme(theme, chrome, down = '') {
     // down 模式里网络报错是故意的，不算页面报错；脚本异常照记
     else if (!down && m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push('log: ' + m.params.entry.text.slice(0, 200))
   })
-  const { targetId } = await send('Target.createTarget', { url: `http://127.0.0.1:${PORT}/?theme=${theme}${down ? `&backend=${down}` : ''}` })
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
   sid = (await send('Target.attachToTarget', { targetId, flatten: true })).sessionId
   await send('Runtime.enable', {}, sid); await send('Log.enable', {}, sid); await send('Page.enable', {}, sid)
+  if (!down) {
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      // 把合成图纸交给模拟后台原有的订阅者，验证和正常刷新同一条路径。
+      const listeners = new Set()
+      let client, holding = false
+      Object.defineProperty(window, '__previewClient', {
+        get: () => client,
+        set(value) {
+          if (client === value) return
+          client = value
+          const subscribe = client.subscribe.bind(client)
+          client.subscribe = (handler) => {
+            listeners.add(handler)
+            const off = subscribe((event) => { if (!holding) handler(event) })
+            return () => { listeners.delete(handler); off() }
+          }
+        },
+      })
+      window.setPreviewSheet = (view) => {
+        holding = view.standingNotice !== undefined
+        for (const handler of listeners) handler({ kind: 'sheet.changed', sheetId: view.sheet.id, view, changes: [] })
+      }
+    ` }, sid)
+  }
+  await send('Page.navigate', { url: `http://127.0.0.1:${port}/?theme=${theme}${down ? `&backend=${down}` : ''}` }, sid)
 
   try {
     check('预览页起来', await wait(`return !!document.querySelector('#entries button')`, 10000))
@@ -179,7 +207,7 @@ async function runTheme(theme, chrome, down = '') {
     await click(nav.x, nav.y)
 
     if (down) {
-      // 正式界面包 + 后台读不到。钉住：没读到就说没读到，不报正常、不编数字（W147 指出的疑点）。
+      // 正式界面包 + 后台读不到。钉住：没读到就说没读到，不报正常、不编数字。
       /** @param {string} sel */
       const text = async (sel) => ev(`return (document.querySelector(${JSON.stringify(sel)})||{}).textContent||''`)
       if (down === 'hang') {
@@ -187,7 +215,7 @@ async function runTheme(theme, chrome, down = '') {
         await sleep(1500) // 给它足够的时间“露出”错误的样子；一直挂着才是对的
         const tocH = await text('.pt-toc')
         check('还在读：总目录说“正在读图册…”', /正在读图册/.test(tocH), tocH)
-        check('还在读：总目录没有数字、不说“一切正常”、不画母体和卡片', !/一切正常|共 \d|\d+ 张|件事|继承|位队员/.test(tocH) && await ev(`return !document.querySelector('.pt-toc .pt-mother') && !document.querySelector('.pt-cardrow')`), tocH)
+        check('还在读：总目录没有数字、不说“一切正常”、不画卡片', !/一切正常|共 \d|\d+ 张|件事|继承|位队员/.test(tocH) && await ev(`return !document.querySelector('.pt-cardrow')`), tocH)
         const stH = await text('.pt-status')
         check('还在读：底栏说“正在读图册…”，不说“一切正常”、没有数字', /正在读图册/.test(stH) && !/一切正常|\d/.test(stH), stH)
         check('还在读：没失败就没有“再试一次”', await ev(`return !document.querySelector('.pt-status-retry')`))
@@ -197,7 +225,7 @@ async function runTheme(theme, chrome, down = '') {
       check('没读到：总目录说“没读到图册”', await wait(`return /没读到图册/.test(document.querySelector('.pt-toc')?.textContent||'')`, 6000), await text('.pt-toc'))
       const toc = await text('.pt-toc')
       check('没读到：总目录不写“一切正常”、不写“共 0 张”、不写默认圈数', !/一切正常|共 0 张|继承/.test(toc), toc)
-      check('没读到：母体那条不画（没有数字可写）', await ev(`return !document.querySelector('.pt-toc .pt-mother')`))
+      check('没读到：一张卡片也不画（没有数可写）', await ev(`return !document.querySelector('.pt-cardrow')`))
       const status = await text('.pt-status')
       check('没读到：底栏说“没读到图册”，不说“一切正常 · 共 0 张”', /没读到图册/.test(status) && !/一切正常|0 张/.test(status), status)
       check('没读到：总目录和底栏各有一个“再试一次”', await ev(`return !!document.querySelector('.pt-offline .pt-btn') && !!document.querySelector('.pt-status-retry')`))
@@ -214,10 +242,27 @@ async function runTheme(theme, chrome, down = '') {
       }
       throw new Done()
     }
-    // 演示数据里只有一张图纸、它自己不是母体：母体那条以前是写死画的（“继承 3 个圈”），现在只画后台真给的
-    check('先落在总目录：一张图纸卡片（演示数据没有母体，所以不画母体那条）', await wait(`return !document.querySelector('.pt-toc .pt-mother') && document.querySelectorAll('.pt-cardrow').length===1`, 6000), 'rows=' + await ev(`return document.querySelectorAll('.pt-cardrow').length`))
-    check('读到了：卡片上的圈数是后台给的（演示图纸继承 3 个圈，是真的）', await ev(`return (document.querySelector('.pt-cardrow')?.textContent||'').includes('继承 3 个圈')`))
+    // 演示数据里只有一张图纸。总目录顶上那条“母体 · 继承 3 个圈”的横条已经不要了（ADR-017 ③）：每支队伍一行，就这一行
+    check('先落在总目录：一张图纸卡片，顶上没有横条', await wait(`return document.querySelectorAll('.pt-cardrow').length===1 && document.querySelector('.pt-toc .wrap').children.length===4`, 6000), 'rows=' + await ev(`return document.querySelectorAll('.pt-cardrow').length`) + ' children=' + await ev(`return document.querySelector('.pt-toc .wrap').children.length`))
+    check('卡片上不再写“继承 N 个圈”（全删，ADR-017 ③）', await ev(`return !(document.querySelector('.pt-cardrow')?.textContent||'').includes('继承')`), await ev(`return document.querySelector('.pt-cardrow')?.textContent`))
     check('卡片上写着“7 位队员”和状态', await ev(`const r=document.querySelector('.pt-cardrow');return r&&r.textContent.includes('7 位队员')`))
+    // —— 总目录的样子（06 §1、§15 第 10 条）：标题、筛选、序号、上次打开 ——
+    check('标题写“总目录”，不写“图纸”', await ev(`return document.querySelector('.pt-toc h2')?.textContent==='总目录'`), await ev(`return document.querySelector('.pt-toc h2')?.textContent`))
+    check('标题下面一排筛选：全部 / 需要我的 / 正在商量 / 空闲（“在等锁”等后台给件数）', await ev(`const b=[...document.querySelectorAll('.pt-filters button')];return b.length===4 && b.map(x=>x.textContent).join('|')==='全部|需要我的|正在商量|空闲'`), await ev(`return [...document.querySelectorAll('.pt-filters button')].map(x=>x.textContent).join('|')`))
+    check('卡片有序号，从 01 起', await ev(`return document.querySelector('.pt-cardrow .pt-seq')?.textContent==='01'`), await ev(`return document.querySelector('.pt-cardrow .pt-seq')?.textContent`))
+    check('卡片写“上次打开 HH:MM”，不写“HH:MM 打开”', await ev(`const t=document.querySelector('.pt-cardrow .mt')?.textContent||'';return /上次打开 \\d{2}:\\d{2}/.test(t) && !/\\d{2}:\\d{2} 打开/.test(t)`), await ev(`return document.querySelector('.pt-cardrow .mt')?.textContent`))
+    // 筛选要真的筛：这张图纸是忙的，点“空闲”该一张不剩；点“全部”回来
+    /** @param {string} label */
+    const chip = async (label) => ev(`const b=[...document.querySelectorAll('.pt-filters button')].find(x=>x.textContent===${JSON.stringify(label)});if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+    const idleChip = await chip('空闲')
+    if (idleChip) {
+      await click(idleChip.x, idleChip.y)
+      check('点“空闲”：这一档里一张没有，如实说；这片筛选亮着', await wait(`return document.querySelectorAll('.pt-cardrow').length===0 && /这一档里没有图纸/.test(document.querySelector('.pt-toc')?.textContent||'')`, 3000) && await ev(`return document.querySelector('.pt-filters button[aria-pressed="true"]')?.textContent==='空闲'`), await ev(`return (document.querySelector('.pt-toc')?.textContent||'').slice(0,80)`))
+      await shot('01b-toc-filter-idle')
+      const allChip = await chip('全部')
+      if (allChip) await click(allChip.x, allChip.y)
+      check('点“全部”：卡片回来', await wait(`return document.querySelectorAll('.pt-cardrow').length===1`, 3000))
+    } else check('找到“空闲”这片筛选', false)
     await shot('01-toc')
 
     // 点图纸卡片 → 翻到图纸
@@ -227,9 +272,168 @@ async function runTheme(theme, chrome, down = '') {
     check('三个继承的圈 + 队长的框', await ev(`return document.querySelectorAll('.pt-zone.inherited').length===3 && document.querySelectorAll('.pt-zone.captain').length===1`), 'zones=' + await ev(`return [...document.querySelectorAll('.pt-zone')].map(z=>z.className).join('|')`))
     check('六根连线', await ev(`return document.querySelectorAll('.pt-edge').length===6`), 'edges=' + await ev(`return document.querySelectorAll('.pt-edge').length`))
     check('底部状态栏说的是这张图纸', await ev(`return document.querySelector('.pt-status')&&/位队员/.test(document.querySelector('.pt-status').textContent)`), await ev(`return document.querySelector('.pt-status')&&document.querySelector('.pt-status').textContent`))
-    check('Hermes 是队长的框', await ev(`return document.querySelector('.pt-zone.captain .pt-tag')&&document.querySelector('.pt-zone.captain .pt-tag').textContent.includes('万神殿')`))
+    check('队长的名牌写姓名和人数', await ev(`const t=document.querySelector('.pt-zone-tags.captain .pt-tag');return t?.querySelector('.pt-tag-name')?.textContent==='队长 · Hermes' && t?.querySelector('.pt-zc')?.textContent==='6 位队员' && !t.querySelector('small')`))
+    check('只有一张图纸：页头不写“第 1 张 · 共 1 张”（06 §1.1）', await ev(`return !document.querySelector('.pt-cnt') && !/共 1 张/.test(document.querySelector('.pt-head')?.textContent||'')`), await ev(`return document.querySelector('.pt-head')?.textContent`))
+    check('队长的名牌鼠标是箭头，不做能点的样子（06 §6）', await ev(`return getComputedStyle(document.querySelector('.pt-zone-tags.captain .pt-tag')).cursor==='default'`), await ev(`return getComputedStyle(document.querySelector('.pt-zone-tags.captain .pt-tag')).cursor`))
     await sleep(600)
+    check('三个圈的小签在最外圈同一排，和队长名牌分开', await ev(`
+      const row = document.querySelector('.pt-tag-row')
+      if (!row) return false
+      const outer = row.parentElement.previousElementSibling.getBoundingClientRect()
+      const tags = [...row.querySelectorAll('button')].map((tag) => tag.getBoundingClientRect())
+      const captain = document.querySelector('.pt-zone.captain').getBoundingClientRect()
+      const plaque = document.querySelector('.pt-zone-tags.captain .pt-tag').getBoundingClientRect()
+      return tags.length === 3 && tags.every((r, i) => r.top < outer.top && r.bottom > outer.top &&
+        r.bottom < plaque.top && r.right < outer.right && (i === 0 || tags[i-1].right < r.left)) &&
+        plaque.top < captain.top && plaque.bottom > captain.top && plaque.left - captain.left < 24
+    `))
     await shot('02-sheet')
+
+    // 真鼠标分别点每个签，确认共用外框时没有串到外圈的本事。
+    for (const [id, title] of [['pantheon-canvas', '画布'], ['pantheon-llm', '大模型管理'], ['pantheon-toolbox', '工具箱']]) {
+      const pt = await center(`.pt-tag[data-domain-id="${id}"]`)
+      if (pt) await click(pt.x, pt.y)
+      const open = `return document.querySelector('.pt-domain-pop h4')?.textContent===${JSON.stringify(title)} && document.querySelector('.pt-tag[aria-expanded="true"]')?.dataset.domainId===${JSON.stringify(id)}`
+      check(`点开「${title}」落在对应的圈`, !!pt && await wait(open, 2000))
+    }
+
+    // —— 点开一个圈（ADR-017 ②）：名牌能点，浮层里有本事和能调的几项 ——
+    // 演示数据里只有“大模型管理”有能调的两项（契约今天给的字段）；openNote / adjustableNote / talkLabel 等后台那半
+    const llmTag = await ev(`const b=[...document.querySelectorAll('.pt-zone-tags .pt-tag.inherited')].find(b=>b.textContent.includes('大模型管理'));if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,tag:b.tagName}`)
+    check('圈的名牌是能点的按钮（继承圈以前定成不可点）', !!llmTag && llmTag.tag === 'BUTTON', llmTag ? 'tag=' + llmTag.tag : '没找到大模型管理的名牌')
+    const captainTag = await ev(`const b=document.querySelector('.pt-zone-tags.captain .pt-tag');return b&&b.tagName`)
+    check('队长的框不是圈，名牌不开（不是按钮）', captainTag === 'SPAN', 'tag=' + captainTag)
+    if (llmTag) {
+      await click(llmTag.x, llmTag.y)
+      check('点开圈：浮层出来，是对话框', await wait(`return !!document.querySelector('.pt-domain-pop[role="dialog"]')`, 3000))
+      check('浮层写着本事（后台给的 gives，照抄）', await ev(`return (document.querySelector('.pt-domain-pop>p')?.textContent||'').includes('用哪档 AI、最多商量几轮')`), await ev(`return document.querySelector('.pt-domain-pop>p')?.textContent`))
+      check('浮层里有能调的两项：一个数字、一个选择', await ev(`const s=document.querySelector('.pt-domain-pop');return s&&s.querySelectorAll('input[type=number]').length===1 && s.querySelectorAll('select').length===1`), await ev(`const s=document.querySelector('.pt-domain-pop');return s?s.querySelectorAll('.pt-domain-setting').length+' 项':'无'`))
+      check('数字那项带着单位“轮”，范围 1–10，现值 5', await ev(`const i=document.querySelector('.pt-domain-pop input[type=number]');return i&&i.value==='5'&&i.min==='1'&&i.max==='10'&&document.getElementById(i.getAttribute('aria-describedby'))?.textContent==='轮'`))
+      check('两项各有一个“应用”，没改的时候都灰着（06 §5.5）', await ev(`const b=[...document.querySelectorAll('.pt-domain-pop button')].filter(b=>b.textContent==='应用');return b.length===2 && b.every(x=>x.disabled)`), await ev(`return [...document.querySelectorAll('.pt-domain-pop button')].map(b=>b.textContent+(b.disabled?'(灰)':'')).join('|')`))
+      check('选择那项有后台给的两个选项', await ev(`const s=document.querySelector('.pt-domain-pop select');return s&&s.options.length===2&&s.options[0].textContent==='聪明款'&&s.options[1].textContent==='更聪明的'`), await ev(`const s=document.querySelector('.pt-domain-pop select');return s?[...s.options].map(o=>o.textContent).join('|'):'无'`))
+      check('点开的名牌带着“已展开”', await ev(`return document.querySelector('.pt-zone-tags .pt-tag.inherited[aria-expanded="true"]')?.textContent.includes('大模型管理')`))
+      // 拖动和缩放后分别量浮层。每项验完都回到原处，让后面的卡片检查沿用同一视口。
+      /**
+       * 在图纸上找一块空白，按住拖 (dx, dy)
+       * @param {number} dx
+       * @param {number} dy
+       */
+      const dragPane = async (dx, dy) => {
+        const from = await ev(`const c=document.querySelector('.pt-canvas').getBoundingClientRect();for(let y=c.top+16;y<c.bottom;y+=24)for(let x=c.left+16;x<c.right;x+=24){const e=document.elementFromPoint(x,y);if(e&&e.classList.contains('react-flow__pane'))return {x,y}}return null`)
+        if (!from) return false
+        await mouse('mousePressed', from.x, from.y)
+        for (let i = 1; i <= 8; i++) await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(from.x + dx * i / 8), y: Math.round(from.y + dy * i / 8), button: 'left', buttons: 1 }, sid)
+        await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: Math.round(from.x + dx), y: Math.round(from.y + dy), button: 'left', buttons: 0, clickCount: 1 }, sid)
+        await sleep(400)
+        return true
+      }
+      const where = () => ev(`const t=document.querySelector('.pt-tag[aria-expanded="true"]');const p=document.querySelector('.pt-domain-pop');if(!t||!p)return null;const a=t.getBoundingClientRect(),b=p.getBoundingClientRect();return {open:true,gap:Math.round(b.top-a.bottom),left:Math.round(b.left-a.left),id:t.dataset.domainId,x:Math.round(a.left)}`)
+      const before = await where()
+      check('拖画布前先量一次：浮层开着、在名牌下面', !!before && before.gap >= 4 && before.gap <= 9, before ? JSON.stringify(before) : '浮层没了')
+      const dragged = await dragPane(120, 60)
+      const after = await where()
+      check('拖画布后浮层还开着', !!after && after.open, after ? '' : '浮层没了')
+      check('浮层跟着对应的小签移动，间距没变', dragged && !!before && !!after && after.x !== before.x && after.id === before.id &&
+        after.gap === before.gap && after.left === before.left, `${JSON.stringify(before)} → ${JSON.stringify(after)}`)
+      await shot('02a-domain-pop-after-pan')
+      if (dragged) await dragPane(-120, -60)
+      const back = await where()
+      check('拖回原处：浮层还在名牌下面', !!back && back.gap >= 4 && back.gap <= 9, back ? JSON.stringify(back) : '浮层没了')
+      if (!back) await click(llmTag.x, llmTag.y)
+
+      const wheelPoint = await ev(`const r=document.querySelector('.pt-canvas').getBoundingClientRect();return {x:r.left+24,y:r.top+24}`)
+      const scale = () => ev(`new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a`)
+      const zoomBefore = await scale()
+      await send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wheelPoint, deltaX: 0, deltaY: 160 }, sid)
+      await sleep(250)
+      const zoomed = await where()
+      check('滚轮缩小，浮层仍钉在对应的小签上', await scale() < zoomBefore && zoomed?.id === 'pantheon-llm' &&
+        zoomed.left === 0 && zoomed.gap === 6 && zoomed.x !== back?.x, JSON.stringify(zoomed))
+      await shot('02b-domain-pop-after-zoom')
+      await send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...wheelPoint, deltaX: 0, deltaY: -160 }, sid)
+      await sleep(250)
+      // 改数字 → 应用：界面要发 domain.setSetting。从页面里看“发出了什么”：包住假后台的 command，记下每条命令
+      const hooked = await ev(`
+        const c = window.__previewClient
+        if (!c || typeof c.command !== 'function') return false
+        window.__sent = []
+        const orig = c.command.bind(c)
+        c.command = (sheetId, cmd) => { window.__sent.push(cmd); return orig(sheetId, cmd) }
+        return true
+      `)
+      check('能从页面看到界面发出的命令（预览台的模拟宿主把界面手里的后台挂在 window.__previewClient）', hooked)
+      const num = await center('.pt-domain-pop input[type=number]')
+      await click(num.x, num.y)
+      await ev(`const i=document.querySelector('.pt-domain-pop input[type=number]');i.focus();i.select();return true`)
+      await type('7')
+      const apply = await ev(`const b=[...document.querySelectorAll('.pt-domain-pop button')].find(b=>b.textContent==='应用');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2,disabled:b.disabled}`)
+      check('改了数，“应用”能点', !!apply && !apply.disabled)
+      if (apply) {
+        await click(apply.x, apply.y)
+        check('应用：发的是 domain.setSetting，图纸、圈、键、值都对', await wait(`return (window.__sent||[]).length===1 && window.__sent[0].type==='domain.setSetting' && JSON.stringify(window.__sent[0].payload)===JSON.stringify({domainId:'pantheon-llm',key:'maxRounds',value:7})`, 3000), await ev(`return JSON.stringify(window.__sent||[])`))
+        // 假后台今天不认这条命令（回“这一步还没做好”）→ 没办成的样子（06 §5.5）
+        check('没办成：框里的数回到后台认的 5，不像改成了', await wait(`const i=document.querySelector('.pt-domain-pop input[type=number]');return i&&i.value==='5'`, 3000), await ev(`return document.querySelector('.pt-domain-pop input[type=number]')?.value`))
+        // 这段表达式写不进模板串（正则里的反斜杠），单独量
+        const failedLook = await ev(`const b=[...document.querySelectorAll('.pt-domain-pop button')].find(b=>b.textContent==='再试一次');if(!b)return null;const form=b.closest('form');const a=[...form.querySelectorAll('button')].find(x=>x.textContent==='应用');const rb=b.getBoundingClientRect(),ra=a.getBoundingClientRect();const cs=getComputedStyle(b.querySelector('i'));return {beside:rb.left>=ra.right-1&&rb.left-ra.right<40&&Math.abs(rb.top-ra.top)<4,dot:cs.backgroundColor,dotPainted:cs.backgroundColor!=='rgba(0, 0, 0, 0)'&&cs.backgroundColor!=='transparent',text:b.textContent}`)
+        check('没办成：“再试一次”在“应用”旁边，前面一个琥珀色的点', !!failedLook && failedLook.beside && failedLook.dotPainted
+ && failedLook.text === '再试一次', failedLook ? JSON.stringify(failedLook) : '没有“再试一次”')
+        check('没办成：浮层里不出现英文、编号', await ev(`const t=document.querySelector('.pt-domain-pop')?.textContent||'';return !/[A-Za-z]{4,}|unknown|error|code/.test(t)`), await ev(`return document.querySelector('.pt-domain-pop')?.textContent`))
+        check('后台没收下：如实说了一句，没装成功', await wait(`return [...document.querySelectorAll('.pt-toast')].some(t=>t.textContent.includes('这一步还没做好'))`, 3000), await ev(`return [...document.querySelectorAll('.pt-toast')].map(t=>t.textContent).join('|')`))
+        check('浮层还开着，没把人赶走', await ev(`return !!document.querySelector('.pt-domain-pop[role="dialog"]')`))
+        // “再试一次”：再送一遍那个数（人不用重打）；还是没收下，就还是回到 5
+        await ev(`window.__sent.length=0;return true`)
+        const retry = await ev(`const b=[...document.querySelectorAll('.pt-domain-pop button')].find(b=>b.textContent==='再试一次');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+        check('找到“再试一次”', !!retry)
+        if (retry) {
+          await click(retry.x, retry.y)
+          check('再试一次：又发了一遍 domain.setSetting，还是那个数 7', await wait(`return (window.__sent||[]).length===1 && window.__sent[0].type==='domain.setSetting' && window.__sent[0].payload.value===7`, 3000), await ev(`return JSON.stringify(window.__sent||[])`))
+          check('再试也没成：数还是回到 5，还能再点', await wait(`const i=document.querySelector('.pt-domain-pop input[type=number]');const b=[...document.querySelectorAll('.pt-domain-pop button')].find(b=>b.textContent==='再试一次');return i&&i.value==='5'&&!!b`, 3000))
+        }
+        // “应用”能再点：重打一个数，它亮起来
+        await click(num.x, num.y)
+        await ev(`const i=document.querySelector('.pt-domain-pop input[type=number]');i.focus();i.select();return true`)
+        await type('6')
+        check('重打一个数，“应用”又能点了', await ev(`const s=document.querySelector('.pt-domain-pop input[type=number]').closest('form');const b=[...s.querySelectorAll('button')].find(b=>b.textContent==='应用');return !!b&&!b.disabled`))
+        await ev(`window.__sent.length=0;return true`)
+      }
+      await shot('02c-domain-pop-applied')
+      // 选择项也是“草稿 + 应用”：选了不等于送了，要点“应用”才发
+      await ev(`const s=document.querySelector('.pt-domain-pop select');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(s,'smarter');s.dispatchEvent(new Event('change',{bubbles:true}));return true`)
+      check('选择项换了一项：还没发，等“应用”', await ev(`return (window.__sent||[]).length===0`) && await ev(`const s=document.querySelector('.pt-domain-pop select').closest('form');const b=[...s.querySelectorAll('button')].find(b=>b.textContent==='应用');return !!b&&!b.disabled`), await ev(`return JSON.stringify(window.__sent||[])`))
+      const applySel = await ev(`const s=document.querySelector('.pt-domain-pop select').closest('form');const b=[...s.querySelectorAll('button')].find(b=>b.textContent==='应用');if(!b)return null;const r=b.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}`)
+      if (applySel) {
+        await click(applySel.x, applySel.y)
+        check('选择项点“应用”：发的也是 domain.setSetting，值是选的那项', await wait(`return (window.__sent||[]).length===1 && JSON.stringify(window.__sent[0].payload)===JSON.stringify({domainId:'pantheon-llm',key:'aiTier',value:'smarter'})`, 3000), await ev(`return JSON.stringify(window.__sent||[])`))
+        check('选择项没办成：退回后台认的“聪明款”，旁边也有“再试一次”', await wait(`const s=document.querySelector('.pt-domain-pop select');return s.value==='smart' && [...s.closest('form').querySelectorAll('button')].some(b=>b.textContent==='再试一次')`, 3000), await ev(`return document.querySelector('.pt-domain-pop select')?.value`))
+      }
+      await shot('02d-domain-pop-failed')
+
+      // 请求中断时没有回执，数字项也要恢复成可以重试的状态。
+      await ev(`
+        const client = window.__previewClient
+        const command = client.command.bind(client)
+        window.__sent.length = 0
+        client.command = (sheetId, cmd) => {
+          client.command = command
+          if (cmd.type === 'domain.setSetting') return Promise.reject(new Error('preview transport interrupted'))
+          return command(sheetId, cmd)
+        }
+        return true
+      `)
+      const numericForm = '.pt-domain-setting form:has(input[type="number"])'
+      const applyAfterReject = await center(`${numericForm} button[type="submit"]`)
+      if (applyAfterReject) await click(applyAfterReject.x, applyAfterReject.y)
+      const recovered = `return document.querySelector('${numericForm} input')?.value==='5' && !!document.querySelector('${numericForm} .pt-retry')`
+      check('请求中断：数字恢复为 5，仍能重试', !!applyAfterReject && await wait(recovered, 3000))
+      const retryAfterReject = await center(`${numericForm} .pt-retry`)
+      if (retryAfterReject) await click(retryAfterReject.x, retryAfterReject.y)
+      check('请求中断后重试：重送刚才输入的 6', !!retryAfterReject && await wait(`return window.__sent.length===1 && window.__sent[0].payload.value===6`, 3000))
+
+      // 关：按 Esc
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, sid)
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, sid)
+      check('按 Esc 浮层关了', await wait(`return !document.querySelector('.pt-domain-pop')`, 2000))
+    }
 
     // 点 Daedalus 卡片 → 小工具条 → 跟它说话
     const d = await center('.pt-card[title^="Daedalus"]')
@@ -385,6 +589,90 @@ async function runTheme(theme, chrome, down = '') {
     const text = (await ev(`return document.body.innerText`)).toLowerCase()
     const hits = banned.filter((w) => text.includes(w))
     check('页面上没有禁用词', hits.length === 0, hits.join(','))
+
+    // 团队失去说话能力时，已打开的面板也要给底栏留位；纸条则保留原来的内容。
+    const refusedLine = '这支队伍还没配 AI，现在干不了活'
+    const refusedHint = '去「设置 → 模型」里配好 AI；再点左边一栏的「插件」，把万神殿关掉，再打开'
+    const bottomVisible = `const line = document.querySelector('.pt-status span:nth-child(2)');
+      if (!line || line.textContent !== ${JSON.stringify(refusedLine)}) return false;
+      const r = line.getBoundingClientRect();
+      const page = document.querySelector('.pt-page').getBoundingClientRect();
+      return r.y >= page.bottom && r.right <= innerWidth && r.bottom <= innerHeight &&
+        [.05, .5, .95].every(f => line.contains(document.elementFromPoint(r.x + r.width * f, r.y + r.height / 2)));`
+    const sheetRow = await center('.pt-cardrow')
+    await click(sheetRow.x, sheetRow.y)
+    const daedalusCard = '.pt-card[title^="Daedalus"]'
+    const cardInView = await wait(`const card = document.querySelector('${daedalusCard}');
+      if (!card) return false;
+      const r = card.getBoundingClientRect();
+      return r.width > 10 && card.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));`)
+    if (!cardInView) throw new Error('未配 AI 对照：没找到能点的 Daedalus 卡')
+    const teammate = await center(daedalusCard)
+    await click(teammate.x, teammate.y)
+    if (!await wait(`return !!document.querySelector('.pt-ctools button')`)) throw new Error('未配 AI 对照：打开图纸后选卡没有工具条')
+    const talkAction = await center('.pt-ctools button')
+    await click(talkAction.x, talkAction.y)
+    check('未配 AI 对照：推送前面板可写，纸条可打开对话', await wait(`return !!document.querySelector('.pt-pin textarea') && [...document.querySelectorAll('.pt-note button')].some(b=>b.textContent==='跟它说话')`))
+    await ev(`
+      const client = window.__previewClient;
+      const id = (await client.listSheets())[0].id;
+      const view = await client.getSheet(id);
+      const line = ${JSON.stringify(refusedLine)};
+      window.originalPreviewSheet = view;
+      window.setPreviewSheet({ ...view, sheet: { ...view.sheet, status: 'needs-you', assembling: true },
+        statusLine: line, standingNotice: { reason: 'birth-refused', message: line, whatYouCanDo: ${JSON.stringify(refusedHint)} }, canRun: false,
+        nodes: view.nodes.map(n => ({ ...n, can: { ...n.can, talk: false }, badge: n.kind === 'captain'
+          ? { state: 'needs-you', label: '需要你', note: line }
+          : { state: 'idle', label: '空闲', note: '等队伍用上 AI，它再接活' } })) });
+      return true;
+    `)
+    check('未配 AI：面板打开时底栏整句露出', await wait(bottomVisible))
+    check('未配 AI：已打开的面板隐藏输入和开场提示，已有纸条保留且不提供说话', await ev(`
+      return !!document.querySelector('.pt-panel') && !document.querySelector('.pt-pin textarea, .pt-panel .pt-empty') &&
+        !!document.querySelector('.pt-note') && ![...document.querySelectorAll('.pt-note button')].some(b=>b.textContent==='跟它说话');
+    `))
+    await shot('10b-no-ai-status-with-panel')
+    const closePanel = await center('.pt-ph .x')
+    await click(closePanel.x, closePanel.y)
+    check('未配 AI：页头下有两句整话，无关闭按钮，画布和底栏各占一行', await wait(`
+      const n = document.querySelector('.pt-notice');
+      if (!n) return false;
+      const rect = n.getBoundingClientRect();
+      const head = document.querySelector('.pt-head').getBoundingClientRect();
+      const canvas = document.querySelector('.pt-canvas').getBoundingClientRect();
+      return rect.top === head.bottom && rect.bottom === canvas.top && n.querySelector('p')?.textContent === ${JSON.stringify(refusedLine)} &&
+        n.querySelector('p+p')?.textContent === ${JSON.stringify(refusedHint)} && !n.querySelector('button');
+    `) && await ev(bottomVisible))
+    const blank = await ev(`const r = document.querySelector('.pt-canvas').getBoundingClientRect(); return { x: r.left + 12, y: r.bottom - 12 };`)
+    await click(blank.x, blank.y)
+    await shot('10a-no-ai-notice')
+    const unavailable = await center('.pt-card[title^="Prometheus"]')
+    await click(unavailable.x, unavailable.y)
+    check('未配 AI：真鼠标选中队员，有蓝边与外圈，没有工具条、更多、批注框或对话面板', await wait(`
+      const card = document.querySelector('.pt-card.sel[title^="Prometheus"]');
+      return card && getComputedStyle(card).boxShadow !== 'none' &&
+        !document.querySelector('.pt-ctools, .pt-menu, .pt-pop, .pt-panel');
+    `))
+    await shot('10c-no-ai-selected')
+    const problem = '「Prometheus」遇到一个问题：连不上 AI'
+    await ev(`
+      const view = window.originalPreviewSheet;
+      const message = ${JSON.stringify(problem)};
+      window.setPreviewSheet({ ...view, sheet: { ...view.sheet, status: 'needs-you' },
+        statusLine: message, standingNotice: { reason: 'node-problem', message } });
+      return true;
+    `)
+    check('常驻说明只有正文时只画一行', await wait(`
+      const lines = document.querySelectorAll('.pt-notice p');
+      return lines.length === 1 && lines[0].textContent === ${JSON.stringify(problem)};
+    `))
+    await ev(`window.setPreviewSheet({ ...window.originalPreviewSheet, sheet: { ...window.originalPreviewSheet.sheet, status: 'needs-you' } }); return true;`)
+    check('旧投影无说明字段：说明收起、不留空行，普通「需要你」可照常写批注', await wait(`
+      const head = document.querySelector('.pt-head')?.getBoundingClientRect();
+      const canvas = document.querySelector('.pt-canvas')?.getBoundingClientRect();
+      return head && canvas && head.bottom === canvas.top && !document.querySelector('.pt-notice') &&
+        [...document.querySelectorAll('.pt-ctools button')].some(b => b.textContent === '写批注');
+    `))
   } catch (e) {
     if (!(e instanceof Done)) check('脚本执行', false, e instanceof Error ? e.message : String(e))
   }

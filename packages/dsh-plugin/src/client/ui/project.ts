@@ -8,8 +8,8 @@
  * 自己的圈虚线淡彩。它们都是绝对定位的矩形，不是 React Flow 的父子组——
  * 因为一位队员同时在好几个圈里，父子组是单亲的，表达不了（契约 1：圈的事实是 members）。
  */
-import type { Edge, Node } from '@xyflow/react'
-import type { DomainView, NodeView, SheetView } from 'pantheon-contract'
+import { getNodesBounds, type Edge, type Node } from '@xyflow/react'
+import type { DomainView, Frame, NodeView, SheetView } from 'pantheon-contract'
 
 export type CardData = {
   view: NodeView
@@ -66,14 +66,33 @@ export function projectEdges(view: SheetView): Edge[] {
 }
 
 /** 圈的矩形。只画 frame；loop 第一版不画（环绕圈自研画法，等契约的样例） */
-export function projectDomains(view: SheetView): { d: DomainView; r: { x: number; y: number; w: number; h: number } }[] {
-  const out: { d: DomainView; r: { x: number; y: number; w: number; h: number } }[] = []
-  for (const d of [...view.inherited, view.captain, ...view.own]) {
-    if (d.shape !== 'frame') continue
-    const l = d.layout as { x: number; y: number; w: number; h: number }
-    out.push({ d, r: { x: l.x, y: l.y, w: l.w, h: l.h } })
+export function projectDomains(view: SheetView) {
+  const zones: { d: DomainView; r: Frame; captain: boolean }[] = []
+  const own = view.own.filter((d) => d.id !== view.captain.id)
+  const common = [...view.inherited, ...own.filter((d) => d.origin === 'own' && d.locked)]
+  for (const d of [...common, view.captain, ...own.filter((d) => !common.includes(d))]) {
+    if (d.shape !== 'frame' || !('w' in d.layout) || d.layout.w <= 0 || d.layout.h <= 0) continue
+    zones.push({ d, r: d.layout, captain: d.id === view.captain.id })
   }
-  return out
+
+  // 只有这些圈确实套在一个外框里，才把小签汇在它的顶边。圈的成员和矩形仍各自用后台给的值。
+  const nested = zones.filter(({ d }) => common.includes(d))
+  const outer = nested.find(({ r }) => nested.every(({ r: inner }) =>
+    r.x <= inner.x && r.y <= inner.y && r.x + r.w >= inner.x + inner.w && r.y + r.h >= inner.y + inner.h,
+  ))
+  const tagRow = outer && nested.length > 1 ? { frameId: outer.d.id, domains: nested.map(({ d }) => d) } : null
+  return { zones, tagRow }
+}
+
+export function canvasBounds(nodes: CardNode[], zones: { r: Frame }[]) {
+  const rects = zones.map(({ r }) => ({ x: r.x, y: r.y, width: r.w, height: r.h }))
+  if (nodes.length) rects.push(getNodesBounds(nodes))
+  if (!rects.length) return { x: 0, y: 0, width: 0, height: 0 }
+  const x = Math.min(...rects.map((r) => r.x))
+  const y = Math.min(...rects.map((r) => r.y))
+  const right = Math.max(...rects.map((r) => r.x + r.width))
+  const bottom = Math.max(...rects.map((r) => r.y + r.height))
+  return { x, y, width: right - x, height: bottom - y }
 }
 
 export const isFrame = (l: unknown): l is { x: number; y: number; w: number; h: number } =>

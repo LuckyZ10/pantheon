@@ -4,6 +4,8 @@
  * 用法：node scripts/preview.mjs  →  http://127.0.0.1:5178/  （?theme=dark 看深色；
  *      ?backend=reject 后台连不上 / ?backend=503 后台读取报错 / ?backend=hang 后台一直不应答——
  *      这三个用的是正式界面包，不是演示数据）
+ * 验证脚本从这里拿 window.__previewClient（界面手里那个后台对象），用来看“界面发出了什么命令”；
+ * 只在模拟宿主里挂，正式入口不碰
  */
 import { createServer } from 'node:http'
 import { readFileSync, existsSync } from 'node:fs'
@@ -77,7 +79,7 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
 #sidebar .it{height:32px;border-radius:8px;display:flex;align-items:center;gap:8px;padding:0 10px;font-size:13px;color:var(--dsw-alias-label-secondary);border:0;background:transparent;cursor:pointer;font-family:inherit;text-align:left}
 #sidebar .it.on{background:var(--dsw-specific-sidebar-nav-item-active);color:var(--dsw-alias-label-primary);font-weight:600;box-shadow:inset 2px 0 0 var(--dsw-specific-sidebar-nav-item-active-accent)}
 #sidebar .grp{font-size:11.5px;color:var(--dsw-alias-label-caption);padding:10px 8px 4px;font-weight:600}
-#main{position:relative;min-width:0;min-height:0;background:var(--dsw-alias-bg-base);border-radius:16px 0 0 0;overflow:hidden}
+#main{display:flex;min-width:0;min-height:0;background:var(--dsw-alias-bg-base);border-radius:16px 0 0 0;overflow:hidden}
 #bottom{grid-column:1/3;min-height:0}
 #banner{position:absolute;left:0;right:0;top:0;height:0;overflow:visible;z-index:99;pointer-events:none}
 #banner span{position:absolute;right:10px;top:6px;font-size:11px;color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l3);border-radius:6px;padding:2px 6px}
@@ -109,8 +111,8 @@ body{background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
         if(d)(window.__previewDisposers=window.__previewDisposers||[]).push({d:d,label:name});},
       register:function(opts,Component){var name=opts.name;
         if(name==='sidebar.panellist'){var b=document.createElement('button');b.className='it';b.setAttribute('data-panel',opts.id);b.onclick=function(){ctx.layout.selectPanel(opts.id)};var ic=document.createElement('span');ic.style.cssText='display:inline-flex;width:16px;height:16px';b.appendChild(ic);ReactDOM.createRoot(ic).render(React.createElement(Component));b.appendChild(document.createTextNode(opts.label()));document.getElementById('entries').appendChild(b);handlers[opts.id]=handlers[opts.id]||[];return function(){};}
-        if(name==='main'){handlers[opts.key]=handlers[opts.key]||[];handlers[opts.key].push(function(){var props=opts.inject?opts.inject():{};var el=document.createElement('div');el.style.cssText='position:absolute;inset:0';ReactDOM.createRoot(el).render(React.createElement(Component,props));return el;});return function(){};}
-        if(name==='shell.bottom'){var el=document.createElement('div');el.style.cssText='position:relative';var props=opts.inject?opts.inject():{};ReactDOM.createRoot(el).render(React.createElement(Component,props));document.getElementById('bottom').appendChild(el);return function(){};}
+        if(name==='main'){handlers[opts.key]=handlers[opts.key]||[];handlers[opts.key].push(function(){var props=opts.inject?opts.inject():{};if(props&&props.client)window.__previewClient=props.client;var el=document.createElement('div');el.style.cssText='display:flex;flex:1;min-width:0;min-height:0';ReactDOM.createRoot(el).render(React.createElement(Component,props));return el;});return function(){};}
+        if(name==='shell.bottom'){var el=document.createElement('div');el.style.cssText='position:relative';var props=opts.inject?opts.inject():{};if(props&&props.client)window.__previewClient=props.client;ReactDOM.createRoot(el).render(React.createElement(Component,props));document.getElementById('bottom').appendChild(el);return function(){};}
         return function(){};}
     }
   };
@@ -165,7 +167,9 @@ server.listen(PORT, '127.0.0.1', () => {
   // 先验样式册再说“起来了”：verify.mjs 只认下面那行 preview: 当作就绪信号
   if (!vars.found) { missingStylebook(`没找到样式册：${STYLEBOOK}`); return }
   if (!vars.light || !vars.dark) { missingStylebook(`样式册里没抽到 .h / .h.dark 变量块：${STYLEBOOK}`); return }
-  process.stdout.write(`preview: http://127.0.0.1:${PORT}/   dark: http://127.0.0.1:${PORT}/?theme=dark\n`)
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('预览台未绑定 TCP 端口')
+  process.stdout.write(`preview: http://127.0.0.1:${address.port}/   dark: http://127.0.0.1:${address.port}/?theme=dark\n`)
   process.stdout.write(`(宿主变量：浅色 ${vars.light.split('\n').length} 行，深色 ${vars.dark.split('\n').length} 行)\n`)
 })
 
