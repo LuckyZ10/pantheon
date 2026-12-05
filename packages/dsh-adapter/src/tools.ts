@@ -16,6 +16,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { KernelError, type Briefing, type LoggerPort } from '../../core/src/index.ts'
 import type { Kernel } from '../../core/src/index.ts'
+import { ATTACHED_CAPTAIN_TOOLS_INCOMPLETE, ATTACHED_TOOLS_INCOMPLETE } from './phrases.ts'
 import { translateAssign } from './tool-args.ts'
 import type { DshAgent, DshContentBlock, DshContext, DshToolDefinition, DshToolExec } from './dsh.ts'
 
@@ -329,6 +330,11 @@ export interface MemberMountOptions {
    * 那就没有“卸载时跟着卸”这回事，只有测试里一次性的挂载可以不传。
    */
   mounts?: MemberMountsLike
+  /**
+   * 接上来的队员（带 botId）身上工具没挂全的账（MemberToolFailures）：挂不上时往里记，挂上了划掉；agents.ts 的 status 读它。
+   * 不传 ＝ 不记，那图上就看不出这位的工具没挂全——只有测试里一次性的挂载可以不传，插件启动一定传。
+   */
+  failures?: MemberToolFailuresLike
 }
 
 /**
@@ -437,6 +443,40 @@ export class MemberMounts {
   }
 }
 
+/** 接上来的队员身上「万神殿的本事没挂全」时记下的两句人话（phrases.ts；status 原样报给内核，内核原样画到图上）。 */
+export interface ToolsIncomplete {
+  readonly message: string
+  readonly whatYouCanDo?: string
+}
+
+/**
+ * 接上来的队员（Bot 本人）身上工具没挂全的账：队员编号 → 那两句。挂不上时 mountMember 往里记，挂上了划掉；
+ * agents.ts 的 status 读它、报给内核，图上才画得出“需要你”。
+ * 只在内存里、不落盘，和「活没活着」同一类：每次插件启动都给活着的重挂一遍，挂上了就划掉；宿主重启后它自己重算。
+ * 技术原因（哪样工具、宿主说了什么）不进这里——那些只进过程记录，图上不放。
+ */
+export interface MemberToolFailuresLike {
+  note(nodeId: string, phrases: ToolsIncomplete): void
+  clear(nodeId: string): void
+  get(nodeId: string): ToolsIncomplete | undefined
+}
+
+export class MemberToolFailures implements MemberToolFailuresLike {
+  private readonly failed = new Map<string, ToolsIncomplete>()
+
+  note(nodeId: string, phrases: ToolsIncomplete): void {
+    this.failed.set(nodeId, phrases)
+  }
+
+  clear(nodeId: string): void {
+    this.failed.delete(nodeId)
+  }
+
+  get(nodeId: string): ToolsIncomplete | undefined {
+    return this.failed.get(nodeId)
+  }
+}
+
 /** 插件卸载时依次要收的东西。哪一样还没起来（启动失败）就没有哪一样。 */
 export interface PantheonUnloadParts {
   ledger?: { disposeAll(): void }
@@ -460,7 +500,11 @@ export function unloadPantheon(parts: PantheonUnloadParts): void {
   void parts.closeStore?.()
 }
 
-/** 一位 agent 出生或冷恢复：认出它是哪位队员，挂上工具。挂不上就抛——不悄悄过去。 */
+/**
+ * 一位 agent 出生或冷恢复：认出它是哪位队员，挂上工具。
+ * 万神殿自己生出来的队员（档案上没有 botId）挂不上就抛——不悄悄过去。
+ * 接上来的队员（带 botId：图纸上的这位就是一位 Bot 本人）挂不上出声但放行（「七位接上图纸」步 2；Hermes 12-04 定）：见下面。
+ */
 export function mountMember(options: MemberMountOptions, agent: DshAgent): void {
   // 刚出生的会话还没记进档案，先在 pending 里按会话认出它是哪位队员；认出后再问种类。
   const pendingId = options.pending.get(agent.id)
@@ -468,6 +512,30 @@ export function mountMember(options: MemberMountOptions, agent: DshAgent): void 
   const kind = node?.kind ?? (pendingId === undefined ? undefined : options.kernel.nodeKind(pendingId))
   if (node === undefined && pendingId === undefined) return
   options.pending.delete(agent.id)
+  // 万神殿自己生出来的队员：挂不上就往上抛。带着残缺工具活着的队长（简报叫它用 task_assign，它手里没有）比出生失败更坏。
+  if (node?.botId === undefined) {
+    mountTools(options, agent, kind)
+    return
+  }
+  // 接上来的队员：挂工具这一步出什么都放行。这位 Bot 是用户自己的——抛上去，这位 agent 的出生就失败，
+  // 等于万神殿把用户的 Bot 弄醒了又弄哑。出声走两条：真话（哪样工具、宿主说了什么，完整的栈）进过程记录；
+  // 图上记成“需要你”、写那两句（MemberToolFailures → agents.ts 的 status → 内核）。它本人照常活着、照常说话。
+  // 认人那几步（上面）不在放行之列：那里出的错照旧往上走——那不是“工具没挂上”，是另一回事。
+  try {
+    mountTools(options, agent, kind)
+  } catch (error) {
+    const detail = error instanceof Error ? (error.stack ?? error.message) : String(error)
+    options.log.error(`pantheon: could not mount tools on attached teammate ${node.nodeId} (bot ${node.botId}) in session ${agent.id} (${kind}); left as it is so the bot stays usable, the blueprint shows it as needing you: ${detail}`)
+    options.failures?.note(node.nodeId, kind === 'captain' ? ATTACHED_CAPTAIN_TOOLS_INCOMPLETE : ATTACHED_TOOLS_INCOMPLETE)
+    return
+  }
+  options.failures?.clear(node.nodeId)
+}
+
+/**
+ * 挂工具这一步本身（认人在 mountMember 里）。出错就抛——半套卸回去、账上不记；抛还是放行，由调用方按这位是哪一类队员定。
+ */
+function mountTools(options: MemberMountOptions, agent: DshAgent, kind: ReturnType<Kernel['nodeKind']>): void {
   // 同一位身上已经有我们挂过的东西（插件重载时活着的 agent 就是这样）：先卸旧的，再挂新的。
   // 不卸就挂，同一个名字在同一作用域里宿主直接抛；就算不抛，旧工具连着的也是已经关掉的旧内核。
   // 卸旧的失败的，不许带病往下挂——卸不干净说明宿主那边的状态和账对不上，出声比悄悄叠一层好。
@@ -481,7 +549,16 @@ export function mountMember(options: MemberMountOptions, agent: DshAgent): void 
   if (tools === undefined) throw new Error(`pantheon: cannot mount tools on ${agent.id} (${kind}): this agent's ctx has no tools service`)
   const disposers: (() => void)[] = []
   try {
-    for (const tool of wanted) disposers.push(tools.register(tool))
+    for (const tool of wanted) {
+      let dispose: () => void
+      try {
+        dispose = tools.register(tool)
+      } catch (error) {
+        // 点名是哪一样：宿主的错话里多半没有我们的工具名，事后查过程记录的人对不上是哪一样没挂上。
+        throw new Error(`pantheon: could not register tool "${tool.name}" on ${agent.id} (${kind}): ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
+      }
+      disposers.push(dispose)
+    }
     // 挂完按名核对：要挂的每一个都得在“这位 agent 看得见的清单”里。register 回了不算数，看得见才算。
     // 工具是经 agent.ctx.tools 挂的，落在 agent 自己的作用域里；问它看得见什么，就把 agent 自己当 scope 传
     // （不带 scope 读到的是全局那一层，我们的工具不在那儿）。
@@ -515,6 +592,7 @@ export function installMemberSupport(options: MemberMountOptions): void {
       // 先在我们自己的日志里留下完整的话，再让它抛出去。宿主对 agent/created 的监听是串行等的，
       // 监听一抛，这位 agent 的出生就失败——这是有意的：带着残缺工具活着的队长（简报叫它用
       // task_assign，它手里没有）比出生失败更坏。但失败必须留下能查的话，不能只剩宿主一句“创建失败”。
+      // 走到这里的只有万神殿自己生出来的队员：接上来的队员挂不上，mountMember 自己出声、不抛（见那边）。
       options.log.error(`pantheon: could not mount tools on ${payload.agent.id}: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`)
       throw error
     }

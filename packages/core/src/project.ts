@@ -22,7 +22,7 @@ import type {
 import { AnchorRecordSchema } from './model.ts'
 import type { AnnotationRecord, ChangeRecord, DomainRecord, EdgeRecord, Lease, MotherDomain, NegotiationRecord, NodeRecord, SheetRecord, TaskRecord } from './model.ts'
 import type { StorePort } from './store.ts'
-import type { AgentPort } from './ports.ts'
+import type { AgentPort, NodeRef } from './ports.ts'
 import { isUndoableKind } from './changes.ts'
 import { describeCounts } from './captain-load.ts'
 import { MOTHER_ID } from './mother.ts'
@@ -82,12 +82,31 @@ const captainNameOf = (ctx: ViewContext, sheetId: string): string => ctx.nodesOf
 export interface DerivedNode {
   state: NodeState
   note: string
+  /**
+   * 这位队员此刻够不着（note 说的是怎么回事）。lost＝找不到它此刻住在哪；held＝还没出生、出生被搁下（要队长派出来，队长够不着）。
+   * 底栏把两种分开数，有哪一种都不写“一切正常”。
+   */
+  unreachable?: 'lost' | 'held'
+  /**
+   * 这位队员够得着，可它身上万神殿的工具没挂全（只有接上来的 Bot 会这样：挂的时候出了事，放行了）。
+   * 图上照画“需要你”；底栏另数一句，不和“找不到”混在一起——找得到、说得上话，只是接不了图上的活。
+   */
+  toolsIncomplete?: true
 }
 
 export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecord): DerivedNode {
   if (node.departedAt !== undefined) return { state: 'idle', note: '不在了' }
+  const status = ctx.agents.status(refOf(node))
+  // 够不着的队员排在最前面（仅次于“不在了”）：它什么都收不到，画成“在商量 / 在改 / 在干活 / 等着接活”都是骗人。
+  // 暂停的图纸上也照画，和“商量了太多轮”一个待遇——暂停解决不了它，底栏和名牌得让你看见。
+  if (status.unreachable !== undefined) return { state: 'needs-you', note: status.unreachable.message, unreachable: status.held === true ? 'held' : 'lost' }
+  // 工具没挂全的（接上来的 Bot 本人）：也照画“需要你”，也排在暂停前面——暂停解决不了它。
+  // 可它够得着，和上面那种分开记（底栏另数一句）：照着“找不到”去找一位说得上话的队员，是白找。
+  if (status.toolsIncomplete !== undefined) return { state: 'needs-you', note: status.toolsIncomplete.message, toolsIncomplete: true }
   // 身上带着一件没解决的事（刚出过错、还没好）：图纸状态得知道，不能只走一闪而过的提示条。
   // 排在“停着”前面——能照着做的事比“你让它先停着”要紧，和图纸那一层出生被拒排在最前面是同一个理。
+  // 排在够不着、没挂全的后面：那两样是现问出来的事实——这位此刻收不到话、接不了活，比“它刚才出过错”要紧；
+  // 而且那两样只在这儿带着标记（底栏靠它另数一句），先被这一条挡了就哪儿都看不出了。标记上那两句另有页头下的说明和底栏在说，不会丢。
   const standing = ctx.standingProblemOf(node.id)
   if (standing !== undefined) return { state: 'needs-you', note: standing.note }
   if (sheet.paused) return { state: 'paused', note: '你让它先停着，随时可以继续' }
@@ -106,7 +125,6 @@ export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecor
   if (waiting?.waitingFor !== undefined) {
     return { state: 'waiting-lock', note: `在等${named(waiting.waitingFor.holderName)}${LEASE_KIND_LABEL[waiting.waitingFor.kind]}，排第 ${waiting.waitingFor.position}` }
   }
-  const status = ctx.agents.status(refOf(node))
   if (status.running) return { state: 'working', note: ctx.activityNote(node.id) ?? '正在干活' }
   // 队长身上有一轮刚下、宿主还没报它在干：也不能画成“空闲”。你刚点了“试一次”，话已经送到，
   // 宿主要过一小会儿才报 running——这一小会儿里画成“等着接活”，看着就像点了没反应。
@@ -120,13 +138,18 @@ export function deriveNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecor
   return { state: 'idle', note: '等着接活' }
 }
 
-export const refOf = (node: NodeRecord): { sheetId: string; nodeId: string; sessionId?: string; kind: NodeRecord['kind']; name: string; cwd?: string } => ({
+/**
+ * 内核眼里的这位队员（AgentPort 的入参）。只带口子用得上的几位；没有的不带键——
+ * 测试拿 deepEqual 比整个对象，多一个值是 undefined 的键就不一样了。botId 也照这个规矩：档案上有才带。
+ */
+export const refOf = (node: NodeRecord): NodeRef => ({
   sheetId: node.sheetId,
   nodeId: node.id,
   ...(node.sessionId === undefined ? {} : { sessionId: node.sessionId }),
   kind: node.kind,
   name: node.name,
   ...(node.cwd === undefined ? {} : { cwd: node.cwd }),
+  ...(node.botId === undefined ? {} : { botId: node.botId }),
 })
 
 export function projectNode(ctx: ViewContext, sheet: SheetRecord, node: NodeRecord): NodeView {
@@ -273,18 +296,34 @@ export function statusLineOf(ctx: ViewContext, sheet: SheetRecord): string {
   if (standing !== undefined) return standing.message
   if (motherOverloaded(ctx, sheet)) return `「${captainNameOf(ctx, sheet.id)}」自己压不住了：${describeCounts(ctx.captainLoadOf(sheet.id))}，需要你搭把手`
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === undefined)
-  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state)
+  const derived = nodes.map((n) => deriveNode(ctx, sheet, n))
+  const states = derived.map((d) => d.state)
   const count = (state: NodeState): number => states.filter((s) => s === state).length
+  // 够不着的队员单独数，排在最前面；有它在就不写“一切正常”（名牌已经画成“需要你”，底栏不能说没事）。
+  // 队长找不到时点名说队长（A3）：树根不在线和一位队员不在线不是一回事，用户要一眼分得清。
+  // 还没出生的（出生被搁下）另数一句：它不是“找不到”——照着“找不到”去对话列表里找一位没出生的队员，是找不到的。
+  const lostOnes = nodes.filter((_n, i) => derived[i]?.unreachable === 'lost')
+  const held = nodes.filter((_n, i) => derived[i]?.unreachable === 'held').length
+  const lost = lostOnes.length
+  // 工具没挂全的（接上来的 Bot 本人，挂的时候出了事、放行了）另数一句：它不是“找不到”——找得到、说得上话，只是接不了图上的活。
+  // 队长没挂上时点名说队长，和“找不到”同一条理由：树根和一位队员不是一回事，用户要一眼分得清。
+  const untooledOnes = nodes.filter((_n, i) => derived[i]?.toolsIncomplete === true)
+  const untooled = untooledOnes.length
   const negotiating = ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'open' || n.status === 'escalated').length
   const needs = ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length
   const working = count('working') + count('fixing')
   const idle = count('idle')
   const inherited = ctx.domainsOf(sheet.id).filter((d) => d.origin.kind === 'inherited').length
   const parts: string[] = []
+  if (lostOnes.some((n) => n.kind === 'captain')) parts.push(lost > 1 ? `队长和另 ${lost - 1} 位队员找不到，需要你看一眼` : '队长找不到，需要你看一眼')
+  else if (lost > 0) parts.push(`${lost} 位队员找不到，需要你看一眼`)
+  if (held > 0) parts.push(`${held} 位队员还没出生`)
+  if (untooledOnes.some((n) => n.kind === 'captain')) parts.push(untooled > 1 ? `队长和另 ${untooled - 1} 位队员接不了图上的活，需要你看一眼` : '队长派不了活，需要你看一眼')
+  else if (untooled > 0) parts.push(`${untooled} 位队员接不了图上的活，需要你看一眼`)
   if (needs > 0) parts.push(`需要你定 ${needs} 件事`)
   if (negotiating > 0) parts.push(`正在商量 ${negotiating} 件事，不用你管`)
   if (working > 0) parts.push(`${working} 位队员正在工作`)
-  if (needs === 0 && negotiating === 0 && working === 0) parts.push('一切正常')
+  if (lost === 0 && held === 0 && untooled === 0 && needs === 0 && negotiating === 0 && working === 0) parts.push('一切正常')
   if (idle > 0) parts.push(`${idle} 位队员等着接活`)
   parts.push(`继承 ${inherited} 个圈`)
   return parts.join(' · ')
@@ -467,6 +506,9 @@ export function projectSheet(ctx: ViewContext, sheetId: string): SheetView | und
   // 队伍出生被拒：名牌照旧写圈名（“队长 · 名字 · N 位队员”），不换字。名牌是为短名字做的小牌子，那句“现在怎么了”
   // 放进去会被卡片压住、只露半截（Athena 07 号《没配 AI 的时候，图纸上怎么说》A 节定稿；W280 去掉了以前写进名牌的做法）。
   // 那一句走底栏（statusLineOf）和被拒的回执；图纸页页头下那条常驻说明在 standingNotice 那一位（Athena 07 号清单第 1 条）。
+  // 队长够不着（接上来的 Bot 找不到它现在的对话）、它身上的工具没挂全：同一个做法，名牌也照旧写圈名（07 号的 H 节）。
+  // 为什么、怎么办走底栏那句（队长找不到 / 队长派不了活，需要你看一眼）和点“开始”时留的话（内核 run.start）；
+  // 「你能做什么」那句等页头下那条说明接上，今天没有地方常驻显示。
   const status = deriveSheetStatus(ctx, sheet)
   const nodes = ctx.nodesOf(sheet.id)
   const standing = standingNoticeOf(ctx, sheet)
@@ -508,7 +550,8 @@ export function latestUndoable(changes: StorePort['changes'], sheetId: string): 
 
 export function projectSummary(ctx: ViewContext, sheet: SheetRecord): SheetSummary {
   const nodes = ctx.nodesOf(sheet.id).filter((n) => n.departedAt === undefined)
-  const states = nodes.map((n) => deriveNode(ctx, sheet, n).state)
+  const derived = nodes.map((n) => deriveNode(ctx, sheet, n))
+  const states = derived.map((d) => d.state)
   const count = (state: NodeState): number => states.filter((s) => s === state).length
   const annotations = ctx.annotationsOf(sheet.id)
   const domains = ctx.domainsOf(sheet.id)
@@ -522,8 +565,11 @@ export function projectSummary(ctx: ViewContext, sheet: SheetRecord): SheetSumma
     counts: {
       working: count('working') + count('fixing'),
       negotiating: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'open' || n.status === 'escalated').length,
-      // 出生被拒也算一件“需要我”的事：它等的是用户去配模型，没有别人能替他做。队员身上带着没解决的事也一样，一位算一件。
-      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (sheet.birthRefused !== undefined ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0) + nodes.filter((n) => ctx.standingProblemOf(n.id) !== undefined).length,
+      // 出生被拒也算一件“需要我”的事：它等的是用户去配模型，没有别人能替他做。
+      // 够不着的队员（接上的 Bot 找不到它现在的对话）、出生被搁下的队员同理，一位一件：等的是用户去看它为什么找不到 / 去把队长找回来。
+      // 工具没挂全的队员（接上的 Bot 本人）也是一位一件：等的是用户把插件关掉再打开，给它再挂一次。
+      // 身上带着没解决的事的队员（刚出过错、还没好）也一样。数的是“有几位队员的事等着我”：同一位身上同时有两样，也只算一件。
+      needsYou: ctx.negotiationsOf(sheet.id).filter((n) => n.status === 'escalated').length + (sheet.birthRefused !== undefined ? 1 : 0) + (motherOverloaded(ctx, sheet) ? 1 : 0) + nodes.filter((_n, i) => derived[i]?.unreachable !== undefined || derived[i]?.toolsIncomplete === true || ctx.standingProblemOf(nodes[i].id) !== undefined).length,
       freshLessons: 0,
       pendingPits: annotations.filter((a) => a.kind === 'pit' && a.status === 'open').length,
     },
