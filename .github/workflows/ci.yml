@@ -47,3 +47,9 @@ jobs:
         run: |
           npm run build:host --prefix packages/dsh-plugin
           git diff --exit-code --stat -- packages/dsh-plugin/host.js
+      - name: client.js 与源码同步 / client.js is up to date
+        # 改了界面源码（packages/dsh-plugin/src/client）或契约却没重打 client.js，这一步就红。
+        # Rebuild and commit client.js whenever those sources change.
+        run: |
+          npm run build:client --prefix packages/dsh-plugin
+          git diff --exit-code --stat -- packages/dsh-plugin/client.js
